@@ -108,7 +108,8 @@ manifest (P1-05). Switching target = switching manifest. Everything is proven on
 
 P2-01 Waku transport package (light node, Armada content topics). P2-02 Relay over Waku (signed fee announcements,
 request/response). P2-03 Vendor `ts-nitro`, Node 18 build. P2-04 Adapt ts-nitro to ArmadaNitroAdjudicator (ABI,
-`depositFromNote` funding, `SHIELD` allocations, custodian-aware signature check via `isActiveDelegate`). P2-05
+`depositFromNote` funding, `SHIELD` allocations, custodian-aware signature check via EIP-1271 `isValidSignature`
+on the custodian contract). P2-05
 `WakuMessageService`. P2-06 Watchtower (answer `ChallengeRegistered` within the window). P2-07 Hub role (custodian-backed
 counterparty). P2-08 Acceptance e2e for the contract-layer paths of the 21.
 
