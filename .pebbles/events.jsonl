@@ -1,0 +1,6 @@
+{"type":"create","timestamp":"2026-11-11T02:36:43.448837Z","issue_id":"arc-6d6","payload":{"description":"Operator-authored branch `fix/spec-p2-04-eip1271`, merged via `exophial integrate --branch` — no pebble id already tracked it.","priority":"2","title":"land: fix/spec-p2-04-eip1271","type":"task"}}
+{"type":"comment","timestamp":"2026-11-11T02:36:43.455730Z","issue_id":"arc-6d6","payload":{"body":"branch-identity: fix/spec-p2-04-eip1271"}}
+{"type":"comment","timestamp":"2026-11-11T02:36:43.463956Z","issue_id":"arc-6d6","payload":{"body":"exophial-integration-attempt-started: at ce8e0a470ac3dbf0a7c640ce8524fa2194d2f73c"}}
+{"type":"comment","timestamp":"2026-11-11T02:36:43.487158Z","issue_id":"arc-6d6","payload":{"body":"gate-verdict: ce8e0a470ac3dbf0a7c640ce8524fa2194d2f73c passed 0.2.1+5905375e","build":"0.2.1+5905375e","outcome":"passed","sha":"ce8e0a470ac3dbf0a7c640ce8524fa2194d2f73c","verdict_kind":"gate_verdict"}}
+{"type":"comment","timestamp":"2026-11-11T02:36:43.487739Z","issue_id":"arc-6d6","payload":{"body":"exophiald: merged (merged_ff).\n\nexophial-verdict: {\"verdict\": \"pass\"}"}}
+{"type":"close","timestamp":"2026-11-11T02:36:43.487934Z","issue_id":"arc-6d6","payload":{"outcome":"merged_ff","reason":"clean fast-forward merge; no rebase was needed"}}
