@@ -6,3 +6,15 @@ Every relayer validates a channel-deposit.
 Every watchtower monitors an adjudicator.
 Every daemon loads a config.
 Every registry validates an invariant.
+Every custody-provider isolates a spend-signer.
+Every custody-provider wraps a key-share.
+Every custody-provider decrypts an encrypted-backup.
+Every spend-signer verifies a device-attestation.
+Every spend-signer persists a nonce-wal.
+Every co-signer validates a spend-intent.
+Every quorum-change preserves a custodian.
+Every quorum-change evicts a key-share.
+Every peer-channel authenticates a co-signer.
+Every native-prover generates a proof.
+Every artifact-source verifies a manifest.
+Every shielded-wallet exports an encrypted-backup.

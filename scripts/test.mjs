@@ -1,7 +1,196 @@
 // Node 18 does not expand globs in `node --test` arguments; list test files here instead.
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+
+const EXPECTED_COUNT = 30;
+const EXPECTED_ROOT_ID = "AC-000";
+const REQUIRED_DOCS = [
+  "docs/SPEC.md",
+  "docs/mobile-framework-plan.md",
+  "docs/exophial-plan.md",
+  "docs/pq-roadmap.md",
+  "glossary.md",
+];
+const VALID_RUNGS = new Set(["construction", "proof", "check"]);
+const ID_PATTERN = /^AC-[0-9]{3}$/;
+const PURE_SVO_LINE_PATTERN =
+  /^Every [a-z][a-z0-9-]* [a-z]+ (a|an) [a-z][a-z0-9-]*\.$/;
+const FORBIDDEN_PREP_OR_CONJ =
+  /\b(in|on|at|from|to|with|for|by|under|before|after|when|and|or)\b/;
+
+function renderInvariantsTs(rootId, records) {
+  const ids = records.map((r) => `  ${JSON.stringify(r.id)},`).join("\n");
+  const entries = records
+    .map((r) => {
+      const parentVal = r.parent === null ? "null" : JSON.stringify(r.parent);
+      const proofRefVal =
+        r.proof_ref === null ? "null" : JSON.stringify(r.proof_ref);
+      return [
+        `  ${JSON.stringify(r.id)}: {`,
+        `    id: ${JSON.stringify(r.id)},`,
+        `    ace: ${JSON.stringify(r.ace)},`,
+        `    parent: ${parentVal},`,
+        `    rung: ${JSON.stringify(r.rung)},`,
+        `    stage: ${JSON.stringify(r.stage)},`,
+        `    module: ${JSON.stringify(r.module)},`,
+        `    proofRef: ${proofRefVal},`,
+        `  },`,
+      ].join("\n");
+    })
+    .join("\n");
+
+  return [
+    `// Generated from canonical InvariantIRRegistry (root=${rootId}, count=${records.length}).`,
+    "// Do not hand-edit.",
+    "",
+    "export const INVARIANT_IDS = [",
+    ids,
+    "] as const;",
+    "",
+    "export type InvariantId = (typeof INVARIANT_IDS)[number];",
+    "",
+    'export type InvariantRung = "construction" | "proof" | "check";',
+    "",
+    "export interface InvariantRecord {",
+    "  readonly id: InvariantId;",
+    "  readonly ace: string;",
+    "  readonly parent: InvariantId | null;",
+    "  readonly rung: InvariantRung;",
+    "  readonly stage: string;",
+    "  readonly module: string;",
+    "  readonly proofRef: string | null;",
+    "}",
+    "",
+    "export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {",
+    entries,
+    "};",
+    "",
+  ].join("\n");
+}
+
+function validateIrAndEmitter() {
+  const irPath = ".exophial/invariants.ir.json";
+  const genPath = "packages/invariants/src/invariants_gen.ts";
+  if (!existsSync(irPath) || !existsSync(genPath)) {
+    return { irOk: false, count: 0, rootId: null };
+  }
+
+  let ir;
+  try {
+    ir = JSON.parse(readFileSync(irPath, "utf8"));
+  } catch {
+    return { irOk: false, count: 0, rootId: null };
+  }
+
+  if (ir?.version !== 1 || !Array.isArray(ir.records)) {
+    return { irOk: false, count: 0, rootId: null };
+  }
+
+  const records = ir.records;
+  const byId = new Map();
+  for (const rec of records) {
+    if (
+      !rec ||
+      typeof rec.id !== "string" ||
+      !ID_PATTERN.test(rec.id) ||
+      byId.has(rec.id) ||
+      typeof rec.ace !== "string" ||
+      rec.ace.length === 0 ||
+      !VALID_RUNGS.has(rec.rung) ||
+      typeof rec.stage !== "string" ||
+      rec.stage.length === 0 ||
+      typeof rec.module !== "string" ||
+      rec.module.length === 0 ||
+      (rec.parent !== null && typeof rec.parent !== "string") ||
+      (rec.proof_ref !== null && typeof rec.proof_ref !== "string")
+    ) {
+      return { irOk: false, count: records.length, rootId: null };
+    }
+    byId.set(rec.id, rec);
+  }
+
+  const roots = records.filter((r) => r.parent === null);
+  const rootId = roots.length === 1 ? roots[0].id : null;
+  if (rootId !== EXPECTED_ROOT_ID) {
+    return { irOk: false, count: records.length, rootId };
+  }
+
+  // Verify every node has a valid parent and reaches root without cycles.
+  for (const rec of records) {
+    const visited = new Set();
+    let cur = rec;
+    while (cur.parent !== null) {
+      if (visited.has(cur.id)) {
+        return { irOk: false, count: records.length, rootId };
+      }
+      visited.add(cur.id);
+      const next = byId.get(cur.parent);
+      if (!next) {
+        return { irOk: false, count: records.length, rootId };
+      }
+      cur = next;
+    }
+  }
+
+  const actualGen = readFileSync(genPath, "utf8");
+  const expectedGen = renderInvariantsTs(rootId, records);
+  const emitterOk = actualGen === expectedGen;
+  const irOk = records.length === EXPECTED_COUNT && emitterOk;
+
+  return { irOk, count: records.length, rootId };
+}
+
+function verifyDocsPresent() {
+  return REQUIRED_DOCS.every(
+    (p) => existsSync(p) && statSync(p).isFile() && statSync(p).size > 0,
+  );
+}
+
+function verifyLkb() {
+  const glossaryPath = ".exophial/lkb/glossary.txt";
+  const lexiconPath = ".exophial/lkb/lexicon.ulex";
+  if (!existsSync(glossaryPath) || !existsSync(lexiconPath)) {
+    return false;
+  }
+  const lexiconContent = readFileSync(lexiconPath, "utf8").trim();
+  if (lexiconContent.length === 0) {
+    return false;
+  }
+  const lines = readFileSync(glossaryPath, "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length < 20) {
+    return false;
+  }
+  return lines.every(
+    (line) =>
+      PURE_SVO_LINE_PATTERN.test(line) && !FORBIDDEN_PREP_OR_CONJ.test(line),
+  );
+}
+
+function runVerifyRegistry() {
+  const { irOk, count, rootId } = validateIrAndEmitter();
+  const docsPresent = verifyDocsPresent();
+  const lkbOk = verifyLkb();
+  const ok = irOk && docsPresent && lkbOk;
+
+  process.stdout.write(
+    `${JSON.stringify({
+      ok,
+      count,
+      root_id: rootId,
+      docs_present: docsPresent,
+      lkb_ok: lkbOk,
+    })}\n`,
+  );
+  process.exit(ok ? 0 : 1);
+}
+
+if (process.argv.slice(2).includes("--verify-registry")) {
+  runVerifyRegistry();
+}
 
 const files = [];
 for (const root of ["packages", "apps"]) {

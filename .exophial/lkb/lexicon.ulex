@@ -35,6 +35,32 @@ noun_sg(invariant, invariant, neutr).
 noun_pl(invariants, invariant, neutr).
 noun_sg(registry, registry, neutr).
 noun_pl(registries, registry, neutr).
+noun_sg('custody-provider', 'custody-provider', neutr).
+noun_pl('custody-providers', 'custody-provider', neutr).
+noun_sg('spend-signer', 'spend-signer', neutr).
+noun_pl('spend-signers', 'spend-signer', neutr).
+noun_sg('co-signer', 'co-signer', neutr).
+noun_pl('co-signers', 'co-signer', neutr).
+noun_sg('nonce-wal', 'nonce-wal', neutr).
+noun_pl('nonce-wals', 'nonce-wal', neutr).
+noun_sg('quorum-change', 'quorum-change', neutr).
+noun_pl('quorum-changes', 'quorum-change', neutr).
+noun_sg('peer-channel', 'peer-channel', neutr).
+noun_pl('peer-channels', 'peer-channel', neutr).
+noun_sg('native-prover', 'native-prover', neutr).
+noun_pl('native-provers', 'native-prover', neutr).
+noun_sg('artifact-source', 'artifact-source', neutr).
+noun_pl('artifact-sources', 'artifact-source', neutr).
+noun_sg('encrypted-backup', 'encrypted-backup', neutr).
+noun_pl('encrypted-backups', 'encrypted-backup', neutr).
+noun_sg('key-share', 'key-share', neutr).
+noun_pl('key-shares', 'key-share', neutr).
+noun_sg('device-attestation', 'device-attestation', neutr).
+noun_pl('device-attestations', 'device-attestation', neutr).
+noun_sg('spend-intent', 'spend-intent', neutr).
+noun_pl('spend-intents', 'spend-intent', neutr).
+noun_sg(proof, proof, neutr).
+noun_pl(proofs, proof, neutr).
 
 tv_finsg(reserves, reserve).
 tv_infpl(reserve, reserve).
@@ -69,3 +95,30 @@ tv_pp(submitted, submit).
 tv_finsg(checks, check).
 tv_infpl(check, check).
 tv_pp(checked, check).
+tv_finsg(isolates, isolate).
+tv_infpl(isolate, isolate).
+tv_pp(isolated, isolate).
+tv_finsg(wraps, wrap).
+tv_infpl(wrap, wrap).
+tv_pp(wrapped, wrap).
+tv_finsg(decrypts, decrypt).
+tv_infpl(decrypt, decrypt).
+tv_pp(decrypted, decrypt).
+tv_finsg(persists, persist).
+tv_infpl(persist, persist).
+tv_pp(persisted, persist).
+tv_finsg(preserves, preserve).
+tv_infpl(preserve, preserve).
+tv_pp(preserved, preserve).
+tv_finsg(evicts, evict).
+tv_infpl(evict, evict).
+tv_pp(evicted, evict).
+tv_finsg(authenticates, authenticate).
+tv_infpl(authenticate, authenticate).
+tv_pp(authenticated, authenticate).
+tv_finsg(generates, generate).
+tv_infpl(generate, generate).
+tv_pp(generated, generate).
+tv_finsg(exports, export).
+tv_infpl(export, export).
+tv_pp(exported, export).

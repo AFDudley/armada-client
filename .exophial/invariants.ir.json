@@ -13,10 +13,10 @@
     {
       "id": "AC-001",
       "parent": "AC-000",
-      "ace": "Every build and test runs on Node 18.20.4 matching nodejs-mobile-react-native (SPEC D1).",
+      "ace": "Daemon builds and shared TypeScript checks run on Node 18.20.4 while apps/web targets modern browsers and apps/consumer and apps/institutional run @armada/sdk directly in Expo 54 / RN 0.81 (Hermes) with expo-sqlite and packages/rust-core without nodejs-mobile (SPEC D1).",
       "rung": "construction",
       "proof_ref": null,
-      "module": "nix/pins.nix",
+      "module": "docs/SPEC.md",
       "stage": "phase-1"
     },
     {
@@ -67,10 +67,10 @@
     {
       "id": "AC-007",
       "parent": "AC-000",
-      "ace": "Persistent wallet and channel storage uses abstract-level over classic-level on Linux with isolated per-role directories avoiding exclusive lock collisions (SPEC D8).",
+      "ace": "Persistent wallet and channel storage uses abstract-level over classic-level with isolated per-role directories on Linux daemon and expo-sqlite with chain-state-only reset on namespace mismatch on mobile (SPEC D8).",
       "rung": "construction",
       "proof_ref": null,
-      "module": "docs/tasks/P1-06-wallet.md",
+      "module": "docs/SPEC.md",
       "stage": "phase-1"
     },
     {
@@ -117,6 +117,159 @@
       "proof_ref": null,
       "module": "docs/tasks/P1-07-relay.md",
       "stage": "phase-1"
+    },
+    {
+      "id": "AC-013",
+      "parent": "AC-002",
+      "ace": "No raw spend key or mnemonic secret crosses into @armada/sdk or JS/TS application memory; signing executes strictly inside the custody-provider boundary.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-014",
+      "parent": "AC-013",
+      "ace": "Every custody unlock, backup decryption, and spend-signer request fails closed on missing, expired, or invalid hardware or biometric authorization.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-015",
+      "parent": "AC-013",
+      "ace": "Local custody wraps spend keys and MPC shares under a non-exportable hardware KEK (StrongBox, Secure Enclave, or platform keystore) before persisting to storage.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-016",
+      "parent": "AC-013",
+      "ace": "Custody wipe completely destroys wrapped key material, hardware KEK aliases, reservation stores, and native session caches without leaving recoverable secrets.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-017",
+      "parent": "AC-013",
+      "ace": "Custody signBatch executes all requested spend signatures atomically or aborts cleanly on AbortSignal without emitting partial batch results.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-018",
+      "parent": "AC-013",
+      "ace": "Logs, error messages, crash dumps, and telemetry events emit zero spend keys, MPC shares, nonces, plaintext backups, or unredacted secrets.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-019",
+      "parent": "AC-013",
+      "ace": "Encrypted cloud backup payloads and key derivation parameters maintain byte-compatible schema parity between apps/web (armada-interface) and mobile apps.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-020",
+      "parent": "AC-019",
+      "ace": "Encrypted backups seal wallet material with AES-256-GCM AEAD carrying a versioned CipherSuiteId header and reject any ciphertext with an invalid tag or unknown suite.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-021",
+      "parent": "AC-013",
+      "ace": "MPC quorum-change resharing preserves both the 0zk shielded address and the HubCustodian secp256k1 key while cryptographically evicting the prior share epoch.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-022",
+      "parent": "AC-013",
+      "ace": "Every Co-Signer independently recomputes computeSpendIntentDigest from canonical transaction inputs and rejects any signing request with a mismatched digest.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-023",
+      "parent": "AC-022",
+      "ace": "The Co-Signer enforces local policy checks (destination allowlists, per-tx caps, and epoch limits) against the verified spend intent before entering any MPC round.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-024",
+      "parent": "AC-013",
+      "ace": "Threshold MPC signing persists and fsyncs a crash-safe monotonic nonce-wal entry before releasing any round-1 commitment or round-2 share and refuses nonce reuse across crashes.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-025",
+      "parent": "AC-000",
+      "ace": "Institutional device attestation verifies GrapheneOS Pixel Titan M2 StrongBox key attestation in SELF_SIGNED mode with pinned verifiedBootKey, deviceLocked equal to true, and pinned APK digest.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-026",
+      "parent": "AC-025",
+      "ace": "Institutional custody enforces strict Operator and Co-Signer role separation across distinct attested devices so no single device holds a signing quorum or both roles.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-027",
+      "parent": "AC-022",
+      "ace": "Dual-curve institutional MPC produces verified BabyJubJub Schnorr signatures via ship-armada/multi-party-schnorr@1a63ab7 and HubCustodian secp256k1 FROST signatures via frost-secp256k1-evm 3.0.0.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-028",
+      "parent": "AC-001",
+      "ace": "Mobile runtime builds enforce SHA-256 verified ArtifactSource manifests, zero nodejs-mobile dependencies, 16 KB arm64-v8a ELF alignment, and under 3 GB RSS during native proving.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/mobile-framework-plan.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-029",
+      "parent": "AC-025",
+      "ace": "Authenticated peer channels run Noise/X25519 pinned to attested StrongBox P-256 identity keys with a versioned CipherSuiteId header, ship zero runtime PQ code in v1, and defer PQ migration to docs/pq-roadmap.md.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/pq-roadmap.md",
+      "stage": "phase-3"
     }
   ]
 }
