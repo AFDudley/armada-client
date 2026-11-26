@@ -11,6 +11,9 @@
     "infrastructure",
     "pebble-filing"
   ],
-  "gate_commands": {},
+  "environment_command": ["node", "--version"],
+  "gate_commands": {
+    "typescript": "npm run check"
+  },
   "deploy_surfaces": {}
 }
