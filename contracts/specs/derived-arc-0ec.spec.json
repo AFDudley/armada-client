@@ -1,0 +1,115 @@
+{
+  "id": "derived-arc-0ec",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry reports a result.\nWhat holds now? Describe the current, observed state. The registry contains only 13 invariants AC-000 through AC-012 targeting nodejs-mobile, and docs/mobile-framework-plan.md, docs/exophial-plan.md, docs/pq-roadmap.md, and glossary.md are absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The registry check output reports ok equal to true, count equal to 30, root_id equal to AC-000, docs_present equal to true, and lkb_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-registry returning JSON stdout with ok=true, count=30, root_id='AC-000', docs_present=true, and lkb_ok=true (exit 0). When invoked without --verify-registry, node scripts/test.mjs must keep its existing node:test runner behavior unchanged so npm run check passes. Also must satisfy host exophial gate validate-ir --ir-path .exophial/invariants.ir.json --check-emitters (ok=true, count=30, emitters_ok=true, drift=[]) and exophial gate harvest-lkb . (ok=true). Deliverables: (1) Amend docs/SPEC.md: revise D1 so Node 18.20.4 scopes to apps/daemon and shared TS checks while apps/web targets modern browsers and apps/consumer + apps/institutional run @armada/sdk directly in Expo 54 / RN 0.81 (Hermes) + expo-sqlite + packages/rust-core without nodejs-mobile; revise D8 so Linux daemon uses classic-level and mobile uses expo-sqlite with chain-state-only reset on namespace mismatch; update section 2 Layout to list apps/web, apps/consumer, apps/institutional, packages/core, packages/custody, packages/enclave-module, packages/rust-core, packages/ui; update section 7 Phase 3 to replace nodejs-mobile with the unified mobile framework. (2) Add docs/mobile-framework-plan.md, docs/exophial-plan.md, docs/pq-roadmap.md, and root glossary.md documenting hardware-wrapped local custody + AES-256-GCM cloud backup (web-mobile parity with armada-interface), GrapheneOS Pixel Titan M2 attestation (SELF_SIGNED + pinned verifiedBootKey + deviceLocked + pinned APK digest), dual threshold MPC (ship-armada/multi-party-schnorr@1a63ab7 BabyJubJub + frost-secp256k1-evm 3.0.0), roadmap-only PQ migration with versioned CipherSuiteId agility seam (zero runtime PQ code in v1), and linear peak-context Exophial wave plan (1 pt = 10,000 peak tokens; W0-W4 195 pts MVP, W0-W5 232 pts total). (3) Update .exophial/invariants.ir.json: revise AC-001 and AC-007 and add AC-013..AC-029 (30 acyclic invariants under single root AC-000): AC-013..AC-018 custody/key isolation (no spend key in SDK/JS, fail-closed auth, hardware KEK wrapping, complete wipe, signBatch atomicity + AbortSignal, zero secret telemetry), AC-019..AC-021 recovery/portability (web-mobile backup parity, AES-256-GCM AEAD auth, quorum-change preserves 0zk and HubCustodian key while evicting old share), AC-022..AC-027 institutional MPC & GrapheneOS attestation (independent computeSpendIntentDigest, local policy check, crash-safe monotonic nonce-wal, GrapheneOS Titan M2 SELF_SIGNED + pinned verifiedBootKey + deviceLocked + pinned APK digest, Operator/Co-Signer role separation, dual-curve BabyJubJub + HubCustodian FROST verification), AC-028 mobile runtime (SHA-256 artifact manifest, zero nodejs-mobile, 16 KB arm64-v8a ELF alignment, <3 GB RSS), AC-029 authenticated peer channel & PQ roadmap boundary (Noise/X25519 pinned to attested StrongBox P-256 with versioned CipherSuiteId header; zero v1 PQ code; PQ deferred to docs/pq-roadmap.md). (4) Re-emit packages/invariants/src/invariants_gen.ts byte-identical to exophial refine --targets typescript (header root=AC-000, count=30, zero drift) and update packages/invariants/test/invariants.test.ts to assert count=30, single root AC-000, and parent links for AC-013..AC-029 while preserving existing helpers/tests in packages/invariants/src/index.ts. (5) Extend .exophial/lkb/glossary.txt with 12 pure-SVO ACE sentences without modifier_pp (custody-provider, spend-signer, co-signer, nonce-wal, quorum-change, peer-channel, native-prover, artifact-source, encrypted-backup) and add matching noun/verb lemmas to .exophial/lkb/lexicon.ulex. (6) Add --verify-registry flag handling to scripts/test.mjs that validates .exophial/invariants.ir.json (30 acyclic records, root AC-000), verifies packages/invariants/src/invariants_gen.ts matches all 30 records with zero drift, verifies docs/SPEC.md, docs/mobile-framework-plan.md, docs/exophial-plan.md, docs/pq-roadmap.md, and glossary.md exist, verifies .exophial/lkb/glossary.txt has >= 20 pure-SVO lines, and prints JSON {ok, count, root_id, docs_present, lkb_ok} to stdout. Do not modify package-lock.json or vendor/armada-sdk (P1-03 is a separate pebble).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) invariant registry, specification, glossary, and LKB\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Extend .exophial/lkb/glossary.txt with 12 pure-SVO ACE sentences, add matching lemmas to .exophial/lkb/lexicon.ulex, and add root glossary.md.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Regenerate packages/invariants/src/invariants_gen.ts with strict InvariantId union AC-000..AC-029 and INVARIANTS record map.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Revise AC-001 and AC-007 and add AC-013..AC-029 in .exophial/invariants.ir.json; amend docs/SPEC.md and add docs/mobile-framework-plan.md, docs/exophial-plan.md, and docs/pq-roadmap.md.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse --verify-registry flag cleanly in scripts/test.mjs while preserving default node:test invocation.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/invariants in strict TypeScript ESM proving totality across all 30 invariant records.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Update packages/invariants/test/invariants.test.ts and verify both npm run check and node scripts/test.mjs --verify-registry pass.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "count",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 30
+        },
+        {
+          "field": "root_id",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": "AC-000"
+        },
+        {
+          "field": "docs_present",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lkb_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-registry"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "acceptance": "Extend .exophial/lkb/glossary.txt with 12 pure-SVO ACE sentences, add matching lemmas to .exophial/lkb/lexicon.ulex, and add root glossary.md.",
+      "form": "work",
+      "phase": "stratum_0"
+    },
+    {
+      "acceptance": "Regenerate packages/invariants/src/invariants_gen.ts with strict InvariantId union AC-000..AC-029 and INVARIANTS record map.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Revise AC-001 and AC-007 and add AC-013..AC-029 in .exophial/invariants.ir.json; amend docs/SPEC.md and add docs/mobile-framework-plan.md, docs/exophial-plan.md, and docs/pq-roadmap.md.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse --verify-registry flag cleanly in scripts/test.mjs while preserving default node:test invocation.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/invariants in strict TypeScript ESM proving totality across all 30 invariant records.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Update packages/invariants/test/invariants.test.ts and verify both npm run check and node scripts/test.mjs --verify-registry pass.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-001",
+    "AC-007",
+    "AC-000"
+  ]
+}
