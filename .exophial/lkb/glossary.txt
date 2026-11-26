@@ -1,7 +1,8 @@
-Every shielded-wallet reserves a nullifier in a note-reservation.
-Every shielded-wallet releases a note-reservation when a call is abandoned.
-Every relayer verifies a fee-schedule before a relayer submits a calldata.
-Every relayer validates a channel-deposit for an adjudicator.
-Every watchtower monitors an adjudicator and a custodian.
-Every daemon loads a config from a manifest.
+Every shielded-wallet reserves a nullifier.
+Every shielded-wallet releases a note-reservation.
+Every relayer verifies a fee-schedule.
+Every relayer submits a calldata.
+Every relayer validates a channel-deposit.
+Every watchtower monitors an adjudicator.
+Every daemon loads a config.
 Every registry validates an invariant.
