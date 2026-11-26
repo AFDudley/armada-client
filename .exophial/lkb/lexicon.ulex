@@ -1,0 +1,71 @@
+% armada-client domain lexicon (Attempto Controlled English user lexicon)
+% Seeded for TypeScript LKB harvesting and intake restatement.
+
+noun_sg(adjudicator, adjudicator, neutr).
+noun_pl(adjudicators, adjudicator, neutr).
+noun_sg(watchtower, watchtower, neutr).
+noun_pl(watchtowers, watchtower, neutr).
+noun_sg(relayer, relayer, neutr).
+noun_pl(relayers, relayer, neutr).
+noun_sg(nullifier, nullifier, neutr).
+noun_pl(nullifiers, nullifier, neutr).
+noun_sg(custodian, custodian, neutr).
+noun_pl(custodians, custodian, neutr).
+noun_sg('channel-deposit', 'channel-deposit', neutr).
+noun_pl('channel-deposits', 'channel-deposit', neutr).
+noun_sg('fee-schedule', 'fee-schedule', neutr).
+noun_pl('fee-schedules', 'fee-schedule', neutr).
+noun_sg('shielded-wallet', 'shielded-wallet', neutr).
+noun_pl('shielded-wallets', 'shielded-wallet', neutr).
+noun_sg(fixturenet, fixturenet, neutr).
+noun_pl(fixturenets, fixturenet, neutr).
+noun_sg('note-reservation', 'note-reservation', neutr).
+noun_pl('note-reservations', 'note-reservation', neutr).
+noun_sg(calldata, calldata, neutr).
+noun_pl(calldatas, calldata, neutr).
+noun_sg(broadcaster, broadcaster, neutr).
+noun_pl(broadcasters, broadcaster, neutr).
+noun_sg(manifest, manifest, neutr).
+noun_pl(manifests, manifest, neutr).
+noun_sg(config, config, neutr).
+noun_pl(configs, config, neutr).
+noun_sg(daemon, daemon, neutr).
+noun_pl(daemons, daemon, neutr).
+noun_sg(invariant, invariant, neutr).
+noun_pl(invariants, invariant, neutr).
+noun_sg(registry, registry, neutr).
+noun_pl(registries, registry, neutr).
+
+tv_finsg(reserves, reserve).
+tv_infpl(reserve, reserve).
+tv_pp(reserved, reserve).
+tv_finsg(releases, release).
+tv_infpl(release, release).
+tv_pp(released, release).
+tv_finsg(relays, relay).
+tv_infpl(relay, relay).
+tv_pp(relayed, relay).
+tv_finsg(verifies, verify).
+tv_infpl(verify, verify).
+tv_pp(verified, verify).
+tv_finsg(decodes, decode).
+tv_infpl(decode, decode).
+tv_pp(decoded, decode).
+tv_finsg(encodes, encode).
+tv_infpl(encode, encode).
+tv_pp(encoded, encode).
+tv_finsg(shields, shield).
+tv_infpl(shield, shield).
+tv_pp(shielded, shield).
+tv_finsg(unshields, unshield).
+tv_infpl(unshield, unshield).
+tv_pp(unshielded, unshield).
+tv_finsg(validates, validate).
+tv_infpl(validate, validate).
+tv_pp(validated, validate).
+tv_finsg(submits, submit).
+tv_infpl(submit, submit).
+tv_pp(submitted, submit).
+tv_finsg(checks, check).
+tv_infpl(check, check).
+tv_pp(checked, check).

@@ -39,7 +39,9 @@ export interface ClientWallet {
 }
 export function openWallet(config: ClientConfig, rootSecret: Uint8Array, name: string): Promise<ClientWallet>;
 ```
-- Storage: `LevelStorageAdapter` over `classic-level` at `<dataDir>/wallets/<name>`.
+- Storage: `LevelStorageAdapter` over `classic-level` at `<dataDir>/wallets/<name>`. Because `classic-level` takes an
+  exclusive OS file lock per directory, each role/process (e.g. `relayer` inside `daemon` vs `user` CLI commands)
+  MUST use a distinct `<name>` directory and never open the same LevelDB path concurrently.
 - Prover: `createSnarkjsProver()`. Artifacts: `HttpArtifactSource(config.armada.artifactsBaseUrl, …)` with the manifest
   copied to `packages/wallet/circuits.manifest.json` from `armada-interface/src/config/circuits.manifest.json` at
   `158933c` (record the source in a `circuits.manifest.SOURCE` file), cached on disk under `<dataDir>/artifacts`.

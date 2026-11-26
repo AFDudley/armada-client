@@ -20,7 +20,9 @@ commands for the wallet.
   - `GET /status/:txHash` → `{status: "pending"|"confirmed"|"failed", blockNumber?}` from the receipt;
   - `GET /health` → `{status: "healthy", chainHead, relayerAddress}`.
 - `armada-client --config <file> wallet address|balance|sync|shield <usdc>` — wallet operations using
-  `wallet.rootSecretFile`; `shield` signs with the EOA key file given by `--eoa-key <file>`.
+  `wallet.rootSecretFile` under an isolated `<dataDir>/wallets/wallet` directory (distinct from the daemon's
+  `<dataDir>/wallets/relayer` LevelDB directory so `classic-level` exclusive locks never collide while `daemon` runs);
+  `shield` signs with the EOA key file given by `--eoa-key <file>`.
 - Graceful shutdown on SIGINT/SIGTERM (close HTTP, close wallets).
 
 ## Acceptance (on the armada-nitro fixturenet; paste output)

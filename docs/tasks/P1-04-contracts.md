@@ -1,6 +1,6 @@
 # P1-04 `contracts` package
 
-Depends on: P1-01. Read `docs/SPEC.md` D10.
+Depends on: P1-01, P1-03. Read `docs/SPEC.md` D10.
 
 ## Goal
 Typed access to the armada-nitro contracts and the encoders the wallet and relayer need.

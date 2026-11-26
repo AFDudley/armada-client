@@ -15,7 +15,7 @@ A self-contained Linux x64 tarball of `armada-client` that runs on a machine wit
 ## Acceptance
 ```sh
 node scripts/package-linux.mjs
-docker run --rm -v $PWD/dist-release:/r ubuntu:22.04 sh -c 'cd /tmp && tar xzf /r/armada-client-*-linux-x64.tar.gz && ./armada-client/armada-client --help'
+podman run --rm -v $PWD/dist-release:/r ubuntu:22.04 sh -c 'cd /tmp && tar xzf /r/armada-client-*-linux-x64.tar.gz && ./armada-client/armada-client --help'
 ```
 The container has no Node; `--help` prints usage. Paste output and the tarball size.
 

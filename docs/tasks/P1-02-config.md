@@ -42,7 +42,10 @@ export function readSecretFile(file: string): Promise<Uint8Array>;         // 0x
 Validation rules: every address passes `ethers.getAddress` and is stored checksummed; `chainId`, `deployBlock`,
 ports, `feeTtlSeconds`, `feeBufferBps` are non-negative integers; fee strings match `^[0-9]+$`; unknown keys are an
 error; a missing required key is an error whose `path` names it. File paths inside the config resolve relative to
-the config file.
+the config file. `readSecretFile(file)` trims trailing whitespace, requires a `0x`-prefixed 32-byte (64-hex-char)
+secret, and throws `ConfigError` on missing files or malformed hex. When `relayer` is omitted or `relayer.enabled`
+is `false` (SPEC D11), `parseConfig` accepts a disabled relayer section (`{ enabled: false }` or full fields with
+`enabled: false`) and never requires starting an HTTP listener.
 
 No configuration files are committed: P1-05 generates them from armada-nitro's deployment manifests.
 

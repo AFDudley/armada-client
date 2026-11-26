@@ -2,8 +2,8 @@
 
 One TypeScript codebase for three roles — shielded **wallet**, channel **watchtower**, transaction **relayer** — shipped
 as a Linux daemon and as iOS/Android apps. The phone apps run the same Node code inside nodejs-mobile, the way
-Railway (Railgun's wallet) does. Tasks are executed by `localfirst` workers; each task brief in `docs/tasks/` is
-self-contained.
+Railway (Railgun's wallet) does. Tasks are executed by `exophial` workers (`exophial intake` → `exophial dispatch` →
+`exophial integrate` onto `integrated`); each task brief in `docs/tasks/` is self-contained.
 
 ## 1. Decisions
 
@@ -48,13 +48,13 @@ Express, no Postgres: HTTP uses `node:http`.
 
 | Thing | Pin |
 |---|---|
-| Node | 18.20.4, installed on kelce at `~/.local/node-v18.20.4-linux-x64` |
+| Node | 18.20.4, pinned hermetically in `flake.nix` / `nix/pins.nix` (and `.nvmrc`) |
 | armada-sdk | `ship-armada/armada-sdk` `a77ceeb` (submodule) |
 | armada-nitro | `AFDudley/armada-nitro` (contracts, ABIs, and the test environment); commit pinned when its environment lands |
 | Armada deployment | Sepolia `demo3`: pool `0x5f3324b47b3CFf937BB67C30B362898E193e5216`, USDC `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`, deploy block `11588108`, chain id `11155111` |
 | Circuit artifacts | base `https://circuits.knowable.run/v0.1.0-dev`, manifest `armada-interface/src/config/circuits.manifest.json` @ `158933c` (release `v0.1.0-dev`) |
 | Test environment | The armada-nitro environment: a laconic-so fixturenet (real geth + lighthouse) brought to the target state by armada-nitro's reconciler, then Sepolia brought to the same state by the same reconciler |
-| Reference code (read-only) | kelce `~/code/git_puller/repos/`: `armada-relayer`, `armada-sdk`, `armada-interface`, `ts-nitro`, `waku-broadcaster-client`, `Railway-Wallet` |
+| Reference code (read-only) | sibling checkouts (`../` or `$ARMADA_REPOS_ROOT`): `armada-relayer`, `armada-sdk`, `armada-interface`, `ts-nitro`, `waku-broadcaster-client`, `Railway-Wallet` |
 
 ## 4. Networks
 
@@ -77,14 +77,16 @@ manifest (P1-05). Switching target = switching manifest. Everything is proven on
   (fee verification, allowlist, binding) needs a negative case.
 - **No exception lists, no skipped tests, no retries to green.**
 
-## 6. Worker protocol (localfirst)
+## 6. Worker protocol (exophial)
 
-1. Work on kelce in `~/code/git_puller/repos/armada-client`, on branch `task/<id>` from `main`. Use Node 18.20.4:
-   `export PATH=$HOME/.local/node-v18.20.4-linux-x64/bin:$PATH`.
-2. Do only what the brief says. If a fact in the brief is wrong (a path, a signature, a version), stop and report the
-   discrepancy with evidence instead of improvising.
-3. Run the brief's acceptance commands exactly and include their real output in the report.
-4. Commit with a message naming the task id. Do not push; the integrator reviews and merges.
+1. Work inside an isolated `exophial` worker worktree/container provisioned from `integrated` (`.exophial/config.yaml`,
+   hermetic Nix `flake.nix` gate pinning Node 18.20.4). Never commit directly to `integrated` or `main`.
+2. Do only what the filed pebble spec and brief say. If a fact in the brief is wrong (a path, a signature, a version),
+   stop and report the discrepancy with evidence instead of improvising.
+3. Run the commit-boundary gate (`npm run check` inside the flake container) and the brief's acceptance commands
+   exactly, recording real output in the handoff.
+4. Commit with a message naming the pebble/task id. Do not push or hand-merge; `exophial integrate` is the sole
+   integrator advancing `integrated`.
 5. Report: files changed, acceptance output, and any open question.
 
 ## 7. Phases
@@ -96,8 +98,8 @@ manifest (P1-05). Switching target = switching manifest. Everything is proven on
 | P1-01 | Toolchain and workspace | — |
 | P1-02 | `config` package | P1-01 |
 | P1-03 | Vendor `armada-sdk` | P1-01 |
-| P1-04 | `contracts` package | P1-01 |
-| P1-05 | Use the armada-nitro environment (config from its deployment manifest) | armada-nitro environment |
+| P1-04 | `contracts` package | P1-01, P1-03 |
+| P1-05 | Use the armada-nitro environment (config from its deployment manifest) | P1-02, armada-nitro environment |
 | P1-06 | `wallet` package | P1-02, P1-03, P1-04, P1-05 |
 | P1-07 | `relay` package | P1-03, P1-04, P1-06 |
 | P1-08 | Daemon, HTTP server, CLI | P1-02, P1-06, P1-07 |
@@ -111,7 +113,7 @@ request/response). P2-03 Vendor `ts-nitro`, Node 18 build. P2-04 Adapt ts-nitro 
 `depositFromNote` funding, `SHIELD` allocations, custodian-aware signature check via EIP-1271 `isValidSignature`
 on the custodian contract). P2-05
 `WakuMessageService`. P2-06 Watchtower (answer `ChallengeRegistered` within the window). P2-07 Hub role (custodian-backed
-counterparty). P2-08 Acceptance e2e for the contract-layer paths of the 21.
+counterparty). P2-08 Acceptance e2e for the 21 contract-layer channel/adjudicator paths specified in `AFDudley/armada-nitro` (`docs/SPEC.md` §21-path test matrix).
 
 ### Phase 3 — mobile (briefs written when phase 2 merges)
 

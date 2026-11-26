@@ -3,9 +3,17 @@ dist/
 *.tsbuildinfo
 data/
 
-# exophial runtime state (config.yaml is tracked)
+# exophial runtime state (config, invariant IR, and LKB are tracked)
+.worktrees/
+.scratch/
 .pebbles/reducer_ledger.jsonl
+.pebbles/reducer_ledger.jsonl.lock
 .exophial/*
 !.exophial/config.yaml
+!.exophial/invariants.ir.json
+!.exophial/lkb/
+!.exophial/lkb/**
 # exophial omp worker settings, written into each worker worktree
 .omp-config.yml
+result
+result-*

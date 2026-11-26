@@ -25,8 +25,11 @@ present only on the fixturenet, where the reconciler funds each with ETH and USD
 stop and report the difference.
 
 ## Deliver
-- `scripts/config-from-manifest.mjs <manifest> <out-file> [--host]`: writes a `ClientConfig` (P1-02) from the manifest,
-  using `hostRpcUrl` with `--host`, else `rpcUrl`; validates it with `parseConfig` before writing. Wallet and relayer key
+- `scripts/config-from-manifest.mjs <manifest> <out-file> [--host]`: writes a `ClientConfig` (P1-02) from the manifest
+  (`manifest.json` from the fixturenet `armada_env` volume or `env/manifests/sepolia.json`; never hardcode a
+  `fixturenet.json` filename), projecting only `network`, `armada`, and `armadaNitro` (dropping manifest-only `assets`
+  and `testAccounts` so `P1-02` `parseConfig`'s strict unknown-key check passes), using `hostRpcUrl` with `--host`,
+  else `rpcUrl`; validates it with `parseConfig` before writing. Wallet and relayer key
   file paths come from flags `--wallet-secret <file>`, `--relayer-eoa-key <file>`, `--relayer-secret <file>`,
   `--relayer-port <n>`; relayer fees from `--fees transfer=<raw>,unshield=<raw>`. The relayer section is written with
   `enabled: true` only when `--enable-relayer` is given; otherwise `enabled: false` (SPEC D11).
