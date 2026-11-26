@@ -21,8 +21,11 @@
       mkdir -p $out
       cp -r --no-preserve=ownership . $out/
       chmod -R u+w $out
+      substituteInPlace $out/lib/node_modules/npm/bin/npm-cli.js $out/lib/node_modules/npm/bin/npx-cli.js \
+        --replace-quiet '#!/usr/bin/env node' "#!$out/bin/node"
       runHook postInstall
     '';
+    passthru.python = pkgs.python312;
     meta.mainProgram = "node";
   };
 

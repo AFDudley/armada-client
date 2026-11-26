@@ -94,6 +94,22 @@ EOF
     layers = [ toolsLayer ];
   };
 
+  nodeModules = pkgs.importNpmLock.buildNodeModules {
+    npmRoot = gateSrc;
+    nodejs = pins.node18;
+  };
+
+  nodeModulesLayer = n2c.buildLayer {
+    copyToRoot = [
+      (pkgs.runCommand "armada-client-node-modules" { } ''
+        mkdir -p $out/gate
+        cp -r ${nodeModules}/node_modules $out/gate/node_modules
+        chmod -R u+w $out/gate/node_modules
+      '')
+    ];
+    layers = [ fhsLayer ];
+  };
+
   gateTree = pkgs.runCommand "armada-client-gate-tree" { } ''
     mkdir -p $out/gate
     cp -r ${gateSrc}/. $out/gate/
@@ -105,6 +121,7 @@ n2c.buildImage {
   layers = [
     toolsLayer
     fhsLayer
+    nodeModulesLayer
   ];
   copyToRoot = [ gateTree ];
   config = {
