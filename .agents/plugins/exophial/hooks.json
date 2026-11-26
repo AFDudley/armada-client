@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exophial hook agy-bridge --event pre-tool-use",
+            "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event pre-tool-use",
             "timeout": 5
           }
         ]
@@ -15,14 +15,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "exophial hook agy-bridge --event session-start",
+        "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event session-start",
         "timeout": 10
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "exophial hook agy-bridge --event pre-invocation",
+        "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event pre-invocation",
         "timeout": 5
       }
     ]
