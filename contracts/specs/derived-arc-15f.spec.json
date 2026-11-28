@@ -1,0 +1,131 @@
+{
+  "id": "derived-arc-15f",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a co-signer verifies a spend-intent then the co-signer reports a result.\nWhat holds now? Describe the current, observed state. packages/rust-core does not contain institutional co-signer modules, and the mpc-core check output is absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The mpc-core check output reports ok equal to true, intent_ok equal to true, policy_ok equal to true, wal_ok equal to true, attestation_ok equal to true, quorum_ok equal to true, and channel_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-mpc-core returning JSON stdout with ok=true, intent_ok=true, policy_ok=true, wal_ok=true, attestation_ok=true, quorum_ok=true, and channel_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. CRITICAL offline hermetic gate rule: keep ZERO external crates.io dependencies in packages/rust-core/Cargo.toml (Rust 1.86.0 std + existing crate::crypto / crate::zeroize only); do NOT modify package-lock.json, flake.nix, nix/gate.nix, or .exophial/invariants.ir.json; keep packages/rust-core/target/ ignored so zero build artifacts are tracked. Deliverables in packages/rust-core/src/ (wired into src/lib.rs, zero rustc warnings): (1) src/intent.rs: SpendIntentContext (nullifiers, commitments_out, merkle_root, bound_params, commitment_ciphertext) + compute_spend_intent_digest(&SpendIntentContext) -> [u8; 32] using crate::crypto::sha256 with domain separation, plus verify_spend_intent(ctx, coordinator_digest) aborting on any 1-bit mismatch before partial signature release (AC-022). (2) src/policy.rs: SpendPolicy (max_tx_amount, allowed_tokens, allowed_destinations, min_quorum) + evaluate_policy(&SpendPolicy, &VerifiedIntent) deterministically rejecting cap/allowlist/quorum violations (AC-023). (3) src/nonce_wal.rs: crash-safe file-backed monotonic NonceWal persisting round counter + commitment record with File::sync_all(), deleting and zeroizing single-use nonces before partial signature release, and refusing duplicate or replayed round/nonce ids across reopen/restart (AC-024). (4) src/attestation.rs: GrapheneOS Pixel Titan M2 attestation verifier validating root CA match, SecurityLevel::StrongBox, device_locked == true, VerifiedBootState::SelfSigned with verified_boot_key in pinned GrapheneOS Pixel SHA-256 allowlist (or explicitly policy-allowed stock Verified), and pinned APK signing cert digest; rejecting unlocked bootloaders, software keystore, unpinned AVB keys, or wrong APK cert (AC-025). (5) src/mpc.rs: ThresholdQuorum (dual-curve BabyJubJub + HubCustodian secp256k1 group public keys, threshold t-of-n, share epoch) supporting partial signature aggregation and quorum_change(new_members) which preserves identical 0zk/BabyJubJub and HubCustodian group public keys while incrementing share_epoch and rejecting any partial signature from an evicted co-signer or old epoch (AC-021, AC-027). (6) src/channel.rs: PeerChannel with versioned CipherSuiteId (V1NoiseX25519P256 only \u2014 zero PQ runtime code in v1, AC-029), authenticating peers via attested StrongBox P-256 identity keys and rejecting unattested peers or unknown CipherSuiteId values. (7) Comprehensive cargo test unit tests for all 6 modules (positive + negative security cases) and --verify-mpc-core handler in scripts/test.mjs running cargo test --manifest-path packages/rust-core/Cargo.toml and emitting JSON {ok, intent_ok, policy_ok, wal_ok, attestation_ok, quorum_ok, channel_ok}.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/rust-core and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define Rust domain types SpendIntentContext, SpendPolicy, NonceWal, AttestationReport, ThresholdQuorum, and CipherSuiteId in packages/rust-core.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-021 quorum-change eviction, AC-022 intent digest verification, AC-023 policy check, AC-024 monotonic nonce-wal, AC-025 GrapheneOS Titan M2 attestation, AC-027 dual-curve quorum state, and AC-029 CipherSuiteId peer channel.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate coordinator digests, WAL records, attestation chains, CipherSuiteId headers, and --verify-mpc-core flag at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/rust-core with rustc 1.86.0 (zero warnings) and strict tsc -b on all TS packages.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including cargo test) and node scripts/test.mjs --verify-mpc-core end to end.",
+  "restatement": "If a co-signer X1 verifies a spend-intent then the co-signer X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a co-signer X1 verifies a spend-intent then the co-signer X1 reports a result."
+    }
+  ],
+  "goal": "If a co-signer X1 verifies a spend-intent then the co-signer X1 reports a result.",
+  "acceptance_criteria": [
+    "If a co-signer X1 verifies a spend-intent then the co-signer X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a co-signer X1 verifies a spend-intent then the co-signer X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a co-signer X1 verifies a spend-intent then the co-signer X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a co-signer X1 verifies a spend-intent then the co-signer X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "intent_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "policy_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "wal_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "attestation_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "quorum_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "channel_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-mpc-core"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define Rust domain types SpendIntentContext, SpendPolicy, NonceWal, AttestationReport, ThresholdQuorum, and CipherSuiteId in packages/rust-core.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-021 quorum-change eviction, AC-022 intent digest verification, AC-023 policy check, AC-024 monotonic nonce-wal, AC-025 GrapheneOS Titan M2 attestation, AC-027 dual-curve quorum state, and AC-029 CipherSuiteId peer channel.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate coordinator digests, WAL records, attestation chains, CipherSuiteId headers, and --verify-mpc-core flag at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/rust-core with rustc 1.86.0 (zero warnings) and strict tsc -b on all TS packages.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including cargo test) and node scripts/test.mjs --verify-mpc-core end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-021",
+    "AC-022",
+    "AC-023",
+    "AC-024",
+    "AC-025",
+    "AC-027",
+    "AC-029"
+  ]
+}
