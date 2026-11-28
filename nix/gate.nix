@@ -26,6 +26,9 @@ let
     pins.node18
     pins.agy
     pins.omp
+    pkgs.rustc
+    pkgs.cargo
+    pkgs.gcc
   ];
 
   nixLdLibs = pkgs.runCommand "armada-client-gate-nix-ld-libs" { } ''

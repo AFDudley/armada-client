@@ -31,6 +31,8 @@
     {
       packages.${system} = {
         exophial-gate = exophialGate;
+        rustc = pkgs.rustc;
+        cargo = pkgs.cargo;
         inherit (pins) node18 agy omp;
       };
     };
