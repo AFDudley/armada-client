@@ -142,7 +142,7 @@ export async function main() {
 
   // Ensure the config package is built before importing it.
   ensureBuilt();
-  const { parseConfig } = await import("@armada-client/config");
+  const { parseConfig } = await import("../packages/config/dist/index.js");
   const baseDir = dirname(resolve(args.outFile));
   parseConfig(config, baseDir); // validate before writing
   writeFileSync(args.outFile, JSON.stringify(config, null, 2) + "\n");

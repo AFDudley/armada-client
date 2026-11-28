@@ -210,7 +210,7 @@ function runVerifyConfig() {
     // config_ok: project the manifest into a ClientConfig and validate it.
     const config = projectManifest(manifest, { host: true });
     ensureConfigBuilt(cwd);
-    const { parseConfig } = await import("@armada-client/config");
+    const { parseConfig } = await import("../packages/config/dist/index.js");
     let config_ok = true;
     try {
       parseConfig(config, join(cwd, "data"));
