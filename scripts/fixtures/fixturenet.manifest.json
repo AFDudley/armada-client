@@ -1,0 +1,28 @@
+{
+  "network": {
+    "name": "fixturenet",
+    "chainId": 31337,
+    "rpcUrl": "http://fixturenet:3334",
+    "hostRpcUrl": "http://127.0.0.1:3334"
+  },
+  "armada": {
+    "pool": "0x0000000000000000000000000000000000000001",
+    "usdc": "0x0000000000000000000000000000000000000002",
+    "deployBlock": 0,
+    "artifactsBaseUrl": "https://circuits.knowable.run/v0.1.0-dev"
+  },
+  "armadaNitro": {
+    "adjudicator": "0x0000000000000000000000000000000000000003",
+    "consensusApp": "0x0000000000000000000000000000000000000004",
+    "hubCustodian": "0x0000000000000000000000000000000000000005"
+  },
+  "assets": {
+    "weth": "0x0000000000000000000000000000000000000006",
+    "wstETH": "0x0000000000000000000000000000000000000007",
+    "waUSDC": "0x0000000000000000000000000000000000000008"
+  },
+  "testAccounts": [
+    { "address": "0x0000000000000000000000000000000000000009", "privateKeyFile": "data/test-account-1.key" },
+    { "address": "0x0000000000000000000000000000000000000010", "privateKeyFile": "data/test-account-2.key" }
+  ]
+}

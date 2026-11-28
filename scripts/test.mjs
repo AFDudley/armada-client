@@ -1,6 +1,6 @@
 // Node 18 does not expand globs in `node --test` arguments; list test files here instead.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const EXPECTED_COUNT = 30;
@@ -185,6 +185,55 @@ function verifyToolchain() {
   process.exit(ok ? 0 : 1);
 }
 
+function runVerifyConfig() {
+  return (async () => {
+    const { projectManifest } = await import("./config-from-manifest.mjs");
+    const cwd = process.cwd();
+    const manifestPath = join(cwd, "scripts/fixtures/fixturenet.manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+
+    // manifest_ok: the manifest exposes the required projected sections.
+    const manifest_ok = !!(
+      manifest.network &&
+      manifest.armada &&
+      manifest.armadaNitro &&
+      manifest.network.name &&
+      manifest.network.chainId >= 0 &&
+      manifest.network.rpcUrl &&
+      manifest.armada.pool &&
+      manifest.armada.usdc &&
+      manifest.armada.deployBlock >= 0 &&
+      manifest.armadaNitro.adjudicator &&
+      manifest.armadaNitro.consensusApp
+    );
+
+    // config_ok: project the manifest into a ClientConfig and validate it.
+    const config = projectManifest(manifest, { host: true });
+    ensureConfigBuilt(cwd);
+    const { parseConfig } = await import("@armada-client/config");
+    let config_ok = true;
+    try {
+      parseConfig(config, join(cwd, "data"));
+    } catch {
+      config_ok = false;
+    }
+
+    const ok = config_ok && manifest_ok;
+    process.stdout.write(
+      `${JSON.stringify({ ok, config_ok, manifest_ok })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
+function ensureConfigBuilt(cwd) {
+  const dist = join(cwd, "packages/config/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "packages/config"], { stdio: "inherit" });
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -209,31 +258,40 @@ if (process.argv.slice(2).includes("--verify-toolchain")) {
 if (process.argv.slice(2).includes("--verify-registry")) {
   runVerifyRegistry();
 }
+const args = process.argv.slice(2);
+if (args.includes("--verify-config")) {
+  runVerifyConfig().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
-const files = [];
-for (const root of ["packages", "apps"]) {
-  if (!existsSync(root)) continue;
-  for (const pkg of readdirSync(root)) {
-    const dir = join(root, pkg, "test");
-    if (!existsSync(dir)) continue;
-    for (const f of readdirSync(dir))
-      if (f.endsWith(".test.ts")) files.push(join(dir, f));
+if (!args.includes("--verify-config")) {
+  const files = [];
+  for (const root of ["packages", "apps"]) {
+    if (!existsSync(root)) continue;
+    for (const pkg of readdirSync(root)) {
+      const dir = join(root, pkg, "test");
+      if (!existsSync(dir)) continue;
+      for (const f of readdirSync(dir))
+        if (f.endsWith(".test.ts")) files.push(join(dir, f));
+    }
   }
-}
-if (files.length === 0) {
-  console.error("no test files under packages/*/test or apps/*/test");
-  process.exit(1);
-}
-const cargoManifest = "packages/rust-core/Cargo.toml";
-const r = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], {
-  stdio: "inherit",
-});
-const nodeStatus = r.status ?? 1;
-let exitCode = nodeStatus;
-if (existsSync(cargoManifest)) {
-  const cr = spawnSync("cargo", ["test", "--manifest-path", cargoManifest], {
+  if (files.length === 0) {
+    console.error("no test files under packages/*/test or apps/*/test");
+    process.exit(1);
+  }
+  const cargoManifest = "packages/rust-core/Cargo.toml";
+  const r = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], {
     stdio: "inherit",
   });
-  exitCode = Math.max(nodeStatus, cr.status ?? 1);
+  const nodeStatus = r.status ?? 1;
+  let exitCode = nodeStatus;
+  if (existsSync(cargoManifest)) {
+    const cr = spawnSync("cargo", ["test", "--manifest-path", cargoManifest], {
+      stdio: "inherit",
+    });
+    exitCode = Math.max(nodeStatus, cr.status ?? 1);
+  }
+  process.exit(exitCode);
 }
-process.exit(exitCode);
