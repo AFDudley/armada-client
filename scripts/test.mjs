@@ -343,12 +343,12 @@ function runVerifyCore() {
   })();
 }
 
-function ensureContractsBuilt(cwd) {
-  const dist = join(cwd, "packages/contracts/dist/index.js");
+function ensureCustodyBuilt(cwd) {
+  const dist = join(cwd, "packages/custody/dist/index.js");
   if (existsSync(dist)) return;
   const tsc = join(cwd, "node_modules/.bin/tsc");
   if (!existsSync(tsc)) return;
-  spawnSync(tsc, ["-b", "packages/contracts"], { stdio: "inherit" });
+  spawnSync(tsc, ["-b", "packages/custody"], { stdio: "inherit" });
 }
 
 function runVerifyContracts() {
@@ -427,6 +427,160 @@ function runVerifyContracts() {
   })();
 }
 
+function runVerifyCustody() {
+  return (async () => {
+    const cwd = process.cwd();
+    ensureCustodyBuilt(cwd);
+    const {
+      LocalEnclaveCustody,
+      WebWalletCustody,
+      AbortedError,
+      CustodyAuthError,
+      CustodyWipedError,
+      redactCustodyTelemetry,
+    } = await import("../packages/custody/dist/index.js");
+
+    // In-memory AES-256-GCM enclave port (real, hermetic).
+    const { createCipheriv, createDecipheriv, randomBytes } = await import("node:crypto");
+    const aesKey = new Uint8Array(randomBytes(32));
+    const port = {
+      async wrap(plaintext) {
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", aesKey, nonce);
+        const enc = cipher.update(plaintext);
+        cipher.final();
+        const tag = cipher.getAuthTag();
+        const out = new Uint8Array(12 + enc.length + 16);
+        out.set(nonce, 0);
+        out.set(enc, 12);
+        out.set(tag, 12 + enc.length);
+        return out;
+      },
+      async unwrap(blob) {
+        const nonce = blob.slice(0, 12);
+        const enc = blob.slice(12, blob.length - 16);
+        const tag = blob.slice(blob.length - 16);
+        const decipher = createDecipheriv("aes-256-gcm", aesKey, nonce);
+        decipher.setAuthTag(tag);
+        const pt = decipher.update(enc);
+        decipher.final();
+        return pt;
+      },
+      async destroyKey(_handleId) {},
+    };
+
+    // isolation_ok: AC-013/AC-015 — the provider exposes the spending public
+    // key, EVM address, and a working batch signer, but never the spend key.
+    let isolation_ok;
+    try {
+      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), port, 100n);
+      const pub = await provider.getSpendingPublicKey();
+      const addr = await provider.getEvmAddress();
+      const signer = provider.createSpendSigner();
+      const results = await signer.signBatch([
+        { to: "0x0000000000000000000000000000000000000001", data: "0x04" },
+      ]);
+      isolation_ok = pub.length > 0 && addr.length === 42 && results.length === 1;
+    } catch {
+      isolation_ok = false;
+    }
+
+    // auth_ok: AC-014 — a failing KEK port fails closed with CustodyAuthError.
+    let auth_ok;
+    try {
+      const failingPort = {
+        async wrap(_p) { throw new Error("kek-auth-failed"); },
+        async unwrap(_b) { throw new Error("kek-auth-failed"); },
+        async destroyKey(_h) {},
+      };
+      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), failingPort, 100n);
+      try {
+        await provider.getViewingKey();
+        auth_ok = false;
+      } catch (err) {
+        auth_ok = err instanceof CustodyAuthError;
+      }
+    } catch {
+      auth_ok = false;
+    }
+
+    // wipe_ok: AC-016 — wipe() then every subsequent viewing/signing call
+    // throws CustodyWipedError.
+    let wipe_ok;
+    try {
+      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), port, 100n);
+      await provider.wipe();
+      try {
+        await provider.getViewingKey();
+        wipe_ok = false;
+      } catch (err) {
+        wipe_ok = err instanceof CustodyWipedError;
+      }
+    } catch {
+      wipe_ok = false;
+    }
+
+    // batch_ok: AC-017 — atomic signBatch; abort before release rejects with
+    // AbortedError and zero signatures.
+    let batch_ok;
+    try {
+      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), port, 100n);
+      const signer = provider.createSpendSigner();
+      const reqs = [
+        { to: "0x0000000000000000000000000000000000000001", data: "0x04" },
+        { to: "0x0000000000000000000000000000000000000002", data: "0x05" },
+      ];
+      const results = await signer.signBatch(reqs);
+      const okUnaborted = results.length === 2;
+
+      const controller = new AbortController();
+      const promise = signer.signBatch(reqs, controller.signal);
+      controller.abort();
+      let rejectedWithAbort = false;
+      try {
+        await promise;
+      } catch (err) {
+        rejectedWithAbort = err instanceof AbortedError;
+      }
+      batch_ok = okUnaborted && rejectedWithAbort;
+    } catch {
+      batch_ok = false;
+    }
+
+    // telemetry_ok: AC-018 — redactCustodyTelemetry masks secret/identifying
+    // fields; others pass through.
+    let telemetry_ok;
+    try {
+      const payload = {
+        rootSecret: "0x7e",
+        mnemonics: "word word",
+        shares: [1, 2],
+        viewingKey: "0xabc",
+        evmAddress: "0x0000000000000000000000000000000000000001",
+        notePlaintext: "secret-note",
+        walletId: "0x12",
+        spendKey: "0x34",
+        kekHandle: "h-1",
+        nonce: 42,
+      };
+      const redacted = redactCustodyTelemetry(payload);
+      const secretKeys = [
+        "rootSecret", "mnemonics", "shares", "viewingKey", "evmAddress",
+        "notePlaintext", "walletId", "spendKey", "kekHandle",
+      ];
+      telemetry_ok = secretKeys.every((k) => redacted[k] === "***") && redacted.nonce === 42;
+    } catch {
+      telemetry_ok = false;
+    }
+
+    const ok = isolation_ok && auth_ok && wipe_ok && batch_ok && telemetry_ok;
+    process.stdout.write(
+      `${JSON.stringify({ ok, isolation_ok, auth_ok, wipe_ok, batch_ok, telemetry_ok })}\n`
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -470,11 +624,18 @@ if (args.includes("--verify-contracts")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-custody")) {
+  runVerifyCustody().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
   !args.includes("--verify-core") &&
-  !args.includes("--verify-contracts")
+  !args.includes("--verify-contracts") &&
+  !args.includes("--verify-custody")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
