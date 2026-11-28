@@ -1,0 +1,110 @@
+{
+  "id": "derived-arc-f68",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If an artifact-source verifies a manifest-digest then the artifact-source reports a result.\nWhat holds now? Describe the current, observed state. packages/core does not exist, no StorageAdapter with chain-state-only namespace reset, SHA-256 VerifiedArtifactSource, or armada-interface-compatible AES-256-GCM backup module exists, and the core verification output is absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The core check output reports ok equal to true, storage_ok equal to true, artifacts_ok equal to true, and backup_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-core returning JSON stdout with ok=true, storage_ok=true, artifacts_ok=true, and backup_ok=true (exit 0). Preserve --verify-registry, --verify-toolchain, and default node scripts/test.mjs behavior so npm run check passes. Zero new external npm dependencies (use built-in Node 18 node:crypto only \u2014 do not modify package-lock.json, flake.nix, nix/gate.nix, or .exophial/invariants.ir.json). Add packages/core reference to root tsconfig.json and CLAUDE.md in packages/core, src, test. Deliverables: (1) packages/core/src/storage/: StorageAdapter interface matching @armada/sdk (get, put, del, batch/update atomicity, clearChainState), StorageNamespace {schemaVersion, chainId, poolAddress, deployBlock}, SqlExecutor port for expo-sqlite integration, and NamespacedStorageAdapter + InMemorySqlExecutor implementation that resets ONLY chain-derived state (merkle/scan/txo namespaces) on StorageNamespace mismatch while preserving custody/identity records intact (AC-007). (2) packages/core/src/prover/: ArtifactManifest and VerifiedArtifactSource wrapping an underlying ArtifactSource port, computing SHA-256 via node:crypto against circuits.manifest.json digests before returning wasm/zkey/vkey bytes, and throwing ArtifactIntegrityError on any missing entry or 1-bit digest mismatch (AC-028). (3) packages/core/src/crypto/backup.ts: exact armada-interface/src/lib/crypto/kdf.ts interoperability using Node 18 node:crypto: deriveRootSecret (HKDF-SHA-256 salt='armada-v1' info='root' over 65-byte sig), deriveWalletId (HKDF-Expand info='armada-wallet-id:v1' 16 bytes hex), antiPhishChecksumBytes (first 6 bytes of SHA-256(rootSecret || 'armada-check')) + formatChecksumDisplay ('xxxx xxxx xxxx'), assertEntropyFloor (>= 2^64), encryptBackup/decryptBackup for BackupBlob (armada-backup-v2 40-byte payload [32B rootSecret | 8B uint64-BE creationBlock], plus read-only armada-backup-v1 32-byte legacy decode with creationBlock=0), PBKDF2-SHA-256 default 600_000 iterations with PBKDF2_ITERATIONS_MAX=10_000_000 cap and optional test iterations override, AES-256-GCM 12-byte nonce + 16-byte tag failing closed on wrong passphrase or any 1-bit ciphertext/tag tamper (AC-019, AC-020). (4) Comprehensive red-before-green node:test suite in packages/core/test/core.test.ts covering all positive and negative security cases. (5) Add --verify-core flag handling in scripts/test.mjs verifying storage namespace reset, artifact tamper rejection, and backup round-trip + tamper rejection, printing JSON {ok, storage_ok, artifacts_ok, backup_ok}.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/core and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define strict TypeScript types StorageNamespace, StorageAdapter, SqlExecutor, ArtifactManifest, ArtifactIntegrityError, BackupBlob, and BackupPayload in packages/core.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-007 chain-state-only reset, AC-019/AC-020 authenticated AES-256-GCM backup parity, and AC-028 SHA-256 artifact integrity.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate BackupBlob fields, PBKDF2 iteration caps, manifest digests, and --verify-core flag strictly at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/core under strict TypeScript ESM (tsc -b) with zero errors or warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including packages/core/test/core.test.ts) and node scripts/test.mjs --verify-core end to end.",
+  "restatement": "If an artifact-source X1 verifies a manifest-digest then the artifact-source X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If an artifact-source X1 verifies a manifest-digest then the artifact-source X1 reports a result."
+    }
+  ],
+  "goal": "If an artifact-source X1 verifies a manifest-digest then the artifact-source X1 reports a result.",
+  "acceptance_criteria": [
+    "If an artifact-source X1 verifies a manifest-digest then the artifact-source X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If an artifact-source X1 verifies a manifest-digest then the artifact-source X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If an artifact-source X1 verifies a manifest-digest then the artifact-source X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If an artifact-source X1 verifies a manifest-digest then the artifact-source X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "storage_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "artifacts_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "backup_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-core"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define strict TypeScript types StorageNamespace, StorageAdapter, SqlExecutor, ArtifactManifest, ArtifactIntegrityError, BackupBlob, and BackupPayload in packages/core.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-007 chain-state-only reset, AC-019/AC-020 authenticated AES-256-GCM backup parity, and AC-028 SHA-256 artifact integrity.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate BackupBlob fields, PBKDF2 iteration caps, manifest digests, and --verify-core flag strictly at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/core under strict TypeScript ESM (tsc -b) with zero errors or warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including packages/core/test/core.test.ts) and node scripts/test.mjs --verify-core end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-007",
+    "AC-019",
+    "AC-020",
+    "AC-028"
+  ]
+}

@@ -90,3 +90,4 @@
 {"type":"comment","timestamp":"2026-11-28T16:56:59.170379Z","issue_id":"arc-37f","payload":{"body":"exophiald: merged (merged_ff). Model: vllm/qwen3.8-27b-ablit. Measured: unavailable (exophial-handoff-cost: no Claude Code transcript found; looked in /home/rix/code/git_puller/repos/armada-client/.exophial/worker-pebbles/arc-37f/agent-home/.claude/projects/-work). Delivery: deploy=no_gate, staging-acceptance=no_gate, prod-verify=no_gate.\n\nexophial-verdict: {\"verdict\": \"pass\"}"}}
 {"type":"close","timestamp":"2026-11-28T16:56:59.171268Z","issue_id":"arc-37f","payload":{"outcome":"merged_ff","reason":"clean fast-forward merge; no rebase was needed"}}
 {"type":"comment","timestamp":"2026-11-28T16:56:59.258107Z","issue_id":"arc-37f","payload":{"body":"exophial-terminal-reconciled: merged"}}
+{"type":"comment","timestamp":"2026-11-28T16:57:19.610128Z","issue_id":"arc-f68","payload":{"body":"worker-tier: local_5090","tier":"local_5090","verdict_kind":"worker_tier"}}
