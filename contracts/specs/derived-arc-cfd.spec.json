@@ -1,0 +1,109 @@
+{
+  "id": "derived-arc-cfd",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a relayer submits a calldata then the relayer reports a result.\nWhat holds now? Describe the current, observed state. packages/contracts source modules, ABI encoders, and scripts/sync-abis.mjs do not exist, and the contracts check output is absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The contracts check output reports ok equal to true, binding_ok equal to true, selector_ok equal to true, and roundtrip_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-contracts returning JSON stdout with ok=true, binding_ok=true, selector_ok=true, and roundtrip_ok=true (exit 0). Preserve --verify-registry, --verify-toolchain, --verify-config, --verify-core, and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: ethers@6.15.0 is already installed in root package.json and /gate/node_modules/ethers, so do NOT modify package-lock.json, flake.nix, nix/gate.nix, or .exophial/invariants.ir.json; import ../packages/contracts/dist/index.js by relative path in scripts/test.mjs (never bare @armada-client/contracts); keep root tsconfig.json files: [] and add packages/contracts to references. Deliverables per docs/tasks/P1-04-contracts.md: (1) packages/contracts (@armada-client/contracts, strict TS ESM, with CLAUDE.md in packages/contracts, src, test) exporting adjudicatorAbi and custodianAbi (loaded from already-committed packages/contracts/abi/ArmadaNitroAdjudicator.json and HubCustodian.json via fs/url relative to import.meta.url so dist/ resolves cleanly), SHIELD_ALLOCATION_TYPE = 3, DEPOSIT_FROM_NOTE_SELECTOR (from Interface(adjudicatorAbi).getFunction('depositFromNote').selector, matching cast sig '0x10a87540'), TRANSACT_SELECTOR, depositBinding(channelId, expectedHeld) using ethers AbiCoder + keccak256, encodeDepositFromNote(channelId, expectedHeld, transaction), and depositFromNoteToTransact(calldata) (decoding depositFromNote and re-encoding embedded Transaction[] as transact(Transaction[]) calldata, throwing on invalid selector/calldata). (2) scripts/sync-abis.mjs <armada-nitro-root> copying abi arrays from out/ArmadaNitroAdjudicator.sol/ArmadaNitroAdjudicator.json and out/HubCustodian.sol/HubCustodian.json into packages/contracts/abi/ and writing SOURCE.json. (3) packages/contracts/test/contracts.test.ts with cast ground-truth vectors: depositBinding(0x0000000000000000000000000000000000000000000000000000000000000001, 0n) === '0xada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d', depositBinding(0x1111111111111111111111111111111111111111111111111111111111111111, 1000000n) === '0x9b768da0910cd9d678f93c1eb418dc9aa34d36b764aa640d1c73a8ffafd2a73d', depositBinding(0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef, 12345678901234567890n) === '0x762297eb23a3887d86100effe24c0f75971609caabcf761c4338be7606ee8e0a', DEPOSIT_FROM_NOTE_SELECTOR === '0x10a87540', encodeDepositFromNote -> depositFromNoteToTransact round-trip preserving nullifiers/commitments, and negative invalid-calldata rejection. (4) Add --verify-contracts to scripts/test.mjs running those checks against ../packages/contracts/dist/index.js and printing JSON {ok, binding_ok, selector_ok, roundtrip_ok}.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/contracts, scripts/sync-abis.mjs, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed ABI exports, Transaction tuple types, and selector constants in packages/contracts.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-004 depositFromNote/transact call shapes, AC-008 ethers 6 encoding against armada-nitro ABIs, and AC-010 external cast ground-truth vectors.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Decode and validate depositFromNote calldata and --verify-contracts flag at the boundary, rejecting unknown selectors.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/contracts under strict TypeScript ESM (tsc -b) with zero errors or warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including packages/contracts/test/contracts.test.ts) and node scripts/test.mjs --verify-contracts end to end.",
+  "restatement": "If a relayer X1 submits a calldata then the relayer X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a relayer X1 submits a calldata then the relayer X1 reports a result."
+    }
+  ],
+  "goal": "If a relayer X1 submits a calldata then the relayer X1 reports a result.",
+  "acceptance_criteria": [
+    "If a relayer X1 submits a calldata then the relayer X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a relayer X1 submits a calldata then the relayer X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a relayer X1 submits a calldata then the relayer X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a relayer X1 submits a calldata then the relayer X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "binding_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "selector_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "roundtrip_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-contracts"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define typed ABI exports, Transaction tuple types, and selector constants in packages/contracts.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-004 depositFromNote/transact call shapes, AC-008 ethers 6 encoding against armada-nitro ABIs, and AC-010 external cast ground-truth vectors.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Decode and validate depositFromNote calldata and --verify-contracts flag at the boundary, rejecting unknown selectors.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/contracts under strict TypeScript ESM (tsc -b) with zero errors or warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including packages/contracts/test/contracts.test.ts) and node scripts/test.mjs --verify-contracts end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-008",
+    "AC-004",
+    "AC-010"
+  ]
+}
