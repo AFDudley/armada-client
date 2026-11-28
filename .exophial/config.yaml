@@ -80,15 +80,15 @@ workers:
   hydrogen:
     backend: agy
     model: "gemini-4-hydrogen-high"
+    credential:
+      command: ["cat", "/home/rix/.gemini/antigravity-cli/antigravity-oauth-token"]
   flash:
     backend: agy
     model: "gemini-3.8-flash-high"
+    credential:
+      command: ["cat", "/home/rix/.gemini/antigravity-cli/antigravity-oauth-token"]
 
 judge_tier: local_5090
 
 llm_transport:
   backend: claude_cli
-
-# Antigravity OAuth credential for containerized agy workers.
-credential:
-  command: ["cat", "/home/rix/.gemini/antigravity-cli/antigravity-oauth-token"]
