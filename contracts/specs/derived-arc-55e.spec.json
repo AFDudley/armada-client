@@ -1,0 +1,108 @@
+{
+  "id": "derived-arc-55e",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry reports a result.\nWhat holds now? Describe the current, observed state. The hermetic gate flake provides only Node 18.20.4 without a pinned Rust toolchain, and the toolchain check output is absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The toolchain check output reports ok equal to true, rustc_ok equal to true, cargo_ok equal to true, and cc_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-toolchain returning JSON stdout with ok=true, rustc_ok=true, cargo_ok=true, and cc_ok=true (exit 0). When invoked without flags, node scripts/test.mjs must keep its existing node:test runner behavior (and additionally run cargo test --manifest-path packages/rust-core/Cargo.toml only when packages/rust-core/Cargo.toml exists), and must preserve --verify-registry unchanged so npm run check passes. Deliverables: (1) Add pkgs.rustc, pkgs.cargo, and pkgs.gcc from the existing pinned nixpkgs input (ac62194c3917d5f474c1a844b6fd6da2db95077d, Rust 1.86.0 \u2014 zero new flake inputs and no flake.lock rewrite) to toolPaths in nix/gate.nix, and export pkgs.rustc and pkgs.cargo under packages.${system} in flake.nix. (2) Add --verify-toolchain flag handling to scripts/test.mjs that spawns rustc --version, cargo --version, and cc --version (falling back to gcc --version), and prints JSON {ok, rustc_ok, cargo_ok, cc_ok} to stdout (exit 0 iff all three succeed). (3) Add conditional cargo test invocation in scripts/test.mjs default mode only when packages/rust-core/Cargo.toml exists. (4) Do not modify package-lock.json, .exophial/invariants.ir.json, or vendor/armada-sdk. Both npm run check and node scripts/test.mjs --verify-registry must continue to pass.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) flake.nix, nix/gate.nix, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No TypeScript domain state type changes.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Preserve AC-000 and prepare hermetic Rust build support for AC-028 in nix/gate.nix and flake.nix.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse --verify-toolchain flag cleanly at the CLI edge of scripts/test.mjs while preserving --verify-registry and default test mode.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify npm run build (strict tsc -b) continues to pass with zero warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check, node scripts/test.mjs --verify-registry, and node scripts/test.mjs --verify-toolchain inside the rebuilt hermetic flake container.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "rustc_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cargo_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cc_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-toolchain"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "No TypeScript domain state type changes."
+    },
+    {
+      "acceptance": "Preserve AC-000 and prepare hermetic Rust build support for AC-028 in nix/gate.nix and flake.nix.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse --verify-toolchain flag cleanly at the CLI edge of scripts/test.mjs while preserving --verify-registry and default test mode.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Verify npm run build (strict tsc -b) continues to pass with zero warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check, node scripts/test.mjs --verify-registry, and node scripts/test.mjs --verify-toolchain inside the rebuilt hermetic flake container.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-028"
+  ]
+}
