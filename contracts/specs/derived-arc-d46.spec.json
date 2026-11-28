@@ -1,0 +1,124 @@
+{
+  "id": "derived-arc-d46",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a custody-provider wraps a root-secret then the custody-provider reports a result.\nWhat holds now? Describe the current, observed state. packages/custody does not exist, and the custody check output is absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The custody check output reports ok equal to true, isolation_ok equal to true, auth_ok equal to true, wipe_ok equal to true, batch_ok equal to true, and telemetry_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-custody returning JSON stdout with ok=true, isolation_ok=true, auth_ok=true, wipe_ok=true, batch_ok=true, and telemetry_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps (do NOT modify package-lock.json, flake.nix, nix/gate.nix, or .exophial/invariants.ir.json); use relative paths for cross-package imports (e.g. ../packages/custody/dist/index.js in scripts/test.mjs and ../../core/dist/index.js inside packages/custody with packages/core referenced in packages/custody/tsconfig.json; never rely on node_modules/@armada-client/* symlinks); keep root tsconfig.json files: [] and add packages/custody to references. Deliverables (packages/custody, strict TS ESM, with CLAUDE.md in packages/custody, src, test): (1) Frozen CustodyProvider interface (mode: 'local-enclave' | 'mpc-quorum' | 'web-wallet' | 'view-only', getViewingKey, getSpendingPublicKey, getEvmAddress, createSpendSigner, signEvmTransaction, signEvmDigest, exportEncryptedBackup?, wipe), SpendSignRequest, SpendSigner (signBatch(requests, signal?: AbortSignal)), EnclaveKeyWrapPort (wrap, unwrap, destroyKey), NativeSignerPort, and typed errors (CustodyAuthError, CustodyWipedError, AbortedError). (2) LocalEnclaveCustody: wraps 32-byte rootSecret via EnclaveKeyWrapPort (never persists plaintext rootSecret or spend key \u2014 AC-013, AC-015), boots view-only state (shareableViewingKey + creationBlock) without exposing spend keys to JS callers, fails closed with CustodyAuthError on any KEK auth failure or cancellation with zero silent downgrade (AC-014), enforces atomic signBatch receiving all SpendSignRequests before releasing any signature and rejecting with AbortedError and zero signatures when AbortSignal fires (AC-017), and implements complete wipe() erasing wrapped blob, KEK handle, viewing key, and local storage so every subsequent viewing or signing call throws CustodyWipedError (AC-016). (3) WebWalletCustody implementing CustodyProvider over packages/core backup.ts (exportEncryptedBackup / restoreFromEncryptedBackup deriving byte-identical walletId, anti-phish checksum, and EVM address with LocalEnclaveCustody \u2014 AC-019, AC-020). (4) redactCustodyTelemetry(value) and safe error formatting ensuring zero secret or identifying material (rootSecret, mnemonics, MPC shares, viewing keys, 0zk addresses, note plaintexts) appears in logs or error strings (AC-018). (5) Comprehensive red-before-green node:test suite in packages/custody/test/custody.test.ts covering all positive and negative security invariants AC-013..AC-018, plus --verify-custody handler in scripts/test.mjs.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/custody and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define strict TypeScript interfaces CustodyProvider, SpendSigner, EnclaveKeyWrapPort, NativeSignerPort, and typed error classes in packages/custody.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-013 spend-key isolation, AC-014 fail-closed auth, AC-015 hardware KEK wrapping, AC-016 complete wipe, AC-017 signBatch atomicity with AbortSignal, and AC-018 zero secret telemetry.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate inputs, auth outcomes, AbortSignal state, and --verify-custody flag strictly at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/custody under strict TypeScript ESM (tsc -b) with zero errors or warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including packages/custody/test/custody.test.ts) and node scripts/test.mjs --verify-custody end to end.",
+  "restatement": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result."
+    }
+  ],
+  "goal": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result.",
+  "acceptance_criteria": [
+    "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "isolation_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "auth_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "wipe_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "batch_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "telemetry_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-custody"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define strict TypeScript interfaces CustodyProvider, SpendSigner, EnclaveKeyWrapPort, NativeSignerPort, and typed error classes in packages/custody.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-013 spend-key isolation, AC-014 fail-closed auth, AC-015 hardware KEK wrapping, AC-016 complete wipe, AC-017 signBatch atomicity with AbortSignal, and AC-018 zero secret telemetry.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate inputs, auth outcomes, AbortSignal state, and --verify-custody flag strictly at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/custody under strict TypeScript ESM (tsc -b) with zero errors or warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including packages/custody/test/custody.test.ts) and node scripts/test.mjs --verify-custody end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-013",
+    "AC-014",
+    "AC-015",
+    "AC-016",
+    "AC-017",
+    "AC-018"
+  ]
+}
