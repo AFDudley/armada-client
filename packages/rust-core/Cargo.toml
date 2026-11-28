@@ -1,0 +1,14 @@
+# AC-028: hermetic offline crate — ZERO crates.io dependencies (Rust 1.86 std
+# only) so `cargo test` runs offline inside the Nix flake gate container.
+[package]
+name = "armada-mobile-core"
+version = "0.1.0"
+edition = "2021"
+description = "Offline pure-Rust core: ZeroizingBytes, HKDF/SHA-256, artifact manifest verifier, prover ABI."
+
+[lib]
+name = "armada_mobile_core"
+path = "src/lib.rs"
+
+# No external dependencies — pure std.
+[dependencies]

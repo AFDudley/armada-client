@@ -581,6 +581,65 @@ function runVerifyCustody() {
   })();
 }
 
+function runVerifyRustCore() {
+  const cwd = process.cwd();
+  const manifestPath = join(cwd, "packages/rust-core/Cargo.toml");
+  const configPath = join(cwd, "packages/rust-core/.cargo/config.toml");
+
+  function runCargoTest(filter) {
+    const args = ["test", "--manifest-path", manifestPath];
+    if (filter) args.push(filter);
+    const r = spawnSync("cargo", args, { encoding: "utf8" });
+    return { ok: r.status === 0, stdout: r.stdout ?? "" };
+  }
+
+  let cargo_test_ok;
+  try {
+    cargo_test_ok = runCargoTest().ok;
+  } catch {
+    cargo_test_ok = false;
+  }
+
+  // elf_config_ok: AC-028 — the aarch64-linux-android target carries the
+  // 16 KB Android ELF PT_LOAD alignment linker flag.
+  let elf_config_ok;
+  try {
+    const cfg = readFileSync(configPath, "utf8");
+    elf_config_ok =
+      cfg.includes("aarch64-linux-android") && cfg.includes("max-page-size=16384");
+  } catch {
+    elf_config_ok = false;
+  }
+
+  // zeroize_ok: AC-013 — ZeroizingBytes drop-zeroes-buffer unit test passes.
+  let zeroize_ok;
+  try {
+    const r = runCargoTest("zeroize::");
+    zeroize_ok = r.ok && r.stdout.includes("zeroize::tests::drop_zeroes_buffer ... ok");
+  } catch {
+    zeroize_ok = false;
+  }
+
+  // manifest_ok: AC-028 — ArtifactManifest rejects both missing and
+  // tampered artifacts.
+  let manifest_ok;
+  try {
+    const r = runCargoTest("prover::");
+    manifest_ok =
+      r.ok &&
+      r.stdout.includes("prover::tests::manifest_rejects_tamper ... ok") &&
+      r.stdout.includes("prover::tests::manifest_rejects_missing ... ok");
+  } catch {
+    manifest_ok = false;
+  }
+
+  const ok = cargo_test_ok && elf_config_ok && zeroize_ok && manifest_ok;
+  process.stdout.write(
+    `${JSON.stringify({ ok, cargo_test_ok, elf_config_ok, zeroize_ok, manifest_ok })}\n`
+  );
+  process.exit(ok ? 0 : 1);
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -630,12 +689,16 @@ if (args.includes("--verify-custody")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-rust-core")) {
+  runVerifyRustCore();
+}
 
 if (
   !args.includes("--verify-config") &&
   !args.includes("--verify-core") &&
   !args.includes("--verify-contracts") &&
-  !args.includes("--verify-custody")
+  !args.includes("--verify-custody") &&
+  !args.includes("--verify-rust-core")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
