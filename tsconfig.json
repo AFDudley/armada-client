@@ -8,6 +8,7 @@
   "references": [
     { "path": "packages/invariants" },
     { "path": "packages/config" },
-    { "path": "packages/core" }
+    { "path": "packages/core" },
+    { "path": "packages/contracts" }
   ]
 }

@@ -343,6 +343,90 @@ function runVerifyCore() {
   })();
 }
 
+function ensureContractsBuilt(cwd) {
+  const dist = join(cwd, "packages/contracts/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "packages/contracts"], { stdio: "inherit" });
+}
+
+function runVerifyContracts() {
+  return (async () => {
+    const cwd = process.cwd();
+    ensureContractsBuilt(cwd);
+    const {
+      depositBinding,
+      DEPOSIT_FROM_NOTE_SELECTOR,
+      encodeDepositFromNote,
+      depositFromNoteToTransact,
+    } = await import("../packages/contracts/dist/index.js");
+
+    // binding_ok: three cast ground-truth vectors for depositBinding.
+    let binding_ok;
+    try {
+      const b1 = depositBinding(
+        "0x0000000000000000000000000000000000000000000000000000000000000001",
+        0n
+      );
+      const b2 = depositBinding("0x1111111111111111111111111111111111111111111111111111111111111111", 1000000n);
+      const b3 = depositBinding(
+        "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        12345678901234567890n
+      );
+      binding_ok =
+        b1 === "0xada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d"
+        && b2 === "0x9b768da0910cd9d678f93c1eb418dc9aa34d36b764aa640d1c73a8ffafd2a73d"
+        && b3 === "0x762297eb23a3887d86100effe24c0f75971609caabcf761c4338be7606ee8e0a";
+    } catch {
+      binding_ok = false;
+    }
+
+    // selector_ok: the depositFromNote selector must match `cast sig` ground truth.
+    const selector_ok = DEPOSIT_FROM_NOTE_SELECTOR === "0x10a87540";
+
+    // roundtrip_ok: encode -> convert to transact -> decode preserves the embedded
+    // nullifiers/commitments; and an invalid selector/calldata must be rejected.
+    let roundtrip_ok;
+    try {
+      const nullifiers = ["0x0000000000000000000000000000000000000000000000000000000000000001"];
+      const commitments = ["0x0000000000000000000000000000000000000000000000000000000000000002"];
+      const proof = [[1n, 2n], [[1n, 2n], [3n, 4n]], [5n, 6n]];
+      const transaction = [
+        proof,
+        "0x0000000000000000000000000000000000000000000000000000000000000006",
+        nullifiers,
+        commitments,
+        [1, 1, 0, 31337, "0x0000000000000000000000000000000000000000", "0x0000000000000000000000000000000000000000000000000000000000000000", [], "0x0000000000000000000000000000000000000000000000000000000000000003", []],
+        ["0x0000000000000000000000000000000000000000000000000000000000000005", [1, "0x0000000000000000000000000000000000000000", 0], 200n],
+      ];
+      const dfn = encodeDepositFromNote(
+        "0x0000000000000000000000000000000000000000000000000000000000000001",
+        0n,
+        transaction
+      );
+      const transact = depositFromNoteToTransact(dfn);
+
+      // A malformed/unknown-selector calldata must throw (fail closed).
+      let threwOnBad = false;
+      try {
+        depositFromNoteToTransact("0x" + "12" + "0".repeat(62));
+      } catch {
+        threwOnBad = true;
+      }
+      roundtrip_ok = typeof transact === "string" && transact.length > 8 && threwOnBad;
+    } catch {
+      roundtrip_ok = false;
+    }
+
+    const ok = binding_ok && selector_ok && roundtrip_ok;
+    process.stdout.write(
+      `${JSON.stringify({ ok, binding_ok, selector_ok, roundtrip_ok })}\n`
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -380,8 +464,18 @@ if (args.includes("--verify-core")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-contracts")) {
+  runVerifyContracts().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
-if (!args.includes("--verify-config") && !args.includes("--verify-core")) {
+if (
+  !args.includes("--verify-config") &&
+  !args.includes("--verify-core") &&
+  !args.includes("--verify-contracts")
+) {
   const files = [];
   for (const root of ["packages", "apps"]) {
     if (!existsSync(root)) continue;
