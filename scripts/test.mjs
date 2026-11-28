@@ -170,6 +170,21 @@ function verifyLkb() {
   );
 }
 
+function verifyToolchain() {
+  const check = (cmd, args) => {
+    const r = spawnSync(cmd, args, { encoding: "utf8" });
+    return r.error === undefined && r.status === 0;
+  };
+  const rustc_ok = check("rustc", ["--version"]);
+  const cargo_ok = check("cargo", ["--version"]);
+  const cc_ok = check("cc", ["--version"]) || check("gcc", ["--version"]);
+  const ok = rustc_ok && cargo_ok && cc_ok;
+  process.stdout.write(
+    `${JSON.stringify({ ok, rustc_ok, cargo_ok, cc_ok })}\n`,
+  );
+  process.exit(ok ? 0 : 1);
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -188,6 +203,9 @@ function runVerifyRegistry() {
   process.exit(ok ? 0 : 1);
 }
 
+if (process.argv.slice(2).includes("--verify-toolchain")) {
+  verifyToolchain();
+}
 if (process.argv.slice(2).includes("--verify-registry")) {
   runVerifyRegistry();
 }
@@ -206,7 +224,16 @@ if (files.length === 0) {
   console.error("no test files under packages/*/test or apps/*/test");
   process.exit(1);
 }
+const cargoManifest = "packages/rust-core/Cargo.toml";
 const r = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], {
   stdio: "inherit",
 });
-process.exit(r.status ?? 1);
+const nodeStatus = r.status ?? 1;
+let exitCode = nodeStatus;
+if (existsSync(cargoManifest)) {
+  const cr = spawnSync("cargo", ["test", "--manifest-path", cargoManifest], {
+    stdio: "inherit",
+  });
+  exitCode = Math.max(nodeStatus, cr.status ?? 1);
+}
+process.exit(exitCode);
