@@ -1,0 +1,103 @@
+{
+  "id": "derived-arc-37f",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon loads a config then the daemon reports a result.\nWhat holds now? Describe the current, observed state. packages/config and scripts/config-from-manifest.mjs do not exist, and the config check output is absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The config check output reports ok equal to true, config_ok equal to true, and manifest_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-config returning JSON stdout with ok=true, config_ok=true, and manifest_ok=true (exit 0). Preserve --verify-registry, --verify-toolchain, and default node scripts/test.mjs behavior so npm run check passes. Deliverables per docs/tasks/P1-02-config.md and docs/tasks/P1-05-armada-nitro-environment.md: (1) Pin ethers@6.15.0 (exact) in packages/config/package.json and update root package-lock.json so nix/gate.nix importNpmLock builds /gate/node_modules cleanly; add packages/config reference to root tsconfig.json. (2) Implement packages/config (@armada-client/config, strict TypeScript ESM, with CLAUDE.md in packages/config, src, test) exporting Address, ClientConfig, ConfigError (with readonly path), parseConfig(json, baseDir), loadConfig(file), and readSecretFile(file): validate all addresses via ethers.getAddress (storing checksummed addresses), validate non-negative integers (chainId, deployBlock, port, feeTtlSeconds, feeBufferBps), validate static decimal USDC fees matching ^[0-9]+$ (AC-005), reject unknown keys and missing required keys with dotted ConfigError.path (e.g. armada.usdc, network.rpcUrl, armadaNitro.adjudicator), resolve relative paths against baseDir, trim and validate 0x-prefixed 32-byte hex secrets in readSecretFile, and default relayer.enabled to false when omitted or false (AC-009 / SPEC D11). (3) Implement scripts/config-from-manifest.mjs <manifest> <out-file> [--host] [--wallet-secret <file>] [--relayer-eoa-key <file>] [--relayer-secret <file>] [--relayer-port <n>] [--fees transfer=<raw>,unshield=<raw>] [--enable-relayer] projecting only network, armada, and armadaNitro (dropping manifest-only assets and testAccounts), selecting hostRpcUrl with --host else rpcUrl, defaulting relayer.enabled to false unless --enable-relayer is passed, and validating with parseConfig before writing. (4) Add comprehensive red-before-green node:test tests in packages/config/test/config.test.ts covering all P1-02 and P1-05 positive and negative cases. (5) Add --verify-config handling to scripts/test.mjs running config/manifest verification and emitting JSON {ok, config_ok, manifest_ok}. Do not modify flake.nix, nix/gate.nix, or .exophial/invariants.ir.json.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/config, scripts/config-from-manifest.mjs, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define strict TypeScript types Address, ClientConfig, and ConfigError in packages/config.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-005 static decimal USDC fees and AC-009 relayer disabled by default in parseConfig and config-from-manifest.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse and validate JSON config, secret files, manifest CLI flags, and --verify-config at the edge rejecting unknown or malformed inputs.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/config under strict TypeScript ESM (tsc -b) with zero errors or warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including packages/config/test/config.test.ts) and node scripts/test.mjs --verify-config end to end.",
+  "restatement": "If a daemon X1 loads a config then the daemon X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 loads a config then the daemon X1 reports a result."
+    }
+  ],
+  "goal": "If a daemon X1 loads a config then the daemon X1 reports a result.",
+  "acceptance_criteria": [
+    "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 loads a config then the daemon X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "config_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "manifest_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 30,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-config"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define strict TypeScript types Address, ClientConfig, and ConfigError in packages/config.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-005 static decimal USDC fees and AC-009 relayer disabled by default in parseConfig and config-from-manifest.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse and validate JSON config, secret files, manifest CLI flags, and --verify-config at the edge rejecting unknown or malformed inputs.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/config under strict TypeScript ESM (tsc -b) with zero errors or warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including packages/config/test/config.test.ts) and node scripts/test.mjs --verify-config end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-005",
+    "AC-009"
+  ]
+}
