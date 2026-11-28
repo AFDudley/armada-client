@@ -234,6 +234,115 @@ function ensureConfigBuilt(cwd) {
   spawnSync(tsc, ["-b", "packages/config"], { stdio: "inherit" });
 }
 
+function ensureCoreBuilt(cwd) {
+  const dist = join(cwd, "packages/core/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "packages/core"], { stdio: "inherit" });
+}
+
+function runVerifyCore() {
+  return (async () => {
+    const cwd = process.cwd();
+    ensureCoreBuilt(cwd);
+    const {
+      NamespacedStorageAdapter,
+      InMemorySqlExecutor,
+      VerifiedArtifactSource,
+      ArtifactIntegrityError,
+      encryptBackup,
+      decryptBackup,
+      BackupError,
+    } = await import("../packages/core/dist/index.js");
+    const { createHash } = await import("node:crypto");
+
+    // storage_ok: AC-007 — a chain-id namespace mismatch resets ONLY
+    // chain-derived state, preserving custody/identity records.
+    let storage_ok;
+    try {
+      const namespaceA = {
+        schemaVersion: 1,
+        chainId: 31337,
+        poolAddress: "0x5f3324b47b3CFf937BB67C30B362898E193e5216",
+        deployBlock: 1,
+      };
+      const namespaceB = { ...namespaceA, chainId: 11155111 };
+      const sql = new InMemorySqlExecutor();
+      const adapter = await NamespacedStorageAdapter.open(sql, namespaceA);
+      await adapter.put("custody:wallet", Uint8Array.of(1, 2, 3));
+      await adapter.put("merkle:root", Uint8Array.of(4, 5));
+      const reopened = await NamespacedStorageAdapter.open(sql, namespaceB);
+      const custody = await reopened.get("custody:wallet");
+      const merkle = await reopened.get("merkle:root");
+      storage_ok =
+        custody !== undefined &&
+        custody.length === 3 &&
+        custody[0] === 1 &&
+        merkle === undefined;
+    } catch {
+      storage_ok = false;
+    }
+
+    // artifacts_ok: AC-028 — SHA-256 verification passes real bytes through
+    // and rejects a single tampered bit with ArtifactIntegrityError.
+    let artifacts_ok;
+    try {
+      const good = Uint8Array.of(1, 2, 3, 4);
+      const digest = createHash("sha256").update(good).digest("hex");
+      const entry = { path: "join.wasm", sha256: digest };
+      const manifest = { circuits: { join: { wasm: entry, zkey: entry, vkey: entry } } };
+
+      const verifiedGood = new VerifiedArtifactSource({ fetch: async () => good }, manifest);
+      const bytes = await verifiedGood.fetch("join", "wasm");
+      const matches = bytes.length === good.length && bytes.every((b, i) => b === good[i]);
+
+      const tampered = Uint8Array.from(good);
+      tampered[0] ^= 0b0000_0001;
+      const verifiedBad = new VerifiedArtifactSource({ fetch: async () => tampered }, manifest);
+      let rejected = false;
+      try {
+        await verifiedBad.fetch("join", "wasm");
+      } catch (err) {
+        rejected = err instanceof ArtifactIntegrityError && err.reason === "digest-mismatch";
+      }
+      artifacts_ok = matches && rejected;
+    } catch {
+      artifacts_ok = false;
+    }
+
+    // backup_ok: AC-019/AC-020 — armada-backup-v2 round-trip, then a
+    // single tampered ciphertext bit fails closed.
+    let backup_ok;
+    try {
+      const passphrase = "correct horse battery staple";
+      const payload = { rootSecret: new Uint8Array(32).fill(7), creationBlock: 100n };
+      const blob = encryptBackup(payload, passphrase, { iterations: 1000 });
+      const decrypted = decryptBackup(blob, passphrase);
+      const roundTrips =
+        decrypted.creationBlock === payload.creationBlock &&
+        decrypted.rootSecret.length === 32 &&
+        decrypted.rootSecret.every((b) => b === 7);
+
+      const tamperedCiphertext = Uint8Array.from(blob.ciphertext);
+      tamperedCiphertext[0] ^= 0b0000_0001;
+      let tamperRejected = false;
+      try {
+        decryptBackup({ ...blob, ciphertext: tamperedCiphertext }, passphrase);
+      } catch (err) {
+        tamperRejected = err instanceof BackupError;
+      }
+      backup_ok = roundTrips && tamperRejected;
+    } catch {
+      backup_ok = false;
+    }
+
+    const ok = storage_ok && artifacts_ok && backup_ok;
+    process.stdout.write(`${JSON.stringify({ ok, storage_ok, artifacts_ok, backup_ok })}\n`);
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -265,8 +374,14 @@ if (args.includes("--verify-config")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-core")) {
+  runVerifyCore().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
-if (!args.includes("--verify-config")) {
+if (!args.includes("--verify-config") && !args.includes("--verify-core")) {
   const files = [];
   for (const root of ["packages", "apps"]) {
     if (!existsSync(root)) continue;

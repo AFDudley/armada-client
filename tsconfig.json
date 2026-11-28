@@ -7,6 +7,7 @@
   "files": [],
   "references": [
     { "path": "packages/invariants" },
-    { "path": "packages/config" }
+    { "path": "packages/config" },
+    { "path": "packages/core" }
   ]
 }
