@@ -87,6 +87,10 @@ workers:
     model: "gemini-3.8-flash-high"
     credential:
       command: ["cat", "/home/rix/.gemini/antigravity-cli/antigravity-oauth-token"]
+  default:
+    backend: omp
+    credential:
+      command: ["omp", "token", "anthropic"]
 
 judge_tier: local_5090
 
