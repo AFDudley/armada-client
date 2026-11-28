@@ -640,6 +640,74 @@ function runVerifyRustCore() {
   process.exit(ok ? 0 : 1);
 }
 
+function runVerifyMpcCore() {
+  const cwd = process.cwd();
+  const manifestPath = join(cwd, "packages/rust-core/Cargo.toml");
+
+  function runCargoTest(filter) {
+    const args = ["test", "--manifest-path", manifestPath];
+    if (filter) args.push(filter);
+    const r = spawnSync("cargo", args, { encoding: "utf8" });
+    return { ok: r.status === 0, stdout: r.stdout ?? "" };
+  }
+
+  // Full cargo test suite (all rust-core modules, including the MPC
+  // modules) must pass (AC-021/022/023/024/025/027/029).
+  let cargo_ok;
+  try {
+    cargo_ok = runCargoTest().ok;
+  } catch {
+    cargo_ok = false;
+  }
+
+  // Per-module security tests: verify the specific test names appear as
+  // passing in the filtered cargo test output.
+  function check(filter, names) {
+    const r = runCargoTest(filter);
+    let ok = r.ok;
+    for (const n of names) {
+      if (!r.stdout.includes(n + " ... ok")) ok = false;
+    }
+    return ok;
+  }
+
+  let intent_ok, policy_ok, wal_ok, attestation_ok, quorum_ok, channel_ok;
+  try {
+    intent_ok = check(
+      "intent::tests::",
+      ["intent::tests::verify_reports_verified", "intent::tests::verify_abort_on_1_bit_mismatch"]
+    );
+    policy_ok = check(
+      "policy::tests::",
+      ["policy::tests::evaluate_reports_approved", "policy::tests::evaluate_rejects_cap", "policy::tests::evaluate_rejects_quorum"]
+    );
+    wal_ok = check(
+      "nonce_wal::tests::",
+      ["nonce_wal::tests::open_reports_verdict_on_reopen", "nonce_wal::tests::release_zeroizes_nonce", "nonce_wal::tests::advance_round_monotonic"]
+    );
+    attestation_ok = check(
+      "attestation::tests::",
+      ["attestation::tests::verify_reports_success", "attestation::tests::verify_rejects_unpinned_avb_key"]
+    );
+    quorum_ok = check(
+      "mpc::tests::",
+      ["mpc::tests::aggregate_reports_digest", "mpc::tests::quorum_change_preserves_keys_and_increments_epoch"]
+    );
+    channel_ok = check(
+      "channel::tests::",
+      ["channel::tests::open_reports_channel", "channel::tests::open_rejects_unattested_peer"]
+    );
+  } catch {
+    intent_ok = policy_ok = wal_ok = attestation_ok = quorum_ok = channel_ok = false;
+  }
+
+  const ok = cargo_ok && intent_ok && policy_ok && wal_ok && attestation_ok && quorum_ok && channel_ok;
+  process.stdout.write(
+    `${JSON.stringify({ ok, intent_ok, policy_ok, wal_ok, attestation_ok, quorum_ok, channel_ok })}\n`
+  );
+  process.exit(ok ? 0 : 1);
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -692,13 +760,17 @@ if (args.includes("--verify-custody")) {
 if (args.includes("--verify-rust-core")) {
   runVerifyRustCore();
 }
+if (args.includes("--verify-mpc-core")) {
+  runVerifyMpcCore();
+}
 
 if (
   !args.includes("--verify-config") &&
   !args.includes("--verify-core") &&
   !args.includes("--verify-contracts") &&
   !args.includes("--verify-custody") &&
-  !args.includes("--verify-rust-core")
+  !args.includes("--verify-rust-core") &&
+  !args.includes("--verify-mpc-core")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
