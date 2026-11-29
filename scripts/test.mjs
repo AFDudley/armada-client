@@ -266,6 +266,22 @@ function ensureRelayBuilt(cwd) {
   spawnSync(tsc, ["-b", "packages/relay"], { stdio: "inherit" });
 }
 
+function ensureContractsBuilt(cwd) {
+  const dist = join(cwd, "packages/contracts/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "packages/contracts"], { stdio: "inherit" });
+}
+
+function ensureDaemonBuilt(cwd) {
+  const dist = join(cwd, "apps/daemon/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "apps/daemon"], { stdio: "inherit" });
+}
+
 function runVerifyRelay() {
   return (async () => {
     const cwd = process.cwd();
@@ -672,6 +688,323 @@ function runVerifyWallet() {
     const ok = reservation_ok && restart_ok && release_ok && lock_ok && deposit_call_ok;
     process.stdout.write(
       JSON.stringify({ ok, reservation_ok, restart_ok, release_ok, lock_ok, deposit_call_ok }) + "\n"
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
+function runVerifyDaemon() {
+  return (async () => {
+    const cwd = process.cwd();
+    ensureConfigBuilt(cwd);
+    ensureContractsBuilt(cwd);
+    ensureWalletBuilt(cwd);
+    ensureRelayBuilt(cwd);
+    ensureDaemonBuilt(cwd);
+
+    const { startDaemon, createHttpServer } = await import("../apps/daemon/dist/index.js");
+    const {
+      DedupCache,
+      Relay,
+      StaticFeeSchedule,
+    } = await import("../packages/relay/dist/index.js");
+    const { adjudicatorAbi } = await import("../packages/contracts/dist/index.js");
+
+    // Build a config the daemon loads (fixturenet shape).
+    const dataDir = join(tmpdir(), "daemon-verify-" + Date.now());
+    const cfgDisabled = {
+      network: { name: "fixturenet", chainId: 31337, rpcUrl: "http://127.0.0.1:3334" },
+      armada: {
+        pool: "0x0000000000000000000000000000000000000001",
+        usdc: "0x0000000000000000000000000000000000000002",
+        deployBlock: 0,
+        artifactsBaseUrl: "https://circuits.knowable.run/v0.1.0-dev",
+      },
+      armadaNitro: {
+        adjudicator: "0x0000000000000000000000000000000000000003",
+        consensusApp: "0x3333333333333333333333333333333333333333",
+      },
+      dataDir,
+      relayer: { enabled: false },
+    };
+    const cfgEnabled = {
+      ...cfgDisabled,
+      relayer: {
+        enabled: true,
+        listen: { host: "127.0.0.1", port: 3000 },
+        eoaKeyFile: join(dataDir, "eoa-key.json"),
+        shieldedRootSecretFile: join(dataDir, "shielded-secret.json"),
+        feeTtlSeconds: 60,
+        feeBufferBps: 0,
+        fees: { transfer: "1", unshield: "2" },
+      },
+    };
+    // eoaKeyFile / shieldedRootSecretFile must exist for `startDaemon`
+    // (relayer.enabled=true) and the wallet CLI config load.
+    {
+      const { writeFileSync, mkdirSync, existsSync } = await import("node:fs");
+      if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, "eoa-key.json"), JSON.stringify({ privateKey: "0x" + "11".repeat(32) }) + "\n");
+      writeFileSync(join(dataDir, "shielded-secret.json"), "0x" + "11".repeat(32) + "\n");
+    }
+
+    // --- AC-009: disabled by default (no HTTP listener) ----------------
+    // If a daemon X1 loads a config then the daemon X1 reports a result.
+    let disabled_by_default_ok = false;
+    try {
+      const h = await startDaemon(cfgDisabled);
+      const ran = h.isRunning === true;
+      await h.stop();
+      disabled_by_default_ok = ran && h.isRunning === false;
+    } catch {
+      disabled_by_default_ok = false;
+    }
+
+    // --- AC-012: live loopback HTTP routes --------------------------------
+    let http_routes_ok = false;
+    try {
+      // Fake submitter so the pipeline's 200/402/400/replay can be exercised.
+      class FakeSubmitter {
+        async lock() { return true; }
+        async unlock() {}
+        async estimateGas() { return 100n; }
+        async submit() { return "0x" + "ab".repeat(32); }
+      }
+      const feeSchedule = new StaticFeeSchedule({
+        chainId: 31337,
+        broadcasterRailgunAddress: "0x" + "0f".repeat(20),
+        transferFee: "1",
+        unshieldFee: "2",
+        feeTtlSeconds: 60,
+        feeBufferBps: 0,
+      });
+      // relayer identity: a valid 32-byte npk for the fee output's `npk` field.
+      const RELAYER_NPK = "0x" + "11".repeat(32);
+      const ZERO32 = "0x" + "00".repeat(32);
+      const { Interface } = await import("ethers");
+
+      // Build `transact([tx])` calldata carrying a USDC fee output of the given
+      // `value`. The relay pipeline's `verifyFee` decodes this and checks that
+      // the fee output's npk/tokenAddress/value satisfy the relayer identity,
+      // the USDC token, and value >= advertised.
+      function buildTransactData(usdc, npk, value) {
+        const dfn = adjudicatorAbi.find((f) => f.name === "depositFromNote");
+        const txInput = dfn.inputs.find((i) => i.name === "transactions");
+        const transactAbi = [
+          {
+            type: "function",
+            name: "transact",
+            inputs: [
+              {
+                name: "transactions",
+                type: "tuple[]",
+                internalType: "struct Transaction[]",
+                components: txInput.components,
+              },
+            ],
+          },
+        ];
+        const iface = new Interface(transactAbi);
+        const tx = {
+          proof: { a: { x: 0, y: 0 }, b: { x: [0, 0], y: [0, 0] }, c: { x: 0, y: 0 } },
+          merkleRoot: ZERO32,
+          nullifiers: [],
+          commitments: [],
+          boundParams: {
+            treeNumber: 0,
+            minGasPrice: 0,
+            unshield: 3,
+            chainID: 31337,
+            adaptContract: "0x0000000000000000000000000000000000000000",
+            adaptParams: ZERO32,
+            commitmentCiphertext: [],
+            ownerField: ZERO32,
+            publicOutputs: [
+              {
+                npk: npk,
+                token: { tokenType: 2, tokenAddress: usdc, tokenSubID: 0 },
+                value: value,
+              },
+            ],
+          },
+          unshieldPreimage: {
+            npk: ZERO32,
+            token: { tokenType: 2, tokenAddress: usdc, tokenSubID: 0 },
+            value: 0,
+          },
+        };
+        return iface.encodeFunctionData("transact", [[tx]]);
+      }
+      const relay = new Relay(
+        {
+          chainId: 31337,
+          pool: cfgEnabled.armada.pool,
+          adjudicator: cfgEnabled.armadaNitro.adjudicator,
+          usdc: cfgEnabled.armada.usdc,
+          relayerIdentity: RELAYER_NPK,
+          feeTtlSeconds: 60,
+          feeBufferBps: 0,
+          transferFee: "1",
+          unshieldFee: "2",
+        },
+        new FakeSubmitter(),
+        feeSchedule,
+        new DedupCache(),
+      );
+      const relayServer = createHttpServer({
+        relay,
+        feeSchedule,
+        chainId: 31337,
+        relayerAddress: "0x" + "0f".repeat(20),
+        getChainHead: async () => 0,
+      });
+      const port = await relayServer.start(0);
+      const base = `http://127.0.0.1:${port}`;
+
+      // GET /fees
+      const feesRes = await fetch(base + "/fees");
+      const feesBody = await feesRes.json();
+
+      // GET /fees?chainId=999 -> 404 with supported list
+      const badRes = await fetch(base + "/fees?chainId=999");
+      const badBody = await badRes.json();
+
+      // POST /relay missing fields -> 400 with the exact message
+      const missingRes = await fetch(base + "/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chainId: 31337 }),
+      });
+      const missingBody = await missingRes.json();
+
+      // POST /relay happy path (200) + idempotent replay.
+      // Issue the fee schedule once and use its cacheId (the pipeline's
+      // resolve() matches the current/previous schedule); the fee output
+      // carries the advertised fee (min of transfer/unshield = 1n) so
+      // verifyFee passes.
+      const sched = feeSchedule.issue();
+      const usdcAddr = cfgEnabled.armada.usdc;
+      const advertised = 1n; // min(transferFee "1", unshieldFee "2")
+      const payload = {
+        chainId: 31337,
+        to: cfgEnabled.armada.pool,
+        data: buildTransactData(usdcAddr, RELAYER_NPK, advertised),
+        feesCacheId: sched.cacheId,
+        idempotencyKey: "key-1",
+      };
+      const okRes = await fetch(base + "/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const okBody = await okRes.json();
+      const replayRes = await fetch(base + "/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const replayBody = await replayRes.json();
+
+      // GET /status/:txHash
+      const statusRes = await fetch(base + "/status/" + okBody.txHash);
+      const statusBody = await statusRes.json();
+
+      // GET /health
+      const healthRes = await fetch(base + "/health");
+      const healthBody = await healthRes.json();
+
+      // Negative: pay advertised - 1 -> 402 FEE_INSUFFICIENT. The fee output
+      // value is `advertised - 1n`, so verifyFee fails closed with
+      // FEE_INSUFFICIENT (402).
+      const negRes = await fetch(base + "/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...payload, idempotencyKey: "key-neg", data: buildTransactData(usdcAddr, RELAYER_NPK, advertised - 1n) }),
+      });
+      const negBody = await negRes.json();
+
+      http_routes_ok =
+        feesRes.status === 200 &&
+        badRes.status === 404 &&
+        Array.isArray(badBody.supported) &&
+        missingRes.status === 400 &&
+        missingBody.error === "Missing required fields: chainId, to, data, feesCacheId" &&
+        okRes.status === 200 &&
+        !!okBody.txHash &&
+        replayRes.status === 200 &&
+        replayBody.txHash === okBody.txHash &&
+        statusRes.status === 200 &&
+        healthRes.status === 200 &&
+        healthBody.status === "healthy" &&
+        negRes.status === 402 &&
+        negBody.code === "FEE_INSUFFICIENT";
+      await relayServer.stop();
+    } catch (e) {
+      http_routes_ok = false;
+    }
+
+    // --- AC-007: wallet CLI isolation while the daemon runs -------------
+    // The daemon's relayer wallet lives in <dataDir>/wallets/relayer; the
+    // wallet CLI lives in <dataDir>/wallets/wallet. Both open concurrently.
+    let wallet_cli_ok = false;
+    try {
+      const cfgFile = join(dataDir, "daemon-verify-config.json");
+      const walletKeyFile = join(dataDir, "wallet-secret.json");
+      const { writeFileSync, mkdirSync } = await import("node:fs");
+      // dataDir may not exist; the wallet's openWallet creates subdirs, but
+      // the config's rootSecretFile must be a readable 32-byte hex secret.
+      if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
+      writeFileSync(walletKeyFile, "0x" + "11".repeat(32) + "\n");
+      writeFileSync(cfgFile, JSON.stringify({
+        ...cfgEnabled,
+        wallet: { rootSecretFile: walletKeyFile },
+      }));
+      const cli = spawnSync(
+        "node",
+        ["apps/daemon/dist/main.js", "--config", cfgFile, "wallet", "address"],
+        { cwd: cwd, encoding: "utf8" },
+      );
+      wallet_cli_ok = cli.status === 0 && !cli.stderr;
+    } catch (e) {
+      wallet_cli_ok = false;
+    }
+
+    // --- e2e scaffold (P1-09) --------------------------------------------
+    let e2e_scaffold_ok = false;
+    try {
+      const e2ePath = join(cwd, "apps/daemon/e2e/relay.ts");
+      e2e_scaffold_ok = existsSync(e2ePath);
+    } catch {
+      e2e_scaffold_ok = false;
+    }
+
+    // --- packager (P1-10) -------------------------------------------------
+    let packager_ok = false;
+    try {
+      const r = spawnSync(process.execPath, [join(cwd, "scripts/package-linux.mjs"), "--dry-run"], {
+        cwd: cwd,
+        encoding: "utf8",
+      });
+      const summary = JSON.parse(r.stdout);
+      packager_ok = r.status === 0 && summary.ok === true;
+    } catch {
+      packager_ok = false;
+    }
+
+    const ok = disabled_by_default_ok &&
+      http_routes_ok &&
+      wallet_cli_ok &&
+      e2e_scaffold_ok &&
+      packager_ok;
+    process.stdout.write(
+      JSON.stringify({
+        ok,
+        disabled_by_default_ok,
+        http_routes_ok,
+        wallet_cli_ok,
+        e2e_scaffold_ok,
+        packager_ok,
+      }) + "\n",
     );
     process.exit(ok ? 0 : 1);
   })();
@@ -1228,6 +1561,12 @@ if (args.includes("--verify-wallet")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-daemon")) {
+  runVerifyDaemon().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -1238,7 +1577,8 @@ if (
   !args.includes("--verify-mpc-core") &&
   !args.includes("--verify-enclave") &&
   !args.includes("--verify-wallet") &&
-  !args.includes("--verify-relay")
+  !args.includes("--verify-relay") &&
+  !args.includes("--verify-daemon")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

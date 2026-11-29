@@ -13,6 +13,7 @@
     { "path": "packages/custody" },
     { "path": "packages/enclave-module" },
     { "path": "packages/wallet" },
-    { "path": "packages/relay" }
+    { "path": "packages/relay" },
+    { "path": "apps/daemon" }
   ]
 }
