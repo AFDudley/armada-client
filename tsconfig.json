@@ -14,6 +14,7 @@
     { "path": "packages/enclave-module" },
     { "path": "packages/wallet" },
     { "path": "packages/relay" },
-    { "path": "apps/daemon" }
+    { "path": "apps/daemon" },
+    { "path": "apps/web" }
   ]
 }

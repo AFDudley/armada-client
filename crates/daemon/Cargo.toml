@@ -1,0 +1,21 @@
+# Stage 0 (S0-2) imperative shell (docs/process.md Layer 3): a native Linux
+# daemon fronting `armada-core-model::step` over plain-std HTTP/1.1, with
+# SQLite persistence via the `sqlite3` binary in PATH (never a crates.io
+# SQLite binding) so the crate carries zero external dependencies — only the
+# path dependency on the workspace's own pure core.
+[package]
+name = "armada-daemon"
+version = "0.1.0"
+edition = "2021"
+description = "Stage 0 native daemon: shield -> HubCustodian yield -> watchtower -> SHIELD settle -> unshield over HTTP/1.1 + SQLite."
+
+[lib]
+name = "armada_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "armada-daemon"
+path = "src/main.rs"
+
+[dependencies]
+core-model = { package = "armada-core-model", path = "../core-model" }

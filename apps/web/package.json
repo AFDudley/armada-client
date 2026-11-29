@@ -1,0 +1,14 @@
+{
+  "name": "@armada-client/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/api.js",
+  "types": "./dist/api.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/api.d.ts",
+      "default": "./dist/api.js"
+    }
+  }
+}

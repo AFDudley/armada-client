@@ -1,0 +1,10 @@
+# Stage 0 (S0-2) workspace root (docs/process.md Layer 2 + Layer 3): binds the
+# `#![no_std] + alloc` pure core (`crates/core-model`) to its first real
+# imperative shell (`crates/daemon`) under a single `cargo build --offline` /
+# `cargo test --offline`. Hermetic: zero crates.io dependencies anywhere in
+# the workspace — `crates/daemon` shells out to the `sqlite3` binary in PATH
+# rather than linking a SQLite crate, so the workspace never touches the
+# network to resolve a registry dependency.
+[workspace]
+resolver = "2"
+members = ["crates/core-model", "crates/daemon"]

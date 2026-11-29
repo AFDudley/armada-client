@@ -1,0 +1,57 @@
+/* Stage 0 (S0-2) browser client — minimal styling, no framework. */
+
+body {
+  font-family: system-ui, sans-serif;
+  max-width: 48rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+  color: #1a1a1a;
+}
+
+h1 {
+  font-size: 1.25rem;
+}
+
+#mode-display {
+  padding: 0.75rem;
+  border: 1px solid #ccc;
+  border-radius: 0.5rem;
+  background: #f7f7f7;
+  font-family: ui-monospace, monospace;
+  white-space: pre-wrap;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.steps button {
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.375rem;
+  border: 1px solid #888;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+}
+
+.steps button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#log {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  max-height: 16rem;
+  overflow-y: auto;
+  border-top: 1px solid #ccc;
+  padding-top: 0.5rem;
+}
+
+.error {
+  color: #b00020;
+}

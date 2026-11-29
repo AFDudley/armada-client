@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>armada-client — Stage 0 browser daemon client</title>
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <h1>shield -&gt; HubCustodian yield -&gt; watchtower -&gt; SHIELD settle -&gt; unshield</h1>
+
+    <label for="base-url">Daemon URL</label>
+    <input id="base-url" type="text" value="http://127.0.0.1:8080" size="32" />
+    <button id="btn-connect" type="button">Connect</button>
+
+    <h2>Current mode</h2>
+    <pre id="mode-display">(not connected)</pre>
+
+    <h2>Flow</h2>
+    <div class="steps">
+      <div>
+        <label for="shield-amount">Shield USDC amount</label>
+        <input id="shield-amount" type="number" value="100000000" min="0" />
+        <button id="btn-shield" type="button">1. Shield USDC</button>
+      </div>
+      <div>
+        <label for="channel-id">Channel id</label>
+        <input id="channel-id" type="number" value="1" min="0" />
+        <label for="channel-amount">Amount</label>
+        <input id="channel-amount" type="number" value="100000000" min="0" />
+        <button id="btn-open-channel" type="button">2. Open HubCustodian Yield Channel</button>
+      </div>
+      <div>
+        <label for="accrue-delta">Yield delta</label>
+        <input id="accrue-delta" type="number" value="5000000" min="0" />
+        <button id="btn-accrue" type="button">3. Accrue Interest</button>
+      </div>
+      <div>
+        <label for="challenge-turn">Stale challenge turn</label>
+        <input id="challenge-turn" type="number" value="1" min="0" />
+        <button id="btn-challenge" type="button">4. Watchtower Dispute Protection</button>
+      </div>
+      <div>
+        <button id="btn-settle" type="button">5. Settle via SHIELD</button>
+      </div>
+      <div>
+        <label for="unshield-amount">Unshield amount</label>
+        <input id="unshield-amount" type="number" value="105000000" min="0" />
+        <button id="btn-unshield" type="button">6. Unshield to EOA</button>
+      </div>
+    </div>
+
+    <h2>Log</h2>
+    <pre id="log"></pre>
+
+    <script type="module" src="./dist/app.js"></script>
+  </body>
+</html>

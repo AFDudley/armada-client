@@ -1,0 +1,1 @@
+/work/target/debug/armada-daemon: /work/crates/core-model/src/generated.rs /work/crates/core-model/src/lib.rs /work/crates/daemon/src/dto.rs /work/crates/daemon/src/http.rs /work/crates/daemon/src/json.rs /work/crates/daemon/src/lib.rs /work/crates/daemon/src/main.rs /work/crates/daemon/src/server.rs /work/crates/daemon/src/store.rs
