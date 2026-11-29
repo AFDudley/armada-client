@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 
 const EXPECTED_COUNT = 31;
 const EXPECTED_ROOT_ID = "AC-000";
@@ -1753,6 +1754,47 @@ function runVerifyRegistry() {
 const STAGE0_DAEMON_BIN = "target/debug/armada-daemon";
 const STAGE0_NODE_IMPORT_PATTERN = /(?:from\s+|import\s*\(\s*|require\(\s*)["']node:/;
 
+// Stage 1 (S1-1) added real crates.io dependencies to this workspace
+// (`rusqlite`, `aes-gcm`, `alloy-primitives`, ...), vendored offline inside
+// the Nix gate via `nix/gate.nix`'s `cargoVendor`/`PKG_CONFIG_PATH` wiring.
+// Outside that container (this script also runs directly on a bare host),
+// `rusqlite`'s default (non-`bundled`) feature links the *system*
+// `libsqlite3` via `pkg-config`; if `pkg-config` has no `sqlite3.pc` on its
+// search path (no Nix-provided `PKG_CONFIG_PATH`), fall back to locating a
+// prebuilt `libsqlite3.so` under `/nix/store` directly and pointing
+// `libsqlite3-sys` at it via `SQLITE3_LIB_DIR` (its documented manual
+// override — see its `build.rs`), plus `LD_LIBRARY_PATH` so the compiled
+// `armada-daemon` binary can load the same `.so` at runtime. A real Nix
+// gate container already has a working `pkg-config` + `PKG_CONFIG_PATH`,
+// so the first branch below is what actually fires there; this is purely
+// a bare-host fallback.
+function findSqliteLibDir() {
+  const storeDir = "/nix/store";
+  if (!existsSync(storeDir)) return null;
+  for (const name of readdirSync(storeDir)) {
+    if (!/^[a-z0-9]+-sqlite-[0-9]/.test(name)) continue;
+    const libDir = join(storeDir, name, "lib");
+    if (existsSync(join(libDir, "libsqlite3.so"))) return libDir;
+  }
+  return null;
+}
+
+function sqliteLinkEnv() {
+  const probe = spawnSync("pkg-config", ["--exists", "sqlite3"]);
+  if (probe.status === 0) return {};
+  const libDir = findSqliteLibDir();
+  if (!libDir) return {};
+  const ld = process.env.LD_LIBRARY_PATH ? `${libDir}:${process.env.LD_LIBRARY_PATH}` : libDir;
+  return { SQLITE3_LIB_DIR: libDir, LD_LIBRARY_PATH: ld };
+}
+
+// Merged env for every `cargo`/compiled-`armada-daemon` subprocess this
+// file spawns, Stage 0 and Stage 1 alike — the daemon binary now always
+// links `rusqlite`, whichever oracle built it.
+function cargoRuntimeEnv() {
+  return { ...process.env, ...sqliteLinkEnv() };
+}
+
 function listFilesRecursive(dir, suffix) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -1774,7 +1816,12 @@ function checkWebNoNodeImports(cwd) {
 }
 
 function buildStage0Daemon(cwd) {
-  const r = spawnSync("cargo", ["build", "--offline"], { cwd, encoding: "utf8" });
+  // Stage 1 added real crates.io dependencies to this workspace (rusqlite,
+  // aes-gcm, alloy-primitives, ...), so a cold cargo registry can no
+  // longer resolve them `--offline`; see `cargoRuntimeEnv` above for how
+  // the resulting `rusqlite`/`libsqlite3` link is still made hermetic
+  // inside the Nix gate (`PKG_CONFIG_PATH`) and portable outside it.
+  const r = spawnSync("cargo", ["build"], { cwd, encoding: "utf8", env: cargoRuntimeEnv() });
   return r.status === 0 && existsSync(join(cwd, STAGE0_DAEMON_BIN));
 }
 
@@ -1792,7 +1839,11 @@ function spawnStage0Daemon(cwd, dbPath, enableRelayer) {
   return new Promise((resolve, reject) => {
     const args = ["--listen", "127.0.0.1:0", "--db", dbPath];
     if (enableRelayer) args.push("--enable-relayer");
-    const child = spawn(join(cwd, STAGE0_DAEMON_BIN), args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(join(cwd, STAGE0_DAEMON_BIN), args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: cargoRuntimeEnv(),
+    });
     let settled = false;
     let buf = "";
     const timer = setTimeout(() => {
@@ -1995,6 +2046,263 @@ function runVerifyStage0E2e() {
   })();
 }
 
+// Stage 1 (S1-1) native-Rust oracle (docs/process.md Layer 3): builds the
+// real `armada-daemon` binary (now linking `rusqlite` + the audited
+// `armada-crypto` crate), runs both crates' `cargo test` suites, then
+// drives the LIVE compiled daemon's `/backup/export`, `/backup/restore`,
+// and `/contracts/deposit-binding` routes over real HTTP — no mocks. The
+// AES-256-GCM cross-check below is a genuine interoperability proof: an
+// independent `node:crypto`-only implementation (never calling into the
+// Rust binary) re-derives the PBKDF2 key and decrypts the exact
+// ciphertext/tag/AAD the daemon produced.
+
+// Mirrors `crates/armada-crypto/src/backup.rs::header_bytes` exactly:
+// `[1-byte CipherSuiteId | 4-byte big-endian iterations | 16-byte salt]`,
+// folded into the AEAD's associated data so a tampered header byte fails
+// tag verification (docs/pq-roadmap.md ยง1).
+function nodeDecryptBackupEnvelope(envelope, passphrase) {
+  const header = Buffer.alloc(1 + 4 + 16);
+  header.writeUInt8(envelope.suite, 0);
+  header.writeUInt32BE(envelope.iterations, 1);
+  Buffer.from(envelope.salt_hex, "hex").copy(header, 5);
+
+  const key = pbkdf2Sync(passphrase, Buffer.from(envelope.salt_hex, "hex"), envelope.iterations, 32, "sha256");
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.nonce_hex, "hex"));
+  decipher.setAuthTag(Buffer.from(envelope.tag_hex, "hex"));
+  decipher.setAAD(header);
+  const plaintext = Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext_hex, "hex")), decipher.final()]);
+  return { rootSecretHex: plaintext.subarray(0, 32).toString("hex"), creationBlock: plaintext.readBigUInt64BE(32) };
+}
+
+async function postJson(baseUrl, path, body) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  let json = null;
+  try {
+    json = await res.json();
+  } catch {
+    json = null;
+  }
+  return { status: res.status, json };
+}
+
+// AC-019/AC-020: real seal (daemon) -> independent Node decrypt (interop)
+// -> real unseal (daemon) -> tampered-tag rejection -> wrong-passphrase
+// rejection.
+async function checkAesGcmBackup(baseUrl) {
+  const rootSecretHex = "ab".repeat(32);
+  const creationBlock = 4242;
+  const passphrase = "correct horse battery staple";
+
+  const exported = await postJson(baseUrl, "/backup/export", {
+    root_secret_hex: rootSecretHex,
+    creation_block: creationBlock,
+    passphrase,
+  });
+  if (exported.status !== 200 || exported.json === null) return false;
+  const envelope = exported.json;
+
+  let interopOk = false;
+  try {
+    const decrypted = nodeDecryptBackupEnvelope(envelope, passphrase);
+    interopOk = decrypted.rootSecretHex === rootSecretHex && decrypted.creationBlock === BigInt(creationBlock);
+  } catch {
+    interopOk = false;
+  }
+
+  const restored = await postJson(baseUrl, "/backup/restore", { ...envelope, passphrase });
+  const restoreOk =
+    restored.status === 200 &&
+    restored.json?.root_secret_hex === rootSecretHex &&
+    restored.json?.creation_block === creationBlock;
+
+  const tamperedTag = (envelope.tag_hex[0] === "0" ? "1" : "0") + envelope.tag_hex.slice(1);
+  const tampered = await postJson(baseUrl, "/backup/restore", { ...envelope, tag_hex: tamperedTag, passphrase });
+  const tamperRejectedOk = tampered.status === 422;
+
+  const wrongPass = await postJson(baseUrl, "/backup/restore", { ...envelope, passphrase: "wrong passphrase" });
+  const wrongPassRejectedOk = wrongPass.status === 422;
+
+  return interopOk && restoreOk && tamperRejectedOk && wrongPassRejectedOk;
+}
+
+// AC-008: the same 3 `cast` ground-truth vectors
+// `packages/contracts/test/contracts.test.ts` pins for the TypeScript
+// `depositBinding`, now driven through the live daemon's
+// `POST /contracts/deposit-binding` route.
+const STAGE1_DEPOSIT_BINDING_VECTORS = [
+  [
+    "0000000000000000000000000000000000000000000000000000000000000001",
+    "0",
+    "0xada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d",
+  ],
+  [
+    "1111111111111111111111111111111111111111111111111111111111111111",
+    "1000000",
+    "0x9b768da0910cd9d678f93c1eb418dc9aa34d36b764aa640d1c73a8ffafd2a73d",
+  ],
+  [
+    "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    "12345678901234567890",
+    "0x762297eb23a3887d86100effe24c0f75971609caabcf761c4338be7606ee8e0a",
+  ],
+];
+
+async function checkDepositBindingCastVectors(baseUrl) {
+  for (const [channelIdHex, expectedHeld, expectedHash] of STAGE1_DEPOSIT_BINDING_VECTORS) {
+    const response = await postJson(baseUrl, "/contracts/deposit-binding", {
+      channel_id_hex: channelIdHex,
+      expected_held: expectedHeld,
+    });
+    if (response.status !== 200 || response.json?.deposit_binding_hex !== expectedHash) return false;
+  }
+  return true;
+}
+
+// Routing/negative-path correctness, distinct from the value checks above:
+// malformed JSON on every new route is `400`, an unknown `CipherSuiteId` is
+// `422` (AC-020), and a malformed `channel_id_hex` is `400`.
+async function checkDaemonCryptoRoutes(baseUrl) {
+  const malformedStatuses = await Promise.all(
+    ["/backup/export", "/backup/restore", "/contracts/deposit-binding"].map(async (path) => {
+      const res = await fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "not json",
+      });
+      return res.status;
+    }),
+  );
+  const malformedOk = malformedStatuses.every((status) => status === 400);
+
+  const unknownSuite = await postJson(baseUrl, "/backup/restore", {
+    suite: 9,
+    salt_hex: "00".repeat(16),
+    iterations: 1,
+    nonce_hex: "00".repeat(12),
+    ciphertext_hex: "",
+    tag_hex: "00".repeat(16),
+    passphrase: "p",
+  });
+  const unknownSuiteOk = unknownSuite.status === 422;
+
+  const malformedChannel = await postJson(baseUrl, "/contracts/deposit-binding", {
+    channel_id_hex: "not-hex",
+    expected_held: "0",
+  });
+  const malformedChannelOk = malformedChannel.status === 400;
+
+  return malformedOk && unknownSuiteOk && malformedChannelOk;
+}
+
+// AC-007: the upgraded `rusqlite`-backed `store.rs` still survives a real
+// daemon restart against the same database file — the same live-HTTP
+// restart check `--verify-stage0-e2e` runs, re-run here so `--verify-
+// stage1-rust` stands on its own evidence that the rusqlite migration
+// (not just the pre-existing `sqlite3`-subprocess behavior) persists.
+async function checkRusqliteRestartPersistence(cwd, workDir) {
+  const dbPath = join(workDir, "rusqlite-restart.sqlite3");
+  let daemon1 = null;
+  let daemon2 = null;
+  try {
+    daemon1 = await spawnStage0Daemon(cwd, dbPath, false);
+    const shield = await postJson(daemon1.baseUrl, "/action", { type: "Shield", amount: 77 });
+    if (shield.status !== 200) return false;
+
+    await stopStage0Daemon(daemon1.child);
+    daemon1 = null;
+    daemon2 = await spawnStage0Daemon(cwd, dbPath, false);
+    const healthRes = await fetch(`${daemon2.baseUrl}/health`);
+    const health = await healthRes.json();
+    return health.mode?.type === "Shielded" && health.mode?.balance === 77;
+  } catch {
+    return false;
+  } finally {
+    if (daemon1) await stopStage0Daemon(daemon1.child);
+    if (daemon2) await stopStage0Daemon(daemon2.child);
+  }
+}
+
+function runVerifyStage1Rust() {
+  return (async () => {
+    const cwd = process.cwd();
+    const env = cargoRuntimeEnv();
+
+    function cargoTest(manifestPath) {
+      const r = spawnSync("cargo", ["test", "--manifest-path", manifestPath], { encoding: "utf8", env });
+      return r.status === 0;
+    }
+
+    // Deliverable (4): `cargo test` for both crates — AES-256-GCM
+    // round-trip/tamper-rejection + `depositBinding` cast vectors
+    // (`crates/armada-crypto`), and `rusqlite` init/append/WAL/FK-cascade
+    // unit tests plus the new routes' unit tests (`crates/daemon`).
+    const crypto_cargo_test_ok = cargoTest(join(cwd, "crates/armada-crypto/Cargo.toml"));
+    const daemon_cargo_test_ok = cargoTest(join(cwd, "crates/daemon/Cargo.toml"));
+
+    // Deliverable (3): the real `armada-daemon` binary builds with its new
+    // `rusqlite`/`armada-crypto` dependencies linked in.
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    let aes_gcm_backup_ok = false;
+    let deposit_binding_cast_ok = false;
+    let daemon_crypto_routes_ok = false;
+    let rusqlite_live_ok = false;
+
+    if (daemon_built_ok) {
+      const workDir = mkdtempSync(join(tmpdir(), "stage1-rust-"));
+      try {
+        let daemon = null;
+        try {
+          daemon = await spawnStage0Daemon(cwd, join(workDir, "routes.sqlite3"), false);
+          aes_gcm_backup_ok = await checkAesGcmBackup(daemon.baseUrl);
+          deposit_binding_cast_ok = await checkDepositBindingCastVectors(daemon.baseUrl);
+          daemon_crypto_routes_ok = await checkDaemonCryptoRoutes(daemon.baseUrl);
+        } finally {
+          if (daemon) await stopStage0Daemon(daemon.child);
+        }
+
+        rusqlite_live_ok = await checkRusqliteRestartPersistence(cwd, workDir);
+      } catch {
+        // Leave whichever flags are still `false` — a judge never fails
+        // open, so a mid-sequence failure reports the honest partial
+        // verdict rather than `true` for whatever ran before it crashed.
+      } finally {
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    // AC-007: both the unit-level persistence tests and a live HTTP
+    // restart against the real rusqlite-backed daemon must pass.
+    const rusqlite_ok = daemon_cargo_test_ok && rusqlite_live_ok;
+
+    const ok =
+      crypto_cargo_test_ok &&
+      daemon_cargo_test_ok &&
+      daemon_built_ok &&
+      rusqlite_ok &&
+      aes_gcm_backup_ok &&
+      deposit_binding_cast_ok &&
+      daemon_crypto_routes_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        rusqlite_ok,
+        aes_gcm_backup_ok,
+        deposit_binding_cast_ok,
+        daemon_crypto_routes_ok,
+        crypto_cargo_test_ok,
+        daemon_cargo_test_ok,
+        daemon_built_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
 
 if (process.argv.slice(2).includes("--verify-toolchain")) {
   verifyToolchain();
@@ -2066,6 +2374,12 @@ if (args.includes("--verify-stage0-e2e")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-stage1-rust")) {
+  runVerifyStage1Rust().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -2079,7 +2393,8 @@ if (
   !args.includes("--verify-wallet") &&
   !args.includes("--verify-relay") &&
   !args.includes("--verify-daemon") &&
-  !args.includes("--verify-stage0-e2e")
+  !args.includes("--verify-stage0-e2e") &&
+  !args.includes("--verify-stage1-rust")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

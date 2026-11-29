@@ -1,14 +1,17 @@
-//! `crates/daemon` — the Stage 0 (S0-2) imperative shell (docs/process.md
-//! Layer 3): a native Linux daemon serving `armada-core-model::step` over
-//! plain HTTP/1.1, persisted to SQLite via the `sqlite3` binary in PATH.
-//! `#![forbid(unsafe_code)]` lives here, in the crate root, matching
-//! `crates/core-model`'s own convention (an inner attribute only takes
-//! effect at the crate root, never in a submodule).
+//! `crates/daemon` — the Stage 0 (S0-2) + Stage 1 (S1-1) imperative shell
+//! (docs/process.md Layer 3): a native Linux daemon serving
+//! `armada-core-model::step` over plain HTTP/1.1, persisted to SQLite via
+//! `rusqlite::Connection` (`store.rs`), plus `routes.rs`'s audited
+//! `armada-crypto` backup/`depositBinding` JSON routes. `#![forbid(unsafe_code)]`
+//! lives here, in the crate root, matching `crates/core-model`'s own
+//! convention (an inner attribute only takes effect at the crate root,
+//! never in a submodule).
 #![forbid(unsafe_code)]
 
 pub mod dto;
 pub mod http;
 pub mod json;
+pub mod routes;
 pub mod server;
 pub mod store;
 

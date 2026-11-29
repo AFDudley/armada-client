@@ -1,10 +1,12 @@
-# Stage 0 (S0-2) workspace root (docs/process.md Layer 2 + Layer 3): binds the
-# `#![no_std] + alloc` pure core (`crates/core-model`) to its first real
-# imperative shell (`crates/daemon`) under a single `cargo build --offline` /
-# `cargo test --offline`. Hermetic: zero crates.io dependencies anywhere in
-# the workspace — `crates/daemon` shells out to the `sqlite3` binary in PATH
-# rather than linking a SQLite crate, so the workspace never touches the
-# network to resolve a registry dependency.
+# Stage 0 (S0-2) + Stage 1 (S1-1) workspace root (docs/process.md Layer 2 +
+# Layer 3): binds the `#![no_std] + alloc` pure core (`crates/core-model`)
+# to its imperative shells (`crates/daemon`, `crates/armada-crypto`) under a
+# single `cargo build` / `cargo test`. `crates/core-model` stays hermetic
+# (zero crates.io dependencies, `#![no_std] + alloc`); `crates/armada-crypto`
+# and `crates/daemon` are audited and vendored via Nix (`nix/gate.nix`
+# `cargoVendor = pkgs.rustPlatform.importCargoLock`), so `cargo test
+# --offline` inside the gate resolves every dependency from the vendored
+# `/gate-cargo/vendor` directory, never the network.
 #
 # `packages/rust-core` is excluded, not a member: it is its own standalone
 # crate (`scripts/test.mjs --verify-rust-core` / `--verify-mpc-core` run
@@ -17,5 +19,5 @@
 # workspace rule.
 [workspace]
 resolver = "2"
-members = ["crates/core-model", "crates/daemon"]
+members = ["crates/core-model", "crates/daemon", "crates/armada-crypto"]
 exclude = ["packages/rust-core"]

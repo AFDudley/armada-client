@@ -1,8 +1,13 @@
-# Stage 0 (S0-2) imperative shell (docs/process.md Layer 3): a native Linux
-# daemon fronting `armada-core-model::step` over plain-std HTTP/1.1, with
-# SQLite persistence via the `sqlite3` binary in PATH (never a crates.io
-# SQLite binding) so the crate carries zero external dependencies — only the
-# path dependency on the workspace's own pure core.
+# Stage 0 (S0-2) + Stage 1 (S1-1) imperative shell (docs/process.md Layer 3):
+# a native Linux daemon fronting `armada-core-model::step` over plain-std
+# HTTP/1.1. `store.rs` persists via `rusqlite::Connection` (real SQLite
+# linkage against system `libsqlite3`, PRAGMA foreign_keys/WAL — AC-007),
+# replacing the Stage 0 `sqlite3`-subprocess shell-out. `routes.rs` fronts
+# `armada-crypto`'s backup seal/unseal and `depositBinding` over JSON HTTP
+# (`POST /backup/export`, `POST /backup/restore`,
+# `POST /contracts/deposit-binding`). Every crates.io dependency here is
+# vendored offline via Nix (`nix/gate.nix` `cargoVendor`), never fetched at
+# gate build time.
 [package]
 name = "armada-daemon"
 version = "0.1.0"
@@ -19,3 +24,7 @@ path = "src/main.rs"
 
 [dependencies]
 core-model = { package = "armada-core-model", path = "../core-model" }
+armada-crypto = { path = "../armada-crypto" }
+rusqlite = "0.32"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

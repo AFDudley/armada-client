@@ -51,6 +51,9 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
         ("POST", "/action") => post_action(state, &request.body),
         ("GET", "/fees") => fees(state),
         ("POST", "/relay") => relay(state),
+        ("POST", "/backup/export") => crate::routes::backup_export(&request.body),
+        ("POST", "/backup/restore") => crate::routes::backup_restore(&request.body),
+        ("POST", "/contracts/deposit-binding") => crate::routes::deposit_binding(&request.body),
         _ => Response::json(404, Value::obj(vec![("error", Value::String("not_found".to_string()))]).to_json()),
     }
 }

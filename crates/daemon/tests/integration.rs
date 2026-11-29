@@ -1,9 +1,10 @@
 //! Integration tests against the public `armada_daemon` library surface —
 //! AC-009 (relayer disabled by default), `core_model::step` dispatch
 //! through the HTTP route layer, and SQLite restart persistence, exercised
-//! the same way `scripts/test.mjs --verify-stage0-e2e` exercises them: real
-//! `sqlite3` subprocess calls against a real on-disk database, never a
-//! mocked store.
+//! the same way `scripts/test.mjs --verify-stage0-e2e` exercises them: a
+//! real `rusqlite::Connection` against a real on-disk database (Stage 1
+//! S1-1 upgraded `store.rs` off the Stage 0 `sqlite3`-subprocess shell-out),
+//! never a mocked store.
 
 use std::fs;
 use std::path::PathBuf;
@@ -94,4 +95,43 @@ fn negative_zero_amount_shield_and_over_balance_unshield_reject_with_422() {
     let over = handle(&mut state, &req("POST", "/action", r#"{"type":"Unshield","amount":11}"#));
     assert_eq!(over.status, 422);
     assert!(over.body.contains("InsufficientBalance"));
+}
+
+#[test]
+fn backup_export_restore_round_trips_through_the_http_layer() {
+    let mut state = AppState::open(scratch_db("backup-roundtrip"), false).expect("open");
+    let root_secret_hex = "ab".repeat(32);
+
+    let export = handle(
+        &mut state,
+        &req(
+            "POST",
+            "/backup/export",
+            &format!(r#"{{"root_secret_hex":"{root_secret_hex}","creation_block":7,"passphrase":"hunter2"}}"#),
+        ),
+    );
+    assert_eq!(export.status, 200);
+
+    let envelope: serde_json::Value = serde_json::from_str(&export.body).expect("valid JSON envelope");
+    let mut restore_body = envelope.clone();
+    restore_body["passphrase"] = serde_json::Value::String("hunter2".to_string());
+    let restore = handle(&mut state, &req("POST", "/backup/restore", &restore_body.to_string()));
+    assert_eq!(restore.status, 200);
+    assert!(restore.body.contains(&root_secret_hex));
+    assert!(restore.body.contains("\"creation_block\":7"));
+}
+
+#[test]
+fn deposit_binding_route_matches_a_cast_ground_truth_vector() {
+    let mut state = AppState::open(scratch_db("deposit-binding"), false).expect("open");
+    let response = handle(
+        &mut state,
+        &req(
+            "POST",
+            "/contracts/deposit-binding",
+            r#"{"channel_id_hex":"1111111111111111111111111111111111111111111111111111111111111111","expected_held":"1000000"}"#,
+        ),
+    );
+    assert_eq!(response.status, 200);
+    assert!(response.body.contains("0x9b768da0910cd9d678f93c1eb418dc9aa34d36b764aa640d1c73a8ffafd2a73d"));
 }

@@ -1,0 +1,27 @@
+# Stage 1 (S1-1) audited native cryptography (docs/process.md Layer 3): a
+# pure functional core over RustCrypto's `aes-gcm`/`pbkdf2`/`hkdf`/`hmac`/
+# `sha2`/`zeroize` and `alloy-primitives`'s `keccak256`/`U256`. Every
+# dependency below is vendored offline via Nix (`nix/gate.nix` `cargoVendor
+# = pkgs.rustPlatform.importCargoLock`), never fetched at gate build time.
+#
+# `ruint` is pinned as a direct dependency at `=1.12.3` — `alloy-primitives`
+# pulls it in transitively, and every `ruint` release past `1.12.3` raises
+# its MSRV above this workspace's pinned Rust 1.86.0 toolchain
+# (nix/pins.nix), so leaving the version unpinned lets a routine
+# `cargo update` silently pick a `ruint` this toolchain cannot compile.
+[package]
+name = "armada-crypto"
+version = "0.1.0"
+edition = "2021"
+description = "Stage 1 audited crypto core: CipherSuiteId-headered AES-256-GCM backup envelopes and alloy-primitives depositBinding."
+
+[dependencies]
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+hex = "0.4"
+zeroize = { version = "1", features = ["derive"] }
+alloy-primitives = { version = "0.8", default-features = false }
+ruint = { version = "=1.12.3", default-features = false }
