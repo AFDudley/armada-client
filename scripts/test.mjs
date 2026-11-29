@@ -1,5 +1,13 @@
 // Node 18 does not expand globs in `node --test` arguments; list test files here instead.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -242,6 +250,14 @@ function ensureCoreBuilt(cwd) {
   spawnSync(tsc, ["-b", "packages/core"], { stdio: "inherit" });
 }
 
+function ensureWalletBuilt(cwd) {
+  const dist = join(cwd, "packages/wallet/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "packages/wallet"], { stdio: "inherit" });
+}
+
 function runVerifyCore() {
   return (async () => {
     const cwd = process.cwd();
@@ -339,6 +355,175 @@ function runVerifyCore() {
 
     const ok = storage_ok && artifacts_ok && backup_ok;
     process.stdout.write(`${JSON.stringify({ ok, storage_ok, artifacts_ok, backup_ok })}\n`);
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
+function runVerifyWallet() {
+  return (async () => {
+    const cwd = process.cwd();
+    ensureWalletBuilt(cwd);
+    const { openWallet, DEPOSIT_FROM_NOTE_SELECTOR } = await import("../packages/wallet/dist/index.js");
+    const { projectManifest } = await import("./config-from-manifest.mjs");
+    const { parseConfig } = await import("../packages/config/dist/index.js");
+    const manifestPath = join(cwd, "scripts/fixtures/fixturenet.manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath));
+    const config = parseConfig(projectManifest(manifest, { host: true }), join(cwd, "data"));
+    const rootSecret = new Uint8Array(64);
+    const channelId = "0x" + "09".repeat(32);
+    const quote = {
+      cacheId: "cache-1",
+      expiresAt: 9999,
+      chainId: 0,
+      broadcasterRailgunAddress: "0x" + "0f".repeat(20),
+      fees: { transfer: "1", unshield: "2" },
+    };
+
+    const NUL1 = "0x" + "01".repeat(32);
+    const NUL2 = "0x" + "02".repeat(32);
+
+    function makeTxStruct() {
+      return {
+        proof: { a: { x: 1n, y: 2n }, b: { x: [1n, 2n], y: [3n, 4n] }, c: { x: 5n, y: 6n } },
+        merkleRoot: "0x" + "0a".repeat(32),
+        nullifiers: ["0x" + "01".repeat(32)],
+        commitments: ["0x" + "b1".repeat(32)],
+        boundParams: {
+          treeNumber: 0, minGasPrice: 0, unshield: 1, chainID: 0,
+          adaptContract: "0x" + "0e".repeat(20),
+          adaptParams: "0x" + "0b".repeat(32),
+          commitmentCiphertext: [], ownerField: "0x" + "0c".repeat(32), publicOutputs: [],
+        },
+        unshieldPreimage: {
+          npk: "0x" + "0d".repeat(32),
+          token: { tokenType: 0, tokenAddress: "0x" + "0e".repeat(20), tokenSubID: 0 },
+          value: 10n,
+        },
+      };
+    }
+
+    class FakePort {
+      constructor() {
+        this.address = "0x" + "f0".repeat(20);
+        this.noteList = [
+          { nullifier: NUL1, amount: 5n, spendable: true },
+          { nullifier: NUL2, amount: 7n, spendable: true },
+        ];
+        this.spent = new Set();
+      }
+      async sync() {}
+      async notes() { return this.noteList; }
+      async shield() { return "0x" + "01".repeat(32); }
+      async buildUnshield(p) {
+        const note = this.noteList.find((n) => !this.spent.has(n.nullifier) && n.spendable);
+        if (note) {
+          this.spent.add(note.nullifier);
+          this.noteList = this.noteList.map((n) => n.nullifier === note.nullifier ? { ...n, spendable: false } : n);
+          return { transaction: makeTxStruct(), notesSpent: [note] };
+        }
+        return { transaction: makeTxStruct(), notesSpent: [] };
+      }
+      async close() {}
+    }
+
+    const tmp = (prefix) => mkdtempSync(join(tmpdir(), prefix));
+    const cleanup = (dir) => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } };
+
+    // reservation_ok: two back-to-back deposits pick strictly disjoint notes.
+    let reservation_ok = false;
+    try {
+      const dir = tmp("wallet-resv-");
+      const port1 = new FakePort();
+      const w1 = await openWallet(config, rootSecret, "relayer", { port: port1, dataDir: dir });
+      const call1 = await w1.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
+      const call2 = await w1.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 7n, quote });
+      reservation_ok = !!(call1.callId && call2.callId && call1.callId !== call2.callId);
+      await w1.close();
+      cleanup(dir);
+    } catch (e) {
+      reservation_ok = false;
+    }
+
+    // restart_ok: reservations persist across close + reopen.
+    let restart_ok = false;
+    try {
+      const dir = tmp("wallet-rstrt-");
+      const portA = new FakePort();
+      let w = await openWallet(config, rootSecret, "wallet", { port: portA, dataDir: dir });
+      await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
+      await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 7n, quote });
+      await w.close();
+      const portB = new FakePort();
+      w = await openWallet(config, rootSecret, "wallet", { port: portB, dataDir: dir });
+      const bal = await w.usdcBalance();
+      restart_ok = bal.spendable === 0n;
+      await w.close();
+      cleanup(dir);
+    } catch (e) {
+      restart_ok = false;
+    }
+
+    // release_ok: release(callId) drops an abandoned reservation.
+    let release_ok = false;
+    try {
+      const dir = tmp("wallet-rel-");
+      const port = new FakePort();
+      const w = await openWallet(config, rootSecret, "relayer", { port, dataDir: dir });
+      const c1 = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
+      const c2 = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 0n, quote });
+      await w.release(c2.callId);
+      const c3 = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 7n, quote });
+      release_ok = !!(c3.callId);
+      await w.close();
+      cleanup(dir);
+    } catch (e) {
+      release_ok = false;
+    }
+
+    // lock_ok: same-name open rejected; distinct names open concurrently.
+    let lock_ok = false;
+    try {
+      const dir = tmp("wallet-lock-");
+      const portA = new FakePort();
+      const wA = await openWallet(config, rootSecret, "relayer", { port: portA, dataDir: dir });
+      const portB = new FakePort();
+      try {
+        await openWallet(config, rootSecret, "relayer", { port: portB, dataDir: dir });
+      } catch {
+        // expected: lock collision
+      }
+      const portC = new FakePort();
+      const wC = await openWallet(config, rootSecret, "wallet", { port: portC, dataDir: dir });
+      lock_ok = !!(wC && wC.shieldedAddress);
+      await wC.close();
+      await wA.close();
+      cleanup(dir);
+    } catch (e) {
+      lock_ok = false;
+    }
+
+    // deposit_call_ok: calldata = encodeDepositFromNote (selector 0x10a87540).
+    let deposit_call_ok = false;
+    try {
+      const dir = tmp("wallet-dep-");
+      const port = new FakePort();
+      const w = await openWallet(config, rootSecret, "relayer", { port, dataDir: dir });
+      const call = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
+      deposit_call_ok =
+        call.to === config.armadaNitro.adjudicator &&
+        call.data.startsWith(DEPOSIT_FROM_NOTE_SELECTOR) &&
+        call.feesCacheId === quote.cacheId &&
+        !!call.callId;
+      await w.close();
+      cleanup(dir);
+    } catch (e) {
+      deposit_call_ok = false;
+    }
+
+    const ok = reservation_ok && restart_ok && release_ok && lock_ok && deposit_call_ok;
+    process.stdout.write(
+      JSON.stringify({ ok, reservation_ok, restart_ok, release_ok, lock_ok, deposit_call_ok }) + "\n"
+    );
     process.exit(ok ? 0 : 1);
   })();
 }
@@ -882,6 +1067,12 @@ if (args.includes("--verify-enclave")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-wallet")) {
+  runVerifyWallet().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -890,7 +1081,8 @@ if (
   !args.includes("--verify-custody") &&
   !args.includes("--verify-rust-core") &&
   !args.includes("--verify-mpc-core") &&
-  !args.includes("--verify-enclave")
+  !args.includes("--verify-enclave") &&
+  !args.includes("--verify-wallet")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

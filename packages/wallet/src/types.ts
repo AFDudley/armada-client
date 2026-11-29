@@ -1,0 +1,76 @@
+import type { Signer } from "ethers";
+
+/** 0x-prefixed wire identifier (address or 32-byte hash). */
+export type Addr = `0x${string}`;
+
+/** Relayer-v2 `GET /fees` wire format. */
+export interface RelayerFeeQuote {
+  readonly cacheId: string;
+  readonly expiresAt: number;
+  readonly chainId: number;
+  readonly broadcasterRailgunAddress: string;
+  readonly fees: Record<string, string>;
+}
+
+/** A relayer-ready call: `depositFromNote` calldata bound to a channel. */
+export interface ChannelDepositCall {
+  to: Addr;
+  data: Addr;
+  feesCacheId: string;
+  callId: string;
+}
+
+/** One shielded note. */
+export interface NoteRef {
+  readonly nullifier: Addr;
+  readonly amount: bigint;
+  readonly spendable: boolean;
+}
+
+/** Result of a built (not yet mined) unshield: the Transaction struct + notes it spent. */
+export interface BuildUnshieldResult {
+  readonly transaction: unknown;
+  readonly notesSpent: readonly NoteRef[];
+}
+
+/**
+ * Port over a shielded SDK (instance: `sync`, `balances`, `planTransfer`,
+ * `prove`, `transactionToTuple`). Implementations wrap the unmodified SDK
+ * boundary (AC-002); tests and the `--verify-wallet` gate inject a fake port.
+ */
+export interface ShieldedSdkPort {
+  readonly address: string;
+  sync(): Promise<void>;
+  notes(): Promise<readonly NoteRef[]>;
+  shield(signer: Signer, amount: bigint): Promise<Addr>;
+  buildUnshield(p: {
+    amount: bigint;
+    recipient: Addr;
+    adaptContract: Addr;
+    adaptParams: Addr;
+    fee: bigint;
+  }): Promise<BuildUnshieldResult>;
+  close(): Promise<void>;
+}
+
+export interface ClientWallet {
+  readonly shieldedAddress: string;
+  sync(): Promise<void>;
+  usdcBalance(): Promise<{ spendable: bigint; pending: bigint }>;
+  shield(signer: Signer, amount: bigint): Promise<Addr>;
+  buildChannelDeposit(p: {
+    channelId: Addr;
+    expectedHeld: bigint;
+    amount: bigint;
+    quote: RelayerFeeQuote;
+  }): Promise<ChannelDepositCall>;
+  release(callId: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface OpenWalletOptions {
+  /** Inject a `ShieldedSdkPort` (the gate and tests pass a fake port). */
+  port?: ShieldedSdkPort;
+  /** Data directory for per-role storage; defaults to `<cwd>/data`. */
+  dataDir?: string;
+}
