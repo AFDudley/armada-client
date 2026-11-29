@@ -38,18 +38,24 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
         args.eoaKey = argv[++i];
         break;
       case "daemon":
+        args.command = "daemon";
+        break;
       case "wallet":
-        args.command = a;
+        args.command = "wallet";
         // A sub-verb follows the "wallet" command (e.g. `wallet address`).
-        if (a === "wallet" && i + 1 < argv.length && !argv[1 + i].startsWith("--")) {
-          args.subCommand = argv[1 + i];
+        // `shield` is the only verb that takes an amount argument:
+        // `wallet shield <usdc>` -> the amount is the token principal the
+        // wallet CLI shields. Capture it right after the verb.
+        if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+          args.subCommand = argv[i + 1];
           i += 1;
+          if (args.subCommand === "shield" && i + 1 < argv.length) {
+            args.usdc = argv[i + 1];
+            i += 1;
+          }
         }
         break;
       default:
-        if (a === "shield" && args.command === "wallet") {
-          args.usdc = argv[i - 1];
-        }
         break;
     }
   }

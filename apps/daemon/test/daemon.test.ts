@@ -4,14 +4,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { parseConfig } from "../../packages/config/dist/index.js";
-import { openWallet } from "../../packages/wallet/dist/index.js";
+import { parseConfig } from "../../../packages/config/dist/index.js";
+import { openWallet } from "../../../packages/wallet/dist/index.js";
 import {
   DedupCache,
   Relay,
   RelaySubmitter,
   StaticFeeSchedule,
-} from "../../packages/relay/dist/index.js";
+} from "../../../packages/relay/dist/index.js";
+import { adjudicatorAbi } from "../../../packages/contracts/dist/index.js";
+import { Interface } from "ethers";
 import { startDaemon } from "../src/daemon.js";
 import { createHttpServer } from "../src/http-server.js";
 import { parseCliArgs, printUsage } from "../src/cli.js";
@@ -31,6 +33,65 @@ class FakeSubmitter implements RelaySubmitter {
   }
 }
 
+// Relayer identity: a 32-byte npk the fee output must match (AC-004).
+const RELAYER_NPK = "0x" + "11".repeat(32);
+const ZERO32 = "0x" + "00".repeat(32);
+
+/**
+ * Build `transact([tx])` caldata carrying a USDC fee output. The relay
+ * pipeline's `verifyFee` decodes this and checks that the fee output's
+ * `npk` matches the relayer identity, the token is USDC, and value >= the
+ * advertised fee.
+ */
+function buildTransactData(usdc: string, npk: string, value: number | bigint): string {
+  const dfn = adjudicatorAbi.find((f) => f.name === "depositFromNote");
+  const txInput = dfn.inputs.find((i) => i.name === "transactions");
+  const transactAbi = [
+    {
+      type: "function",
+      name: "transact",
+      inputs: [
+        {
+          name: "transactions",
+          type: "tuple[]",
+          internalType: "struct Transaction[]",
+          components: txInput.components,
+        },
+      ],
+    },
+  ];
+  const iface = new Interface(transactAbi);
+  const tx = {
+    proof: { a: { x: 0, y: 0 }, b: { x: [0, 0], y: [0, 0] }, c: { x: 0, y: 0 } },
+    merkleRoot: ZERO32,
+    nullifiers: [],
+    commitments: [],
+    boundParams: {
+      treeNumber: 0,
+      minGasPrice: 0,
+      unshield: 3,
+      chainID: 31337,
+      adaptContract: "0x0000000000000000000000000000000000000000",
+      adaptParams: ZERO32,
+      commitmentCiphertext: [],
+      ownerField: ZERO32,
+      publicOutputs: [
+        {
+          npk: npk,
+          token: { tokenType: 2, tokenAddress: usdc, tokenSubID: 0 },
+          value: value,
+        },
+      ],
+    },
+    unshieldPreimage: {
+      npk: ZERO32,
+      token: { tokenType: 2, tokenAddress: usdc, tokenSubID: 0 },
+      value: 0,
+    },
+  };
+  return iface.encodeFunctionData("transact", [[tx]]);
+}
+
 function makeConfig(enabled: boolean): Record<string, unknown> {
   return {
     network: { name: "fixturenet", chainId: 31337, rpcUrl: "http://127.0.0.1:3334" },
@@ -40,12 +101,20 @@ function makeConfig(enabled: boolean): Record<string, unknown> {
       deployBlock: 0,
       artifactsBaseUrl: "https://circuits.knowable.run/v0.1.0-dev",
     },
-    armadaNitro: { adjudicator: "0x0000000000000000000000000000000000000003" },
+    armadaNitro: {
+      adjudicator: "0x0000000000000000000000000000000000000003",
+      consensusApp: "0x0000000000000000000000000000000000000004",
+    },
     dataDir: "",
     relayer: enabled
       ? {
           enabled: true,
           listen: { host: "127.0.0.1", port: 3000 },
+          eoaKeyFile: "eoa-key.json",
+          shieldedRootSecretFile: "shielded-root.json",
+          feeTtlSeconds: 60,
+          feeBufferBps: 0,
+          fees: { transfer: "1", unshield: "2" },
         }
       : { enabled: false },
   };
@@ -67,7 +136,7 @@ function makeRelay(config: Record<string, unknown>, submitter: RelaySubmitter): 
       pool: cfg.armada.pool,
       adjudicator: cfg.armadaNitro.adjudicator,
       usdc: cfg.armada.usdc,
-      relayerIdentity: "relayer",
+      relayerIdentity: RELAYER_NPK,
       feeTtlSeconds: 60,
       feeBufferBps: 0,
       transferFee: "1",
@@ -97,6 +166,7 @@ test("http routes: /fees, 404 chain, POST /relay 400/402/200/replay, /status, /h
   const cfg = makeConfig(true);
   const relay = makeRelay(cfg, new FakeSubmitter());
   const feeSchedule = relay.feeSchedule;
+  const quote = feeSchedule.issue();
 
   const server = createHttpServer({
     relay,
@@ -137,21 +207,21 @@ test("http routes: /fees, 404 chain, POST /relay 400/402/200/replay, /status, /h
   const payload = {
     chainId: cfg.network.chainId,
     to: cfg.armada.pool,
-    data: "0x" + "01".repeat(32), // any 32-byte calldata (selector not checked by fake)
-    feesCacheId: "cache-1",
+    data: buildTransactData(cfg.armada.usdc, RELAYER_NPK, 1),
+    feesCacheId: quote.cacheId,
   };
-  const ok = await postRelay(base, { ...payload, idempotencyKey: "key-1" });
-  assert.strictEqual(ok.status, 200);
-  const okBody = await (await fetch(base + "/relay", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...payload, idempotencyKey: "key-1" }),
-  }).json()) as { txHash?: string };
-  assert.ok(ok.txHash);
-  assert.strictEqual(okBody.txHash, ok.txHash);
+  const okRes = await postRelay(base, { ...payload, idempotencyKey: "key-1" });
+  assert.strictEqual(okRes.status, 200);
+  const okBody = await okRes.json() as { txHash?: string };
+  assert.ok(okBody.txHash);
+
+  // Idempotent replay: same idempotencyKey -> same txHash via the dedup cache.
+  const replayRes = await postRelay(base, { ...payload, idempotencyKey: "key-1" });
+  const replayBody = await replayRes.json() as { txHash?: string };
+  assert.strictEqual(replayBody.txHash, okBody.txHash);
 
   // GET /status/:txHash -> {status, blockNumber?}
-  const statusRes = await fetch(base + "/status/" + ok.txHash);
+  const statusRes = await fetch(base + "/status/" + okBody.txHash);
   assert.strictEqual(statusRes.status, 200);
 
   // GET /health -> {status: 'healthy', chainHead, relayerAddress}
@@ -168,6 +238,7 @@ test("POST /relay 402 FEE_INSUFFICIENT when fee pays less than advertised", asyn
   const cfg = makeConfig(true);
   const relay = makeRelay(cfg, new FakeSubmitter());
   const feeSchedule = relay.feeSchedule;
+  const quote = feeSchedule.issue();
 
   const server = createHttpServer({
     relay,
@@ -179,14 +250,14 @@ test("POST /relay 402 FEE_INSUFFICIENT when fee pays less than advertised", asyn
   const port = await server.start(0);
   const base = `http://127.0.0.1:${port}`;
 
-  // Lower the advertised fee below what the pipeline's verifyFee expects (402).
+  // Lower the fee below the advertised fee (advertised = min(transfer, unshield) = 1).
   // The relay's verifyFee checks the fee paid against the advertised fee; paying
   // `advertised - 1` must fail with FEE_INSUFFICIENT (402).
   const payload = {
     chainId: cfg.network.chainId,
     to: cfg.armada.pool,
-    data: "0x" + "10a87540" + "00".repeat(28), // depositFromNote selector
-    feesCacheId: "cache-neg",
+    data: buildTransactData(cfg.armada.usdc, RELAYER_NPK, 0), // value 0 = advertised(1) - 1
+    feesCacheId: quote.cacheId,
   };
   const res = await postRelay(base, payload);
   assert.strictEqual(res.status, 402);
