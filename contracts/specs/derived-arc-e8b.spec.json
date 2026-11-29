@@ -1,0 +1,124 @@
+{
+  "id": "derived-arc-e8b",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a watchtower monitors an adjudicator then the watchtower reports a result.\nWhat holds now? Describe the current, observed state. No verification output exists for Lean-versus-Rust differential conformance, unified chain event indexing with fork rollback and automatic watchtower checkpointing, native nine-step relay enforcement, or browser backup and log synchronization.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The Stage 1 unified verification output reports ok equal to true, lean_rust_conformance_ok equal to true, watcher_reorg_ok equal to true, watchtower_auto_checkpoint_ok equal to true, relay_9step_ok equal to true, and web_backup_logs_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-stage1-unified returning JSON stdout with ok=true, lean_rust_conformance_ok=true, watcher_reorg_ok=true, watchtower_auto_checkpoint_ok=true, relay_9step_ok=true, and web_backup_logs_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps and zero new crates.io deps (do NOT modify package-lock.json, Cargo.lock, flake.nix, nix/*, or .exophial/invariants.ir.json). Keep crates/core-model strictly #![no_std]+alloc and #![forbid(unsafe_code)]. Deliverables: (1) Executable Lean-vs-Rust differential conformance harness: add lean/ArmadaClient/Conformance.lean (lean_exe conformance in lean/lakefile.lean) running compiled Lean ArmadaClient.step over >= 100 multi-step deterministic traces covering shield, openYieldChannel, accrueYield, challengeRegistered (stale and current), settleShield, unshield, and rejections; add a matching Rust conformance test/binary running the exact same traces through armada_client_core_model::step and asserting 100% step-by-step state+effect equality. (2) Unified Armada chain watcher and watchtower in crates/daemon/src/watcher.rs backed by crates/daemon's existing rusqlite WAL database (PRAGMA foreign_keys = ON): parent-hash-chained block_progress table + derived indexed_event and watchtower_response tables with FOREIGN KEY (block_hash) REFERENCES block_progress(block_hash) ON DELETE CASCADE covering PrivacyPool, ArmadaNitroAdjudicator, and HubCustodian events (AC-030); HTTP routes POST /watcher/ingest-block (handles canonical extend and fork rollback cascading orphaned events/responses; when an ArmadaNitroAdjudicator ChallengeRegistered event arrives, invokes armada_client_core_model::step and persists a watchtower_response row whenever SubmitCheckpoint is emitted), GET /v1/logs?fromBlock=&toBlock=&contract= (Ponder-compatible cursor feed), and GET /watchtower/responses. (3) Native Rust 9-step relayer pipeline in crates/daemon/src/relay.rs active ONLY when --enable-relayer is passed (AC-009 disabled by default): enforces exact 9-step order (AC-012) \u2014 chain -> target allowlist {pool, adjudicator} (400 INVALID_TARGET) -> static grace-window fee schedule (402 FEE_EXPIRED, AC-005) -> selector allowlist {transact, depositFromNote=0x10a87540} (400 INVALID_DATA, AC-004) -> fail-closed fee verification (402 FEE_INSUFFICIENT) -> lock (503 RELAYER_BUSY) -> gas estimate -> dedup (409 DUPLICATE_TX) -> submit (200 {txHash, status:'pending'}) over GET /fees, POST /relay, and GET /status/:txHash. (4) Upgrade apps/web/src/{api.ts,app.ts} (strict TS ESM, ZERO node:* imports) to support encrypted backup export/restore via /backup/export & /backup/restore, synced /v1/logs feed display, /watchtower/responses status display, and relayer /fees quote display. (5) Add --verify-stage1-unified handler in scripts/test.mjs running the Lean-vs-Rust conformance check, live compiled armada-daemon tests for watcher reorg cascade + automatic watchtower checkpointing on stale ChallengeRegistered + 9-step relay pipeline (with --enable-relayer and verifying disabled-by-default without it), and apps/web/dist/api.js live calls to /backup/export, /backup/restore, /v1/logs, and /watchtower/responses, emitting the required flat JSON.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) lean/, crates/daemon/, apps/web/, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed watcher event, watchtower response, 9-step relay request/error, and conformance trace types in lean/, crates/daemon/, and apps/web/.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-000 Lean-vs-Rust step equivalence, AC-004/005/009/012 9-step relay rules, and AC-030 unified watcher reorg cascade and auto-checkpoint.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse untrusted block ingest payloads, relay requests, and query params once at the crates/daemon boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile lean_exe conformance, Cargo workspace with #![forbid(unsafe_code)], and TypeScript workspace including apps/web with tsc -b.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check and node scripts/test.mjs --verify-stage1-unified inside the Nix gate.",
+  "restatement": "If a watchtower X1 monitors an adjudicator then the watchtower X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a watchtower X1 monitors an adjudicator then the watchtower X1 reports a result."
+    }
+  ],
+  "goal": "If a watchtower X1 monitors an adjudicator then the watchtower X1 reports a result.",
+  "acceptance_criteria": [
+    "If a watchtower X1 monitors an adjudicator then the watchtower X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a watchtower X1 monitors an adjudicator then the watchtower X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a watchtower X1 monitors an adjudicator then the watchtower X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a watchtower X1 monitors an adjudicator then the watchtower X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lean_rust_conformance_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "watcher_reorg_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "watchtower_auto_checkpoint_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "relay_9step_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "web_backup_logs_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-stage1-unified"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "acceptance": "Define typed watcher event, watchtower response, 9-step relay request/error, and conformance trace types in lean/, crates/daemon/, and apps/web/.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-000 Lean-vs-Rust step equivalence, AC-004/005/009/012 9-step relay rules, and AC-030 unified watcher reorg cascade and auto-checkpoint.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse untrusted block ingest payloads, relay requests, and query params once at the crates/daemon boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile lean_exe conformance, Cargo workspace with #![forbid(unsafe_code)], and TypeScript workspace including apps/web with tsc -b.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check and node scripts/test.mjs --verify-stage1-unified inside the Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-004",
+    "AC-005",
+    "AC-009",
+    "AC-012",
+    "AC-030"
+  ]
+}
