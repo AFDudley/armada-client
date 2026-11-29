@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AC-015: the hardware enclave KEK must not be backed up; a real
+     hardware-locked KEK is never serialized to a backup blob. The
+     android:allowBackup="false" attribute enforces that the enclave
+     (and therefore the KEK) is not carried by Android's backup/restore
+     path (AC-015: hardware KEK wrapping, allowBackup=false). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:allowBackup="false">
+        <!-- Enclave module: StrongBox Titan M2 key-wrap + GrapheneOS attestation. -->
+    </application>
+</manifest>
