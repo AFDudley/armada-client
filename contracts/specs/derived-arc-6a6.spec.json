@@ -1,0 +1,122 @@
+{
+  "id": "derived-arc-6a6",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a relayer verifies a fee-schedule then the relayer reports a result.\nWhat holds now? Describe the current, observed state. No relay verification result is produced for fee schedules, allowlists, or submitted calldata.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. Observe the relay verification output as JSON with ok, step_order_ok, fee_schedule_ok, fee_verify_ok, dedup_ok, and submit_ok all equal to true.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-relay returning JSON stdout with ok=true, step_order_ok=true, fee_schedule_ok=true, fee_verify_ok=true, dedup_ok=true, and submit_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps (do NOT modify package-lock.json, flake.nix, nix/gate.nix, or .exophial/invariants.ir.json); use relative paths for cross-package imports (../packages/relay/dist/index.js in scripts/test.mjs and ../../config/dist/index.js, ../../contracts/dist/index.js, ../../wallet/dist/index.js inside packages/relay with those packages referenced in packages/relay/tsconfig.json); keep root tsconfig.json files: [] and add packages/relay to references. Deliverables per docs/tasks/P1-07-relay.md (packages/relay, strict TS ESM, CLAUDE.md in packages/relay, src/, test/): (1) src/errors.ts exporting RelayErrorCode, HTTP_STATUS_OF, and RelayError with exact status map: INVALID_CHAIN=400, INVALID_TARGET=400, INVALID_DATA=400, FEE_TOO_LOW=402, FEE_EXPIRED=402, FEE_INSUFFICIENT=402, GAS_ESTIMATION_FAILED=422, DUPLICATE_TX=409, RELAYER_BUSY=503, SUBMISSION_FAILED=502, RATE_LIMITED=429. (2) src/fee-schedule.ts exporting StaticFeeSchedule issuing {cacheId, expiresAt, chainId, broadcasterRailgunAddress, fees} (fees containing transfer, unshield, and remaining relayer-v2 fee keys as '0'), cacheId format fee-<chainId>-<ms>-<counter>, one-deep previous retention, resolve(chainId, cacheId, nowMs?) enforcing grace rule expiresAt + feeTtlSeconds * feeBufferBps / 10000 ms (AC-005), and advertisedFee(schedule) = min(BigInt(transfer), BigInt(unshield)). (3) src/verify-fee.ts exporting verifyFee(ctx, to, data, advertised) accepting exactly two selectors: pool.transact and adjudicator.depositFromNote (DEPOSIT_FROM_NOTE_SELECTOR 0x10a87540), converting depositFromNote via depositFromNoteToTransact (AC-003), validating fee output token===USDC, relayer identity match, and value>=advertised (AC-004), failing closed with RelayError('FEE_INSUFFICIENT') on any mismatch or decode error. (4) src/dedup-cache.ts exporting DedupCache keyed by (chainId, to.toLowerCase(), sha256(data)) with TTL eviction. (5) src/pipeline.ts exporting Relay, RelayRequest, RelayResult, RelaySubmitter enforcing exact 9-step order (AC-012): chain -> target allowlist {pool, adjudicator} -> fee cache -> selector allowlist {transact, depositFromNote} -> verifyFee -> lock (RELAYER_BUSY) -> estimateGas (GAS_ESTIMATION_FAILED) -> dedup (DUPLICATE_TX embedding prior txHash) -> submit with gasLimit = (gasEstimate * 120n) / 100n (SUBMISSION_FAILED), always releasing lock in finally. (6) src/submitter.ts exporting EthersSubmitter implementing RelaySubmitter over ethers Wallet and JsonRpcProvider. (7) Comprehensive red-before-green node:test suite in packages/relay/test/relay.test.ts covering strict step order, grace-window expiry and one-deep retention, real ABI-encoded depositFromNote fee checks (advertised 5000 pass, 5001 FEE_INSUFFICIENT, wrong relayer identity FEE_INSUFFICIENT, malformed calldata fail-closed), gas 1.2x buffer, RELAYER_BUSY, and DUPLICATE_TX, plus --verify-relay handler in scripts/test.mjs.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/relay and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define strict TypeScript types RelayErrorCode, FeeSchedule, RelayRequest, RelayResult, and RelaySubmitter in packages/relay.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-003 depositFromNote conversion, AC-004 fail-closed fee verification, AC-005 grace-window fee schedule resolution, and AC-012 9-step pipeline order.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate relay targets, fee cache IDs, calldata selectors, and --verify-relay flag at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/relay under strict TypeScript ESM (tsc -b) with zero errors or warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including packages/relay/test/relay.test.ts) and node scripts/test.mjs --verify-relay end to end.",
+  "restatement": "If a relayer X1 verifies a fee-schedule then the relayer X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a relayer X1 verifies a fee-schedule then the relayer X1 reports a result."
+    }
+  ],
+  "goal": "If a relayer X1 verifies a fee-schedule then the relayer X1 reports a result.",
+  "acceptance_criteria": [
+    "If a relayer X1 verifies a fee-schedule then the relayer X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a relayer X1 verifies a fee-schedule then the relayer X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a relayer X1 verifies a fee-schedule then the relayer X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a relayer X1 verifies a fee-schedule then the relayer X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "step_order_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "fee_schedule_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "fee_verify_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "dedup_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "submit_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-relay"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define strict TypeScript types RelayErrorCode, FeeSchedule, RelayRequest, RelayResult, and RelaySubmitter in packages/relay.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-003 depositFromNote conversion, AC-004 fail-closed fee verification, AC-005 grace-window fee schedule resolution, and AC-012 9-step pipeline order.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate relay targets, fee cache IDs, calldata selectors, and --verify-relay flag at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/relay under strict TypeScript ESM (tsc -b) with zero errors or warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including packages/relay/test/relay.test.ts) and node scripts/test.mjs --verify-relay end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-003",
+    "AC-004",
+    "AC-005",
+    "AC-012"
+  ]
+}
