@@ -1,0 +1,129 @@
+{
+  "id": "derived-arc-c52",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon loads a config then the daemon reports a result.\nWhat holds now? Describe the current, observed state. No compiled native daemon server or browser client drives the shield, yield, watchtower, settle, and unshield lifecycle end to end.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The Stage 0 end-to-end verification output reports ok equal to true, daemon_built_ok equal to true, relayer_disabled_ok equal to true, web_no_node_ok equal to true, e2e_shield_yield_unshield_ok equal to true, restart_persistence_ok equal to true, and negative_reject_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-stage0-e2e returning JSON stdout with ok=true, daemon_built_ok=true, relayer_disabled_ok=true, web_no_node_ok=true, e2e_shield_yield_unshield_ok=true, restart_persistence_ok=true, and negative_reject_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps and zero external crates.io deps (do NOT modify package-lock.json, flake.nix, nix/*, or .exophial/invariants.ir.json). Keep crates/core-model strictly #![no_std]+alloc and #![forbid(unsafe_code)] without touching lean/ or generated.rs. Deliverables per docs/process.md Stage 0 / Stratum 6: (1) Root Cargo.toml workspace (members = ['crates/core-model', 'crates/daemon']) + Cargo.lock so cargo build --offline and cargo test --offline build both crates cleanly (also keep cd crates/core-model && cargo test --offline working for --verify-core-model). (2) crates/daemon (armada-daemon binary, #![forbid(unsafe_code)], pure Rust std TcpListener HTTP/1.1 + sqlite3 WAL persistence via the sqlite3 binary in PATH, zero Node): CLI flags --listen <host:port> (supports port 0 printing BOUND_ADDR=http://127.0.0.1:<port> on stdout), --db <sqlite-path>, --enable-relayer (defaults to false per AC-009; when false GET /fees and POST /relay return 404/disabled and never bind relayer routes). Routes: GET /health -> {status:'healthy',core_model:'lean-4.35.0-emitted',relayer_enabled,mode}, GET /state -> {mode,history_count,events}, POST /action -> parses typed ClientEvent JSON once at the edge, runs armada_client_core_model::step(current_mode, event), persists updated mode + event history row into SQLite (PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL) so state survives daemon restarts, and returns {accepted,mode,effect} (200 on accepted, 422 on ClientEffect::Reject with reason); plus CORS headers and OPTIONS preflight for browser access; GET /fees & POST /relay active only when --enable-relayer is passed. Include Rust unit/integration tests in crates/daemon verifying AC-009, step dispatch, and SQLite restart persistence. (3) apps/web (@armada-client/web, strict TS ESM, tsconfig.json referenced from root tsconfig.json keeping root files: [], ZERO node:* imports anywhere in apps/web/src/): apps/web/index.html + apps/web/src/styles.css + apps/web/src/api.ts (typed browser fetch client calling /health, /state, /action with zero duplicated state-machine logic \u2014 all transitions come from the Rust daemon/core-model!) + apps/web/src/app.ts (interactive browser UI controller & view renderer for Shield USDC -> Open HubCustodian Yield Channel -> Accrue Interest -> Watchtower Dispute Protection -> Settle via SHIELD -> Unshield to EOA). (4) Add --verify-stage0-e2e handler in scripts/test.mjs: builds crates/daemon offline, checks zero node:* imports in apps/web/src/, launches real armada-daemon on 127.0.0.1:0 with a temp SQLite DB (relayer disabled by default -> asserts /fees returns 404), imports ../apps/web/dist/api.js and drives the full 6-step user flow over live HTTP (Shield 100_000_000 -> OpenYieldChannel ch=1 -> AccrueYield 5_000_000 -> ChallengeRegistered staleTurn=1 asserting SubmitCheckpoint(heldTurn=2) -> SettleShield asserting Shielded(105_000_000) -> kills and restarts armada-daemon on the same SQLite DB confirming Shielded(105_000_000) persists -> Unshield 105_000_000 -> Unshielded), plus negative checks (zero-amount shield and over-balance unshield rejected), shuts down the daemon cleanly, and emits the required flat JSON.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) Cargo.toml, crates/daemon/, apps/web/, tsconfig.json, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: All domain terms (core-model, hub-custodian, watchtower, daemon) are declared in glossary.md and .exophial/lkb/.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed HTTP action/state DTOs in crates/daemon and strict browser API types in apps/web.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-000 single Lean-emitted core-model authority, AC-007 SQLite WAL persistence across restarts, and AC-009 relayer disabled by default.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse untrusted HTTP JSON into core_model::ClientEvent once at crates/daemon boundary and verify zero node:* imports in apps/web/src/.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile Cargo workspace (crates/core-model + crates/daemon) with #![forbid(unsafe_code)] and TypeScript workspace including apps/web with tsc -b.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check and node scripts/test.mjs --verify-stage0-e2e driving apps/web client against live compiled armada-daemon end to end.",
+  "restatement": "If a daemon X1 loads a config then the daemon X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 loads a config then the daemon X1 reports a result."
+    }
+  ],
+  "goal": "If a daemon X1 loads a config then the daemon X1 reports a result.",
+  "acceptance_criteria": [
+    "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 loads a config then the daemon X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "daemon_built_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "relayer_disabled_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "web_no_node_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "e2e_shield_yield_unshield_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "restart_persistence_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "negative_reject_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 300,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-stage0-e2e"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "All domain terms (core-model, hub-custodian, watchtower, daemon) are declared in glossary.md and .exophial/lkb/."
+    },
+    {
+      "acceptance": "Define typed HTTP action/state DTOs in crates/daemon and strict browser API types in apps/web.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-000 single Lean-emitted core-model authority, AC-007 SQLite WAL persistence across restarts, and AC-009 relayer disabled by default.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse untrusted HTTP JSON into core_model::ClientEvent once at crates/daemon boundary and verify zero node:* imports in apps/web/src/.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile Cargo workspace (crates/core-model + crates/daemon) with #![forbid(unsafe_code)] and TypeScript workspace including apps/web with tsc -b.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check and node scripts/test.mjs --verify-stage0-e2e driving apps/web client against live compiled armada-daemon end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-001",
+    "AC-007",
+    "AC-009",
+    "AC-030"
+  ]
+}
