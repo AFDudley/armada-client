@@ -1,0 +1,113 @@
+{
+  "id": "derived-arc-622",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry reports a result.\nWhat holds now? Describe the current, observed state. The repository has no process document and the invariant registry still lists Node and classic-level runtime entries across AC-000 through AC-008 without AC-030.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. Observe the registry check output as JSON with ok equal to true, count equal to 31, process_doc_ok equal to true, and drift_count equal to 0.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-registry returning JSON stdout with ok=true, count=31, process_doc_ok=true, and drift_count=0 (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps (do NOT modify package-lock.json, flake.nix, or nix/gate.nix). Deliverables: (1) Create docs/process.md tailored to armada-client from exophial/armada-laconic/lean-mend process doctrine: lead with the rule 'Build the whole machine, shallow and running, before any part of it is deep' (Stage 0 shallow end-to-end browser apps/web -> crates/web-wasm -> crates/daemon + standalone rust-watcher -> armada-nitro fixturenet for shield -> HubCustodian yield -> SHIELD settle -> unshield); define the four layers (Specification anchored on AFDudley/armada-lean, Pure Core crates/core-model in #![no_std]+alloc emitted via tiny ADT/match Lean->Rust emitter + Aeneas-safe Rust and translation-validated by Charon+Aeneas back to Lean so no unverified translator sits in the TCB, Audited Rust Libraries + Imperative Shells using alloy/rusqlite/axum/aes-gcm/snow/ark-groth16/multi-party-schnorr/frost-secp256k1-evm/wasm-bindgen/uniffi/rust-watcher, and System); specify Strata 0-6, computed minimal transition tour (7), property + generator-property checks (8), gluing-invariant refinements (9), and the three executable gate kinds (static with named findings, mutation for exhaustiveness, execution with flat stdout_json); document anti-patterns (import-ban fallacy, dual-core coexistence, growing declaration nobody runs, ratchets/skips/xfails). (2) Update .exophial/invariants.ir.json (31 records, AC-000..AC-030, single root AC-000, acyclic): revise AC-000 (one authoritative #![no_std]+alloc Rust functional core crates/core-model anchored on AFDudley/armada-lean and translation-validated via Lean->Rust->Lean with Charon+Aeneas, zero skipped checks), AC-001 (single Rust core compiles to standalone native Linux daemon with zero Node in production, native iOS/Android FFI with 16 KB arm64-v8a ELF for Expo 54/RN 0.81 UI shells, and wasm32 + generated TS bindings for apps/web browser app delivering shield -> HubCustodian yield -> shield out; zero nodejs-mobile and zero duplicated TS domain logic), AC-002 (shielded wallet cryptography in Rust using audited crates byte-for-byte compatible with @railgun-community/engine@9.6.0 and ship-armada/armada-sdk verified against external vectors and armada-nitro), AC-003 (relayer fee verification in Rust decoding transact and depositFromNote and decrypting relayer fee notes byte-compatibly with armada-sdk, preserving relayer-v2 HTTP wire compatibility), AC-006 (state-channel and watchtower state machines in crates/core-model over AFDudley/armada-lean with MessageTransport trait, replacing ts-nitro), AC-007 (unified SQLite persistence via rusqlite with WAL, ON DELETE CASCADE, per-role isolation, and chain-state-only namespace reset on daemon and mobile, and IndexedDB/OPFS on web, dropping classic-level), AC-008 (Ethereum ABI encoding, depositBinding, RPC, and MPT proof verification in Rust via alloy matching AFDudley/armada-nitro ABIs verified against cast and chain state), and add AC-030 (parent AC-006, rung construction, stage phase-2, module docs/process.md: unified proof-carrying chain event indexing and Nitro watchtower dispute response consume standalone rust-watcher crate from the mobymask-v2 parent-hash BlockProgress lineage over PrivacyPool, ArmadaNitroAdjudicator, and HubCustodian, deprecating watcher-v2, watcher-ts, and Ponder). Keep AC-004, AC-005, and AC-009..AC-029 unchanged. (3) Regenerate packages/invariants/src/invariants_gen.ts in exact emitter format (header count=31, INVARIANT_IDS and INVARIANT_RECORDS matching .exophial/invariants.ir.json byte-for-byte with zero drift) and update packages/invariants/test/invariants.test.ts for count 31 and AC-030. (4) Update docs/SPEC.md (Decisions D1-D11, Layout, Phases noting browser shield -> HubCustodian yield -> shield out end goal, Lean->Rust->Lean single core, standalone rust-watcher, deprecation of watcher-v2/watcher-ts/Ponder/Node daemon), glossary.md (citing new terms core-model, rust-watcher, translation-validation, block-progress, hub-custodian, gluing-invariant), and .exophial/lkb/glossary.txt + lexicon.ulex. (5) Update scripts/test.mjs EXPECTED_COUNT=31 and --verify-registry to check docs/process.md presence/sections (process_doc_ok) and zero drift (drift_count=0).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) docs/process.md, docs/SPEC.md, glossary.md, .exophial/invariants.ir.json, .exophial/lkb/, packages/invariants/, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add cited terms core-model, rust-watcher, translation-validation, block-progress, hub-custodian, and gluing-invariant to glossary.md and .exophial/lkb/.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Regenerate InvariantId union and INVARIANT_RECORDS in packages/invariants/src/invariants_gen.ts for AC-000..AC-030.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Revise AC-000..AC-003, AC-006..AC-008 and add AC-030 in .exophial/invariants.ir.json and document strata/gates in docs/process.md.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate IR schema, parent acyclicity, process.md sections, and emitter zero-drift in scripts/test.mjs --verify-registry.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/invariants and full workspace with tsc -b cleanly.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check and node scripts/test.mjs --verify-registry confirming ok=true, count=31, process_doc_ok=true, and drift_count=0.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "count",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 31
+        },
+        {
+          "field": "process_doc_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "drift_count",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-registry"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "acceptance": "Add cited terms core-model, rust-watcher, translation-validation, block-progress, hub-custodian, and gluing-invariant to glossary.md and .exophial/lkb/.",
+      "form": "work",
+      "phase": "stratum_0"
+    },
+    {
+      "acceptance": "Regenerate InvariantId union and INVARIANT_RECORDS in packages/invariants/src/invariants_gen.ts for AC-000..AC-030.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Revise AC-000..AC-003, AC-006..AC-008 and add AC-030 in .exophial/invariants.ir.json and document strata/gates in docs/process.md.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate IR schema, parent acyclicity, process.md sections, and emitter zero-drift in scripts/test.mjs --verify-registry.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/invariants and full workspace with tsc -b cleanly.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check and node scripts/test.mjs --verify-registry confirming ok=true, count=31, process_doc_ok=true, and drift_count=0.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-001",
+    "AC-002",
+    "AC-003",
+    "AC-006",
+    "AC-007",
+    "AC-008"
+  ]
+}
