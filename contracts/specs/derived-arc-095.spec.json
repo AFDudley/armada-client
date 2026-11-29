@@ -1,0 +1,121 @@
+{
+  "id": "derived-arc-095",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon loads a config then the daemon reports a result.\nWhat holds now? Describe the current, observed state. No daemon executable, relay server, wallet interface, packaging script, or stack relay job exists in the workspace.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. Observe the daemon verification output as JSON with ok, disabled_by_default_ok, http_routes_ok, wallet_cli_ok, e2e_scaffold_ok, and packager_ok all equal to true.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-daemon returning JSON stdout with ok=true, disabled_by_default_ok=true, http_routes_ok=true, wallet_cli_ok=true, e2e_scaffold_ok=true, and packager_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps (do NOT modify package-lock.json, flake.nix, nix/gate.nix, or .exophial/invariants.ir.json); use relative paths for cross-package imports (../apps/daemon/dist/index.js in scripts/test.mjs and ../../packages/config/dist/index.js, ../../packages/contracts/dist/index.js, ../../packages/wallet/dist/index.js, ../../packages/relay/dist/index.js inside apps/daemon with those packages referenced in apps/daemon/tsconfig.json); keep root tsconfig.json files: [] and add apps/daemon to references; root package.json workspaces already includes apps/* (verify and preserve). Deliverables per docs/tasks/P1-08-daemon.md, P1-09-e2e-relay.md, and P1-10-distributable.md: (1) apps/daemon (@armada-client/daemon, strict TS ESM, CLAUDE.md, bin armada-client -> dist/main.js, src/, test/, e2e/relay.ts): src/http-server.ts pure node:http server (no Express) serving GET /fees[?chainId=] (404 {error, supported} for unknown chain), POST /relay (400 {error: 'Missing required fields: chainId, to, data, feesCacheId'} on missing fields, idempotencyKey replay, RelayError -> {error, code} with exact HTTP status), GET /status/:txHash ({status, blockNumber?}), GET /health ({status: 'healthy', chainHead, relayerAddress}), and OPTIONS CORS headers; src/daemon.ts startDaemon(config, deps?) enforcing AC-009 (no HTTP listener when config.relayer?.enabled !== true; when enabled opens isolated <dataDir>/wallets/relayer wallet per AC-007 and binds relayer.listen with graceful stop()); src/cli.ts and src/main.ts supporting --help, --config <file> daemon (SIGINT/SIGTERM shutdown), and --config <file> wallet address|balance|sync|shield <usdc> [--eoa-key <file>] using isolated <dataDir>/wallets/wallet directory (AC-007); e2e/relay.ts implementing the P1-09 8-step fixturenet/Sepolia relay check (TARGET env defaulting to fixturenet, positive deposit+fee credit, negative advertised-1 -> 402 FEE_INSUFFICIENT, JSON summary + non-zero exit on mismatch). (2) stack/container-build/cerc-armada-client/{Dockerfile,build.sh} (Node 18.20.4) and stack/README.md documenting armada-relayer pod and armada-e2e-relay job. (3) scripts/package-linux.mjs (P1-10) pinning Node 18.20.4 with SHASUMS256.txt verification, launcher script, dist-release/armada-client-<version>-linux-x64.tar.gz + SHA256SUMS layout, supporting --dry-run offline check returning JSON summary. (4) Comprehensive red-before-green node:test suite in apps/daemon/test/daemon.test.ts covering AC-009 disabled-by-default (no port bound), live loopback node:http routes (GET /fees, 404 chain, POST /relay 400/402/200/idempotent replay, GET /status, GET /health), wallet CLI isolation alongside running daemon (AC-007), --help usage, plus --verify-daemon handler in scripts/test.mjs.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) apps/daemon, stack, scripts/package-linux.mjs, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define strict TypeScript interfaces for daemon options, HTTP dependencies, CLI args, and E2E summary in apps/daemon.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-007 relayer vs wallet directory isolation, AC-009 relayer disabled by default, and AC-012 relay pipeline over HTTP.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate HTTP request bodies, chainId query params, CLI flags, and --verify-daemon flag at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile apps/daemon under strict TypeScript ESM (tsc -b) with zero errors or warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including apps/daemon/test/daemon.test.ts) and node scripts/test.mjs --verify-daemon end to end.",
+  "restatement": "If a daemon X1 loads a config then the daemon X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 loads a config then the daemon X1 reports a result."
+    }
+  ],
+  "goal": "If a daemon X1 loads a config then the daemon X1 reports a result.",
+  "acceptance_criteria": [
+    "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 loads a config then the daemon X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 loads a config then the daemon X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "disabled_by_default_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "http_routes_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "wallet_cli_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "e2e_scaffold_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "packager_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 300,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-daemon"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define strict TypeScript interfaces for daemon options, HTTP dependencies, CLI args, and E2E summary in apps/daemon.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-007 relayer vs wallet directory isolation, AC-009 relayer disabled by default, and AC-012 relay pipeline over HTTP.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate HTTP request bodies, chainId query params, CLI flags, and --verify-daemon flag at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile apps/daemon under strict TypeScript ESM (tsc -b) with zero errors or warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including apps/daemon/test/daemon.test.ts) and node scripts/test.mjs --verify-daemon end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-007",
+    "AC-009",
+    "AC-012"
+  ]
+}
