@@ -1,8 +1,12 @@
 /*
   armada-client commit-boundary gate image built with Nix + nix2container.
-  Pins Node 18.20.4 (SPEC D1), official agy CLI, omp, POSIX/FHS tools, and the
+  Pins Node 18.20.4 (SPEC D1), official agy CLI, omp, POSIX/FHS tools, the
   Lean 4.35.0 + Aeneas (c5eb4a2) toolchains (nix/lean.nix, nix/pins.nix) used
-  by lean/ (see lean-toolchain).
+  by lean/ (see lean-toolchain), and a vendored, offline Cargo registry
+  (Stage 1 S1-1, cargoVendor/cargoConfigRoot below) so `cargo build`/`cargo
+  test` for the audited crates `crates/armada-crypto` and `crates/daemon`
+  now depend on (rusqlite, aes-gcm, alloy-primitives, ...) never touch the
+  network inside this image.
 */
 {
   pkgs,
@@ -34,11 +38,13 @@ let
     pkgs.gcc
     pkgs.pkg-config
     pkgs.sqlite
+    pkgs.sqlite.dev
+    pkgs.sqlite.out
   ];
 
   nixLdLibs = pkgs.runCommand "armada-client-gate-nix-ld-libs" { } ''
     mkdir -p $out/lib
-    for d in ${pkgs.glibc}/lib ${pkgs.stdenv.cc.cc.lib}/lib ${pkgs.zlib}/lib ${pkgs.gmp}/lib ${pkgs.libuv}/lib; do
+    for d in ${pkgs.glibc}/lib ${pkgs.stdenv.cc.cc.lib}/lib ${pkgs.zlib}/lib ${pkgs.gmp}/lib ${pkgs.libuv}/lib ${pkgs.sqlite.out}/lib; do
       for f in "$d"/*; do
         ln -sf "$f" "$out/lib/$(basename "$f")"
       done
@@ -131,6 +137,38 @@ EOF
     layers = [ fhsLayer ];
   };
 
+  # Stage 1 (S1-1): a vendored, offline Cargo registry for every
+  # crates.io dependency `crates/armada-crypto` and `crates/daemon` pull in
+  # (rusqlite, aes-gcm, pbkdf2, sha2, hmac, hkdf, hex, zeroize, alloy-
+  # primitives, serde, serde_json, ...) — `importCargoLock` fetches and
+  # hashes each crate as a fixed-output derivation from this flake's own
+  # `Cargo.lock`, so the resulting store path is exactly as reproducible as
+  # every other input here, and `cargo build`/`cargo test` inside the image
+  # (`CARGO_HOME=/gate-cargo` below) never reaches the network.
+  cargoVendor = pkgs.rustPlatform.importCargoLock { lockFile = "${gateSrc}/Cargo.lock"; };
+
+  # `cargoVendor` itself is never put directly in a layer's `copyToRoot` —
+  # its store path has no `/gate-cargo` prefix, so doing that would splat
+  # the vendor directory's *contents* onto the image root instead of under
+  # `/gate-cargo/vendor`. `cargoConfigRoot` is the one correctly-rooted tree
+  # that symlinks it into place and writes the matching
+  # `$CARGO_HOME/config.toml` redirecting `crates-io` to it.
+  cargoConfigRoot = pkgs.runCommand "armada-client-gate-cargo-config" { } ''
+    mkdir -p $out/gate-cargo
+    ln -s ${cargoVendor} $out/gate-cargo/vendor
+    cat > $out/gate-cargo/config.toml <<'EOF'
+[source.crates-io]
+replace-with = "vendored-sources"
+[source.vendored-sources]
+directory = "/gate-cargo/vendor"
+EOF
+  '';
+
+  cargoVendorLayer = n2c.buildLayer {
+    copyToRoot = [ cargoConfigRoot ];
+    layers = [ fhsLayer ];
+  };
+
   gateTree = pkgs.runCommand "armada-client-gate-tree" { } ''
     mkdir -p $out/gate
     cp -r ${gateSrc}/. $out/gate/
@@ -145,6 +183,7 @@ n2c.buildImage {
     nodeModulesLayer
     leanLayer
     aeneasLayer
+    cargoVendorLayer
   ];
   copyToRoot = [ gateTree ];
   config = {
@@ -153,6 +192,8 @@ n2c.buildImage {
       "PATH=/bin"
       "HOME=/tmp"
       "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+      "CARGO_HOME=/gate-cargo"
+      "PKG_CONFIG_PATH=${pkgs.sqlite.dev}/lib/pkgconfig"
     ];
   };
 }
