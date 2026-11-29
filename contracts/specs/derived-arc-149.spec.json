@@ -1,0 +1,121 @@
+{
+  "id": "derived-arc-149",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry reports a result.\nWhat holds now? Describe the current, observed state. The hermetic gate image has no Lean 4.35.0 toolchain, no Aeneas binary, and no lean workspace build verification.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The toolchain verification output reports ok equal to true, rustc_ok equal to true, cargo_ok equal to true, lean_ok equal to true, lake_ok equal to true, and aeneas_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-toolchain returning JSON stdout with ok=true, rustc_ok=true, cargo_ok=true, lean_ok=true, lake_ok=true, and aeneas_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. CRITICAL env_change_e2e RULE: make TWO separate commits on the worker branch \u2014 Commit 1 MUST touch ONLY flake.nix, nix/lean.nix, nix/pins.nix, and nix/gate.nix (no non-Nix files in Commit 1); Commit 2 adds lean-toolchain, lean/, and scripts/test.mjs changes. Hermetic Nix derivations (all already prefetched into host /nix/store on nixpkgs/ac62194c): (1) nix/lean.nix defining mkLean '4.35.0' with url https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst and exact hash sha256-colZekRUMkbJInuMrlAXZ+CVzhf21Ei5X8So3Jcmj20= (autoPatchelfHook, zstd, stdenv.cc.cc.lib, gmp, libuv, zlib), plus leanDispatch shim reading lean-toolchain for leanprover/lean4:v4.35.0 wrapping lean, lake, leanc, lean4checker. (2) nix/pins.nix adding aeneas derivation from https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.11.08-c5eb4a2/aeneas-linux-x86_64.tar.gz with exact hash sha256-L+mDzEQveUOxiv0Q61d8h8FXJLnKVC7gN5N/LcWr6Xs= (autoPatchelfHook, gmp, zlib, stdenv.cc.cc.lib; unpacks binary aeneas to $out/bin/aeneas and backends/lean to $out/share/aeneas/backends/lean). (3) nix/gate.nix putting lean.leanDispatch and pins.aeneas in dedicated immutable nix2container.buildLayer layers (leanLayer, aeneasLayer) separate from gateTree and nodeModulesLayer, adding pkgs.pkg-config and pkgs.sqlite to toolPaths, and adding pkgs.gmp/lib and pkgs.libuv/lib to nixLdLibs. Expose lean4350, leanDispatch, and aeneas in flake.nix packages.${system}. Do NOT modify flake.lock or package-lock.json or .exophial/invariants.ir.json. (4) In Commit 2: add root lean-toolchain containing 'leanprover/lean4:v4.35.0', lean/lakefile.lean (package armada_client, default_target lean_lib ArmadaClient with autoImplicit=false), lean/ArmadaClient.lean and lean/ArmadaClient/Spec/Types.lean (minimal Stage 0 Lean 4.35.0 smoke module that compiles cleanly offline with lake build), and update scripts/test.mjs --verify-toolchain to run rustc --version, cargo --version, lean --version, lake --version, aeneas --version, and (cd lean && lake build), emitting JSON {ok, rustc_ok, cargo_ok, lean_ok, lake_ok, aeneas_ok, lean_build_ok}.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) flake.nix, nix/, lean-toolchain, lean/, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No glossary or LKB vocabulary changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define Stage 0 Lean 4.35.0 package root and minimal closed type in lean/ArmadaClient/Spec/Types.lean.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Anchor Lean 4.35.0 and Aeneas toolchains hermetically in Nix gate layers per AC-000 and AC-001.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate lean-toolchain pin, Aeneas binary availability, and --verify-toolchain JSON output at the gate boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile lean/ArmadaClient cleanly with lake build (autoImplicit=false) and workspace with tsc -b.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check and node scripts/test.mjs --verify-toolchain inside the Nix gate image confirming all flags true.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "rustc_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cargo_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lean_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lake_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "aeneas_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 300,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-toolchain"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No glossary or LKB vocabulary changes."
+    },
+    {
+      "acceptance": "Define Stage 0 Lean 4.35.0 package root and minimal closed type in lean/ArmadaClient/Spec/Types.lean.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Anchor Lean 4.35.0 and Aeneas toolchains hermetically in Nix gate layers per AC-000 and AC-001.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate lean-toolchain pin, Aeneas binary availability, and --verify-toolchain JSON output at the gate boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile lean/ArmadaClient cleanly with lake build (autoImplicit=false) and workspace with tsc -b.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check and node scripts/test.mjs --verify-toolchain inside the Nix gate image confirming all flags true.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-001",
+    "AC-007"
+  ]
+}
