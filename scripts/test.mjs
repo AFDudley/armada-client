@@ -210,16 +210,38 @@ function verifyLkb() {
 }
 
 function verifyToolchain() {
-  const check = (cmd, args) => {
-    const r = spawnSync(cmd, args, { encoding: "utf8" });
+  const check = (cmd, args, opts) => {
+    const r = spawnSync(cmd, args, { encoding: "utf8", ...opts });
     return r.error === undefined && r.status === 0;
   };
   const rustc_ok = check("rustc", ["--version"]);
   const cargo_ok = check("cargo", ["--version"]);
   const cc_ok = check("cc", ["--version"]) || check("gcc", ["--version"]);
-  const ok = rustc_ok && cargo_ok && cc_ok;
+  const lean_ok = check("lean", ["--version"]);
+  const lake_ok = check("lake", ["--version"]);
+  const aeneas_ok = check("aeneas", ["-version"]);
+  const lean_build_ok = check("lake", ["build"], {
+    cwd: join(process.cwd(), "lean"),
+  });
+  const ok =
+    rustc_ok &&
+    cargo_ok &&
+    cc_ok &&
+    lean_ok &&
+    lake_ok &&
+    aeneas_ok &&
+    lean_build_ok;
   process.stdout.write(
-    `${JSON.stringify({ ok, rustc_ok, cargo_ok, cc_ok })}\n`,
+    `${JSON.stringify({
+      ok,
+      rustc_ok,
+      cargo_ok,
+      cc_ok,
+      lean_ok,
+      lake_ok,
+      aeneas_ok,
+      lean_build_ok,
+    })}\n`,
   );
   process.exit(ok ? 0 : 1);
 }
