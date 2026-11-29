@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
-const EXPECTED_COUNT = 30;
+const EXPECTED_COUNT = 31;
 const EXPECTED_ROOT_ID = "AC-000";
 const REQUIRED_DOCS = [
   "docs/SPEC.md",
@@ -146,7 +146,38 @@ function validateIrAndEmitter() {
   const emitterOk = actualGen === expectedGen;
   const irOk = records.length === EXPECTED_COUNT && emitterOk;
 
-  return { irOk, count: records.length, rootId };
+  return { irOk, count: records.length, rootId, drift_count: countDiffLines(actualGen, expectedGen) };
+}
+
+function countDiffLines(a, b) {
+  const al = a.split("\n");
+  const bl = b.split("\n");
+  const n = Math.max(al.length, bl.length);
+  let diff = 0;
+  for (let i = 0; i < n; i++) {
+    if (al[i] !== bl[i]) diff++;
+  }
+  return diff;
+}
+
+const REQUIRED_PROCESS_CHECKS = [
+  "Build the whole machine, shallow and running, before any part of it is deep",
+  "Lean -> Rust -> Lean",
+  "crates/core-model",
+  "rust-watcher",
+  "translation-validation",
+  "hub-custodian",
+  "gluing-invariant",
+  "watcher-v2",
+  "watcher-ts",
+  "Ponder",
+];
+
+function verifyProcessDoc() {
+  const p = "docs/process.md";
+  if (!existsSync(p)) return false;
+  const content = readFileSync(p, "utf8");
+  return REQUIRED_PROCESS_CHECKS.every((s) => content.includes(s));
 }
 
 function verifyDocsPresent() {
@@ -1489,10 +1520,11 @@ function runVerifyMpcCore() {
 }
 
 function runVerifyRegistry() {
-  const { irOk, count, rootId } = validateIrAndEmitter();
+  const { irOk, count, rootId, drift_count } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
   const lkbOk = verifyLkb();
-  const ok = irOk && docsPresent && lkbOk;
+  const process_doc_ok = verifyProcessDoc();
+  const ok = irOk && docsPresent && lkbOk && process_doc_ok;
 
   process.stdout.write(
     `${JSON.stringify({
@@ -1501,6 +1533,8 @@ function runVerifyRegistry() {
       root_id: rootId,
       docs_present: docsPresent,
       lkb_ok: lkbOk,
+      process_doc_ok,
+      drift_count,
     })}\n`,
   );
   process.exit(ok ? 0 : 1);

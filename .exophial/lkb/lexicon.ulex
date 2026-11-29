@@ -61,6 +61,16 @@ noun_sg('spend-intent', 'spend-intent', neutr).
 noun_pl('spend-intents', 'spend-intent', neutr).
 noun_sg(proof, proof, neutr).
 noun_pl(proofs, proof, neutr).
+noun_sg('core-model', 'core-model', neutr).
+noun_pl('core-models', 'core-model', neutr).
+noun_sg('rust-watcher', 'rust-watcher', neutr).
+noun_pl('rust-watchers', 'rust-watcher', neutr).
+noun_sg('translation-validation', 'translation-validation', neutr).
+noun_pl('translation-validations', 'translation-validation', neutr).
+noun_sg('block-progress', 'block-progress', neutr).
+noun_pl('block-progresses', 'block-progress', neutr).
+noun_sg('gluing-invariant', 'gluing-invariant', neutr).
+noun_pl('gluing-invariants', 'gluing-invariant', neutr).
 
 tv_finsg(reserves, reserve).
 tv_infpl(reserve, reserve).

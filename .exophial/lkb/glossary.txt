@@ -18,3 +18,9 @@ Every peer-channel authenticates a co-signer.
 Every native-prover generates a proof.
 Every artifact-source verifies a manifest.
 Every shielded-wallet exports an encrypted-backup.
+Every core-model emits a lean-core.
+Every rust-watcher consumes a block-progress.
+Every translation-validation checks a lean-proof.
+Every hub-custodian yields a shield.
+Every gluing-invariant glues a stratum.
+Every block-progress tracks a parent-hash.

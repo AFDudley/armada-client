@@ -34,3 +34,9 @@ Canonical domain vocabulary shared across `docs/SPEC.md`, `docs/mobile-framework
 | `spend-intent` | Canonical transaction input payload hashed via `computeSpendIntentDigest` and independently verified by every `co-signer` (`AC-022`). |
 | `spend-signer` | Isolated signing component inside `custody-provider` enforcing fail-closed auth and atomic `signBatch` with `AbortSignal` (`AC-014`, `AC-017`). |
 | `watchtower` | Channel monitoring role answering `ChallengeRegistered` events within the challenge window (`SPEC` Phase 2). |
+| `block-progress` | Parent-hash block-progress lineage from `mobymask-v2` that the standalone `rust-watcher` consumes for proof-carrying chain event indexing and Nitro watchtower dispute response (`AC-030`). |
+| `core-model` | The single authoritative `#![no_std] + alloc` Rust functional core (`crates/core-model`), anchored on `AFDudley/armada-lean` and translation-validated via `Lean -> Rust -> Lean` with Charon+Aeneas, with zero skipped checks (`AC-000`). |
+| `gluing-invariant` | An invariant gluing two adjacent architecture layers together; refined by fixing the construction, never repaired by a periodic sweeper (`docs/process.md`). |
+| `hub-custodian` | `HubCustodian` smart contract validating EIP-1271 signatures from the institutional secp256k1 FROST threshold key; the browser end-goal is `shield -> HubCustodian yield -> shield out` (`AC-001`, `AC-021`, `AC-027`). |
+| `rust-watcher` | The standalone Rust crate consuming the mobymask-v2 parent-hash `block-progress` lineage for chain event indexing and Nitro watchtower dispute response, deprecating `watcher-v2`, `watcher-ts`, and `Ponder` (`AC-030`). |
+| `translation-validation` | The `Lean -> Rust -> Lean` round-trip (Charon + Aeneas) proving the emitted `crates/core-model` Rust matches the Lean specification, so no unverified translator sits in the TCB. |

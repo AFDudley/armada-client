@@ -11,15 +11,15 @@ Tasks are executed by `exophial` workers (`exophial intake` → `exophial dispat
 
 | # | Decision | Why (evidence) |
 |---|---|---|
-| D1 | **Runtime: Node 18.20.4 for `apps/daemon` and shared TS checks; Hermes / modern browsers for UI clients.** | `apps/daemon` and shared TypeScript checks (`npm run check`) run on pinned Node 18.20.4. `apps/web` targets modern browsers. `apps/consumer` and `apps/institutional` run `@armada/sdk` directly in Expo 54 / RN 0.81 (Hermes) with `expo-sqlite` and `packages/rust-core` without `nodejs-mobile` (`nodejs-mobile-react-native` was dropped due to its unreleased Android 16 KB ELF page-size blocker). |
-| D2 | **Wallet core: `armada-sdk`, unmodified.** | Its crypto is byte-identical to `@railgun-community/engine@9.6.0` (`armada-sdk/NOTICE.md`; diff of `utils/encryption/*`, `ecies.ts`, `poseidon.ts`, `scalar-multiply.ts`, `keys-utils.ts`, `hash.ts`, `bytes.ts`, `note/memo.ts` = 0 lines). Ports: `StorageAdapter`, `ProverAdapter`, `ArtifactSource` (`src/index.ts:71`). No crypto is forked. |
-| D3 | **Relayer: port relayer-v2's pipeline; verify fees with `armada-sdk`.** HTTP wire format stays compatible with relayer-v2. | Pipeline order in `armada-relayer/relayer-v2/actor/src/relay/privacy-relay.ts:82-190`. `armada-sdk` exports `decodeTransact` + `extractFeeOutput` for verifiers (`src/tx/decode.ts:134,155`), so no second Railgun engine is needed (relayer-v2 uses `@railgun-community/engine` 9.5.1). |
+| D1 | **Runtime: `crates/daemon` (standalone native Linux daemon, zero Node in production) for the host; `crates/web-wasm` (wasm32 + generated TS bindings) for `apps/web` browser; native iOS/Android FFI (16 KB `arm64-v8a` ELF) for `apps/consumer` and `apps/institutional` (Expo 54 / RN 0.81 Hermes).** | Single Rust core compiles to the standalone native Linux daemon (zero Node in production), native iOS/Android FFI, and wasm32 + generated TS bindings for the `apps/web` browser app, delivering `shield -> HubCustodian yield -> shield out`; zero `nodejs-mobile` and zero duplicated TS domain logic. |
+| D2 | **Wallet core: shielded-wallet cryptography in Rust via audited crates, byte-for-byte compatible with `@railgun-community/engine@9.6.0` and `ship-armada/armada-sdk`.** | Verified against external vectors and the armada-nitro environment; zero skipped checks. The single `crates/core-model` core is translation-validated via `Lean -> Rust -> Lean` (Charon+Aeneas), so no unverified translator sits in the TCB. |
+| D3 | **Relayer: fee verification in Rust.** Decodes `transact` and `depositFromNote`, decrypts relayer fee notes in a byte-compatible way with `armada-sdk`; preserves relayer-v2 HTTP wire compatibility. | The relayer-v2 pipeline order is the reference; the Rust implementation must stay wire-compatible so the daemon's HTTP endpoints do not change. |
 | D4 | **Relayer scope: `pool.transact` and `ArmadaNitroAdjudicator.depositFromNote` only.** Gasless shield, yield adapter, cross-chain unshield and CCTP jobs are out of scope. | Only paths this system uses. |
 | D5 | **Relayer fees: static schedule from config** (USDC raw per operation). Dynamic pricing is out of scope. | Testnet targets; no price feeds needed. |
-| D6 | **Channels: `ts-nitro` `nitro-node`, transport replaced by Waku.** | `MessageService` is a 3-method interface (`ts-nitro/packages/nitro-node/src/node/engine/messageservice/messageservice.ts`); the adjudicator address is configuration (`eth-chainservice.ts:67`). |
+| D6 | **Channels: state-channel and watchtower state machines in `crates/core-model` over `AFDudley/armada-lean` behind a `MessageTransport` trait, replacing `ts-nitro`.** | The `MessageTransport` trait is the seam where a real transport (Waku or any backend) plugs in; the pure core owns the state machines. |
 | D7 | **Peer-to-peer: Waku light node, `@waku/sdk` 0.0.36 + `@waku/discovery` 0.0.13.** | The versions `@railgun-community/waku-broadcaster-client-node` 9.1.1 uses for Node 18 daemon peer-to-peer routing; institutional device-to-device co-signing channels use authenticated Noise/X25519 pinned to StrongBox P-256 (`docs/mobile-framework-plan.md`). |
-| D8 | **Storage: `classic-level` on Linux daemon; `expo-sqlite` with chain-state-only reset on namespace mismatch on mobile.** | `apps/daemon` uses `abstract-level` over `classic-level` with isolated per-role directories (`armada-sdk` `LevelStorageAdapter` and `ts-nitro` `DurableStore`). Mobile (`apps/consumer`, `apps/institutional`) uses `expo-sqlite` behind `StorageAdapter` and performs a chain-state-only reset on namespace mismatch, preserving custody keys, MPC shares, and nullifier reservations while resetting synced chain state. |
-| D9 | **Ethereum library: ethers 6.** | Used by `armada-sdk` (^6.14) and relayer-v2 (6.17). |
+| D8 | **Storage: unified SQLite persistence via `rusqlite`.** WAL, `ON DELETE CASCADE`, per-role isolation, and chain-state-only namespace reset on daemon and mobile; `apps/web` uses `IndexedDB/OPFS`. `classic-level` is dropped. | One storage engine across all roles (SQLite) removes the dual `classic-level`/`expo-sqlite` split; the chain-state-only reset preserves custody keys, MPC shares, and nullifier reservations while resetting synced chain state. |
+| D9 | **Ethereum library: `alloy` in Rust.** | ABI encoding, `depositBinding`, RPC, and MPT proof verification are implemented in Rust via `alloy`, matching the `AFDudley/armada-nitro` ABIs and verified against `cast` and chain state. |
 | D10 | **Contracts: `AFDudley/armada-nitro` at `f1a1de4`**; ABIs copied from its forge `out/`. | The adjudicator (`depositFromNote`, `SHIELD` = 3) and `HubCustodian`. |
 | D11 | **Every build ships the relayer, disabled by default.** The daemon and every mobile app contain the relay package; it runs only when the config sets `relayer.enabled: true`. | One codebase for all roles (§ intro); a phone can act as a relayer by configuration, never by default. |
 
@@ -39,10 +39,16 @@ armada-client/
   packages/custody/       @armada-client/custody        — hardware-wrapped local custody + AES-256-GCM backup
   packages/enclave-module/@armada-client/enclave-module — Expo native bridge to StrongBox/Secure Enclave & Titan M2
   packages/rust-core/     @armada-client/rust-core      — Rust native prover, dual-curve MPC, Noise channel
+  crates/core-model/      Rust pure functional core (`#![no_std] + alloc`), emitted from `AFDudley/armada-lean` and
+                          translation-validated via `Lean -> Rust -> Lean` (Charon + Aeneas)
+  crates/daemon/          Standalone native Linux daemon — zero Node in production; deprecated Node daemon
+  crates/web-wasm/        wasm32 core + generated TS bindings for `apps/web` (browser)
+  crates/rust-watcher/    Standalone Rust crate: proof-carrying chain event indexing and Nitro watchtower dispute
+                          response (mobymask-v2 `block-progress` lineage), replacing `watcher-v2`, `watcher-ts`, `Ponder`
   packages/ui/            @armada-client/ui             — shared React / React Native UI components
   packages/wallet/        @armada-client/wallet         — armada-sdk wrapper
   packages/relay/         @armada-client/relay          — relay pipeline + HTTP handlers
-  apps/daemon/            @armada-client/daemon         — `armada-client` CLI and Linux daemon (Node 18.20.4)
+  apps/daemon/            @armada-client/daemon         — `armada-client` CLI (now deprecated; the daemon is the standalone `crates/daemon`)
   apps/web/               @armada-client/web            — browser web wallet client
   apps/consumer/          @armada-client/consumer       — Expo 54 / RN 0.81 consumer mobile app
   apps/institutional/     @armada-client/institutional  — Expo 54 / RN 0.81 institutional MPC mobile app
@@ -126,15 +132,24 @@ request/response). P2-03 Vendor `ts-nitro`, Node 18 build. P2-04 Adapt ts-nitro 
 on the custodian contract). P2-05
 `WakuMessageService`. P2-06 Watchtower (answer `ChallengeRegistered` within the window). P2-07 Hub role (custodian-backed
 counterparty). P2-08 Acceptance e2e for the 21 contract-layer channel/adjudicator paths specified in `AFDudley/armada-nitro` (`docs/SPEC.md` §21-path test matrix).
+P2-09 **Standalone `rust-watcher` crate**: proof-carrying chain event indexing and Nitro watchtower dispute response,
+consuming the mobymask-v2 parent-hash `block-progress` lineage over `PrivacyPool`, `ArmadaNitroAdjudicator`, and
+`HubCustodian`; deprecating `watcher-v2`, `watcher-ts`, and `Ponder` (AC-030).
 
 ### Phase 3 — unified mobile framework, custody, MPC & web client
 
 Replaced `nodejs-mobile` with the unified mobile framework documented in [mobile-framework-plan.md](mobile-framework-plan.md),
 [exophial-plan.md](exophial-plan.md), and [pq-roadmap.md](pq-roadmap.md):
 
-- **Runtime & Storage**: `apps/consumer` and `apps/institutional` run `@armada/sdk` directly in Expo 54 / RN 0.81
-  (Hermes) with `expo-sqlite` (`StorageAdapter`, chain-state-only reset on namespace mismatch) and `packages/core`;
-  `apps/web` targets modern browsers; zero `nodejs-mobile` dependencies.
+- **Runtime & Storage**: The single Rust core (`crates/core-model`, `Lean -> Rust -> Lean`) compiles to a standalone
+  native Linux daemon (zero Node in production), native iOS/Android FFI (16 KB `arm64-v8a` ELF), and wasm32 + generated
+  TS bindings for the `apps/web` browser app, whose end goal is `shield -> HubCustodian yield -> shield out`; unified
+  SQLite persistence (`rusqlite` on daemon and mobile, `IndexedDB/OPFS` on web) with per-role isolation and chain-state-only
+  namespace reset.
+- **Browser end goal (Phase 3)**: `apps/web` drives the shallow end-to-end loop — `apps/web` → `crates/web-wasm` →
+  `crates/daemon` + standalone `rust-watcher` → armada-nitro fixturenet (shield) → `HubCustodian` yield → `SHIELD` settle
+  → `unshield`. The standalone `rust-watcher` (mobymask-v2 `block-progress` lineage) replaces `watcher-v2`, `watcher-ts`,
+  and `Ponder`, and the Node daemon is deprecated in production.
 - **Native Prover & Packaging**: `packages/rust-core` provides the native Groth16 prover (`< 3 GB` RSS), SHA-256
   verified `ArtifactSource` manifests, and 16 KB `arm64-v8a` ELF page alignment.
 - **Hardware Custody & Backup**: `packages/custody` and `packages/enclave-module` enforce hardware KEK wrapping,

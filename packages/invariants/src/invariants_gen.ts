@@ -1,4 +1,4 @@
-// Generated from canonical InvariantIRRegistry (root=AC-000, count=30).
+// Generated from canonical InvariantIRRegistry (root=AC-000, count=31).
 // Do not hand-edit.
 
 export const INVARIANT_IDS = [
@@ -32,6 +32,7 @@ export const INVARIANT_IDS = [
   "AC-027",
   "AC-028",
   "AC-029",
+  "AC-030",
 ] as const;
 
 export type InvariantId = (typeof INVARIANT_IDS)[number];
@@ -51,7 +52,7 @@ export interface InvariantRecord {
 export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
   "AC-000": {
     id: "AC-000",
-    ace: "Every armada-client package runs unmodified on Node 18.20.4 in strict TypeScript ESM and satisfies the armada-client specification with zero skipped checks.",
+    ace: "One authoritative #![no_std]+alloc Rust functional core at crates/core-model anchored on AFDudley/armada-lean and translation-validated via Lean->Rust->Lean with Charon+Aeneas, with zero skipped checks.",
     parent: null,
     rung: "check",
     stage: "phase-1",
@@ -60,7 +61,7 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
   },
   "AC-001": {
     id: "AC-001",
-    ace: "Daemon builds and shared TypeScript checks run on Node 18.20.4 while apps/web targets modern browsers and apps/consumer and apps/institutional run @armada/sdk directly in Expo 54 / RN 0.81 (Hermes) with expo-sqlite and packages/rust-core without nodejs-mobile (SPEC D1).",
+    ace: "The single Rust core compiles to a standalone native Linux daemon with zero Node in production, and to native iOS/Android FFI (16 KB arm64-v8a ELF for the Expo 54 / RN 0.81 UI shells) and to wasm32 + generated TS bindings for the apps/web browser app delivering shield -> HubCustodian yield -> shield out, with zero nodejs-mobile and zero duplicated TS domain logic (SPEC D1).",
     parent: "AC-000",
     rung: "construction",
     stage: "phase-1",
@@ -69,7 +70,7 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
   },
   "AC-002": {
     id: "AC-002",
-    ace: "The wallet core uses armada-sdk unmodified without forking cryptography (SPEC D2).",
+    ace: "Shielded wallet cryptography in Rust uses audited crates, byte-for-byte compatible with @railgun-community/engine@9.6.0 and ship-armada/armada-sdk, verified against external vectors and the armada-nitro environment (SPEC D2).",
     parent: "AC-000",
     rung: "construction",
     stage: "phase-1",
@@ -78,7 +79,7 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
   },
   "AC-003": {
     id: "AC-003",
-    ace: "The relayer verifies fees with armada-sdk decodeTransact and extractFeeOutput and preserves relayer-v2 HTTP wire compatibility (SPEC D3).",
+    ace: "Relayer fee verification in Rust decodes transact and depositFromNote and decrypts relayer fee notes in a byte-compatible way with armada-sdk, preserving relayer-v2 HTTP wire compatibility (SPEC D3).",
     parent: "AC-000",
     rung: "check",
     stage: "phase-1",
@@ -105,7 +106,7 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
   },
   "AC-006": {
     id: "AC-006",
-    ace: "State channels run ts-nitro nitro-node over a Waku MessageService transport using @waku/sdk 0.0.36 (SPEC D6, D7).",
+    ace: "State-channel and watchtower state machines live in crates/core-model over AFDudley/armada-lean behind a MessageTransport trait, replacing ts-nitro (SPEC D6, D7).",
     parent: "AC-000",
     rung: "construction",
     stage: "phase-2",
@@ -114,7 +115,7 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
   },
   "AC-007": {
     id: "AC-007",
-    ace: "Persistent wallet and channel storage uses abstract-level over classic-level with isolated per-role directories on Linux daemon and expo-sqlite with chain-state-only reset on namespace mismatch on mobile (SPEC D8).",
+    ace: "Unified SQLite persistence via rusqlite with WAL, ON DELETE CASCADE, per-role isolation, and chain-state-only namespace reset on daemon and mobile, and IndexedDB/OPFS on web, dropping classic-level (SPEC D8).",
     parent: "AC-000",
     rung: "construction",
     stage: "phase-1",
@@ -123,7 +124,7 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
   },
   "AC-008": {
     id: "AC-008",
-    ace: "Ethereum RPC, ABI encoding, and contract verification use ethers 6 against AFDudley/armada-nitro at f1a1de4 (SPEC D9, D10).",
+    ace: "Ethereum ABI encoding, depositBinding, RPC, and Merkle-Patricia proof verification in Rust via alloy, matching AFDudley/armada-nitro ABIs at f1a1de4, verified against cast and chain state (SPEC D9, D10).",
     parent: "AC-000",
     rung: "construction",
     stage: "phase-1",
@@ -317,6 +318,15 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
     rung: "construction",
     stage: "phase-3",
     module: "docs/pq-roadmap.md",
+    proofRef: null,
+  },
+  "AC-030": {
+    id: "AC-030",
+    ace: "Unified proof-carrying chain event indexing and Nitro watchtower dispute response consume the standalone rust-watcher crate from the mobymask-v2 parent-hash BlockProgress lineage, covering PrivacyPool, ArmadaNitroAdjudicator, and HubCustodian, deprecating watcher-v2, watcher-ts, and Ponder.",
+    parent: "AC-006",
+    rung: "construction",
+    stage: "phase-2",
+    module: "docs/process.md",
     proofRef: null,
   },
 };
