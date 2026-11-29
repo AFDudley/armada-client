@@ -1,6 +1,7 @@
 /*
   Local Nix derivations for armada-client's commit-boundary gate and agent tooling:
-  exact Node 18.20.4 linux-x64 tarball (SPEC D1 + .nvmrc), official agy CLI, and omp.
+  exact Node 18.20.4 linux-x64 tarball (SPEC D1 + .nvmrc), official agy CLI, omp,
+  and the Aeneas (c5eb4a2) verification-backend extractor used by `lean/`.
 */
 { pkgs }:
 {
@@ -66,5 +67,33 @@
       runHook postInstall
     '';
     meta.mainProgram = "omp";
+  };
+
+  # Aeneas nightly-2026.11.08-c5eb4a2: extracts Rust MIR into the Lean backend
+  # consumed by lean/ (see lean-toolchain, lean/lakefile.lean). Ships its own
+  # `backends/lean` Lean library sources alongside the `aeneas` binary.
+  aeneas = pkgs.stdenv.mkDerivation {
+    pname = "aeneas";
+    version = "nightly-2026.11.08-c5eb4a2";
+    src = pkgs.fetchurl {
+      url = "https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.11.08-c5eb4a2/aeneas-linux-x86_64.tar.gz";
+      hash = "sha256-L+mDzEQveUOxiv0Q61d8h8FXJLnKVC7gN5N/LcWr6Xs=";
+    };
+    nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+    buildInputs = [
+      pkgs.stdenv.cc.cc.lib
+      pkgs.gmp
+      pkgs.zlib
+    ];
+    sourceRoot = ".";
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 aeneas $out/bin/aeneas
+      mkdir -p $out/share/aeneas/backends
+      cp -r backends/lean $out/share/aeneas/backends/lean
+      chmod -R u+w $out/share/aeneas/backends/lean
+      runHook postInstall
+    '';
+    meta.mainProgram = "aeneas";
   };
 }

@@ -1,11 +1,14 @@
 /*
   armada-client commit-boundary gate image built with Nix + nix2container.
-  Pins Node 18.20.4 (SPEC D1), official agy CLI, omp, and POSIX/FHS tools.
+  Pins Node 18.20.4 (SPEC D1), official agy CLI, omp, POSIX/FHS tools, and the
+  Lean 4.35.0 + Aeneas (c5eb4a2) toolchains (nix/lean.nix, nix/pins.nix) used
+  by lean/ (see lean-toolchain).
 */
 {
   pkgs,
   n2c,
   pins,
+  lean,
   gateSrc,
 }:
 let
@@ -29,11 +32,13 @@ let
     pkgs.rustc
     pkgs.cargo
     pkgs.gcc
+    pkgs.pkg-config
+    pkgs.sqlite
   ];
 
   nixLdLibs = pkgs.runCommand "armada-client-gate-nix-ld-libs" { } ''
     mkdir -p $out/lib
-    for d in ${pkgs.glibc}/lib ${pkgs.stdenv.cc.cc.lib}/lib ${pkgs.zlib}/lib; do
+    for d in ${pkgs.glibc}/lib ${pkgs.stdenv.cc.cc.lib}/lib ${pkgs.zlib}/lib ${pkgs.gmp}/lib ${pkgs.libuv}/lib; do
       for f in "$d"/*; do
         ln -sf "$f" "$out/lib/$(basename "$f")"
       done
@@ -113,6 +118,19 @@ EOF
     layers = [ fhsLayer ];
   };
 
+  # Dedicated immutable layers for the Lean 4.35.0 + Aeneas toolchains, kept
+  # separate from gateTree and nodeModulesLayer so a `lean/` or node_modules
+  # change never invalidates the (large) toolchain layers.
+  leanLayer = n2c.buildLayer {
+    copyToRoot = [ lean.leanDispatch ];
+    layers = [ fhsLayer ];
+  };
+
+  aeneasLayer = n2c.buildLayer {
+    copyToRoot = [ pins.aeneas ];
+    layers = [ fhsLayer ];
+  };
+
   gateTree = pkgs.runCommand "armada-client-gate-tree" { } ''
     mkdir -p $out/gate
     cp -r ${gateSrc}/. $out/gate/
@@ -125,6 +143,8 @@ n2c.buildImage {
     toolsLayer
     fhsLayer
     nodeModulesLayer
+    leanLayer
+    aeneasLayer
   ];
   copyToRoot = [ gateTree ];
   config = {
