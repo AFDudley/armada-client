@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const EXPECTED_COUNT = 31;
 const EXPECTED_ROOT_ID = "AC-000";
@@ -1741,6 +1741,261 @@ function runVerifyRegistry() {
   process.exit(ok ? 0 : 1);
 }
 
+// Stage 0 (S0-2) end-to-end oracle (docs/process.md Layer 4): builds the
+// real `armada-daemon` binary offline, confirms `apps/web/src` carries zero
+// `node:*` imports, then drives the compiled browser API client
+// (`apps/web/dist/api.js`) against a live daemon over real HTTP + SQLite —
+// shield -> HubCustodian yield -> watchtower checkpoint -> SHIELD settle ->
+// unshield, a daemon restart on the same database file, and the AC-009 /
+// zero-amount / over-balance negative paths. No mocks: every assertion
+// below observes a real subprocess's real response.
+
+const STAGE0_DAEMON_BIN = "target/debug/armada-daemon";
+const STAGE0_NODE_IMPORT_PATTERN = /(?:from\s+|import\s*\(\s*|require\(\s*)["']node:/;
+
+function listFilesRecursive(dir, suffix) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listFilesRecursive(full, suffix));
+    else if (entry.name.endsWith(suffix)) out.push(full);
+  }
+  return out;
+}
+
+// Deliverable (3): zero `node:*` imports anywhere in `apps/web/src/` — a
+// browser bundle that imported one would fail to run in a real tab.
+function checkWebNoNodeImports(cwd) {
+  const srcDir = join(cwd, "apps/web/src");
+  if (!existsSync(srcDir)) return false;
+  const files = listFilesRecursive(srcDir, ".ts");
+  if (files.length === 0) return false;
+  return files.every((file) => !STAGE0_NODE_IMPORT_PATTERN.test(readFileSync(file, "utf8")));
+}
+
+function buildStage0Daemon(cwd) {
+  const r = spawnSync("cargo", ["build", "--offline"], { cwd, encoding: "utf8" });
+  return r.status === 0 && existsSync(join(cwd, STAGE0_DAEMON_BIN));
+}
+
+function buildStage0Web(cwd) {
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return false;
+  const r = spawnSync(tsc, ["-b", "apps/web"], { cwd, encoding: "utf8" });
+  return r.status === 0 && existsSync(join(cwd, "apps/web/dist/api.js"));
+}
+
+// Spawn the real `armada-daemon` binary on `127.0.0.1:0` against `dbPath`,
+// resolving once it prints `BOUND_ADDR=http://<ip>:<port>` on stdout (the
+// daemon's own announcement of the OS-assigned port — see `lib.rs::run`).
+function spawnStage0Daemon(cwd, dbPath, enableRelayer) {
+  return new Promise((resolve, reject) => {
+    const args = ["--listen", "127.0.0.1:0", "--db", dbPath];
+    if (enableRelayer) args.push("--enable-relayer");
+    const child = spawn(join(cwd, STAGE0_DAEMON_BIN), args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let settled = false;
+    let buf = "";
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      reject(new Error("armada-daemon did not print BOUND_ADDR within 5s"));
+    }, 5000);
+    child.stdout.on("data", (chunk) => {
+      if (settled) return;
+      buf += chunk.toString("utf8");
+      const m = buf.match(/BOUND_ADDR=(http:\/\/\S+)/);
+      if (m) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ child, baseUrl: m[1] });
+      }
+    });
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`armada-daemon exited before binding (code ${code})`));
+    });
+  });
+}
+
+function stopStage0Daemon(child) {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+}
+
+function runVerifyStage0E2e() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    // Deliverable (1): `cargo build --offline` builds both workspace
+    // crates (`core-model` + `daemon`) cleanly and produces the binary.
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    // Deliverable (3): zero `node:*` imports in the browser client source.
+    const web_no_node_ok = checkWebNoNodeImports(cwd);
+
+    // Compiling `apps/web` is how the live flow gets a real typed client
+    // (`apps/web/dist/api.js`) to drive over HTTP — not itself a reported
+    // flag, but required for every flag below to be reachable at all.
+    const webBuildOk = buildStage0Web(cwd);
+
+    let relayer_disabled_ok = false;
+    let e2e_shield_yield_unshield_ok = false;
+    let restart_persistence_ok = false;
+    let negative_reject_ok = false;
+
+    if (daemon_built_ok && webBuildOk) {
+      const api = await import(join(cwd, "apps/web/dist/api.js"));
+      const workDir = mkdtempSync(join(tmpdir(), "stage0-e2e-"));
+      const dbPath = join(workDir, "stage0.sqlite3");
+      let daemon1 = null;
+      let daemon2 = null;
+      try {
+        daemon1 = await spawnStage0Daemon(cwd, dbPath, false);
+
+        // AC-009: the relayer is disabled by default -> /fees is 404/disabled.
+        const feesRes = await fetch(daemon1.baseUrl + "/fees");
+        relayer_disabled_ok = feesRes.status === 404;
+
+        // 1. Shield USDC.
+        const shield = await api.postAction(daemon1.baseUrl, { type: "Shield", amount: 100_000_000 });
+        const shieldOk =
+          shield.accepted && shield.mode.type === "Shielded" && shield.mode.balance === 100_000_000;
+
+        // 2. Open HubCustodian yield channel ch=1 for the full balance.
+        const open = await api.postAction(daemon1.baseUrl, {
+          type: "OpenYieldChannel",
+          channel_id: 1,
+          amount: 100_000_000,
+        });
+        const openOk =
+          open.accepted &&
+          open.mode.type === "ChannelOpen" &&
+          open.mode.channel_id === 1 &&
+          open.mode.principal === 100_000_000 &&
+          open.effect.type === "SubmitDepositFromNote";
+
+        // 3. Accrue interest.
+        const accrue = await api.postAction(daemon1.baseUrl, { type: "AccrueYield", delta: 5_000_000 });
+        const accrueOk =
+          accrue.accepted &&
+          accrue.mode.type === "ChannelOpen" &&
+          accrue.mode.turn_num === 2 &&
+          accrue.mode.accrued_yield === 5_000_000;
+
+        // 4. Watchtower dispute protection: a stale challenge (turn 1 < held
+        // turn 2) is disputed with a checkpoint at the held turn.
+        const challenge = await api.postAction(daemon1.baseUrl, {
+          type: "ChallengeRegistered",
+          challenge_turn: 1,
+        });
+        const challengeOk =
+          challenge.accepted &&
+          challenge.mode.type === "Challenged" &&
+          challenge.effect.type === "SubmitCheckpoint" &&
+          challenge.effect.held_turn === 2;
+
+        // 5. Settle via SHIELD: a challenged channel settles through
+        // `Settling` first (one `SettleShield` per `core_model::step`
+        // transition — see `crates/daemon/tests/integration.rs`).
+        const settle1 = await api.postAction(daemon1.baseUrl, { type: "SettleShield" });
+        const settle1Ok =
+          settle1.accepted && settle1.mode.type === "Settling" && settle1.mode.total === 105_000_000;
+        const settle2 = await api.postAction(daemon1.baseUrl, { type: "SettleShield" });
+        const settle2Ok =
+          settle2.accepted && settle2.mode.type === "Shielded" && settle2.mode.balance === 105_000_000;
+
+        // 6. Kill and restart `armada-daemon` on the same SQLite DB file,
+        // confirming the settled balance survives the restart (AC-007).
+        await stopStage0Daemon(daemon1.child);
+        daemon1 = null;
+        daemon2 = await spawnStage0Daemon(cwd, dbPath, false);
+        const health = await api.getHealth(daemon2.baseUrl);
+        restart_persistence_ok = health.mode.type === "Shielded" && health.mode.balance === 105_000_000;
+
+        // 7. Unshield to EOA, over the restarted daemon.
+        const unshield = await api.postAction(daemon2.baseUrl, { type: "Unshield", amount: 105_000_000 });
+        const unshieldOk =
+          unshield.accepted &&
+          unshield.mode.type === "Unshielded" &&
+          unshield.effect.type === "SubmitUnshield" &&
+          unshield.effect.amount === 105_000_000;
+
+        e2e_shield_yield_unshield_ok =
+          shieldOk && openOk && accrueOk && challengeOk && settle1Ok && settle2Ok && unshieldOk;
+
+        // Negative checks, over the same restarted (now `Unshielded`) daemon:
+        // a zero-amount shield and an over-balance unshield both reject.
+        const zeroShield = await api.postAction(daemon2.baseUrl, { type: "Shield", amount: 0 });
+        const zeroShieldOk =
+          !zeroShield.accepted &&
+          zeroShield.effect.type === "Reject" &&
+          zeroShield.effect.reason === "ZeroAmount";
+
+        const reshield = await api.postAction(daemon2.baseUrl, { type: "Shield", amount: 10 });
+        const reshieldOk =
+          reshield.accepted && reshield.mode.type === "Shielded" && reshield.mode.balance === 10;
+
+        const overUnshield = await api.postAction(daemon2.baseUrl, { type: "Unshield", amount: 11 });
+        const overUnshieldOk =
+          !overUnshield.accepted &&
+          overUnshield.effect.type === "Reject" &&
+          overUnshield.effect.reason === "InsufficientBalance";
+
+        negative_reject_ok = zeroShieldOk && reshieldOk && overUnshieldOk;
+      } catch {
+        // Leave whichever flags were already computed before the failure;
+        // the rest stay `false` (a judge never fails open) and the final
+        // `ok` below reports the honest, partial verdict.
+      } finally {
+        if (daemon1) await stopStage0Daemon(daemon1.child);
+        if (daemon2) await stopStage0Daemon(daemon2.child);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const ok =
+      daemon_built_ok &&
+      relayer_disabled_ok &&
+      web_no_node_ok &&
+      e2e_shield_yield_unshield_ok &&
+      restart_persistence_ok &&
+      negative_reject_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        daemon_built_ok,
+        relayer_disabled_ok,
+        web_no_node_ok,
+        e2e_shield_yield_unshield_ok,
+        restart_persistence_ok,
+        negative_reject_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
+
 if (process.argv.slice(2).includes("--verify-toolchain")) {
   verifyToolchain();
 }
@@ -1805,6 +2060,12 @@ if (args.includes("--verify-daemon")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-stage0-e2e")) {
+  runVerifyStage0E2e().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -1817,7 +2078,8 @@ if (
   !args.includes("--verify-enclave") &&
   !args.includes("--verify-wallet") &&
   !args.includes("--verify-relay") &&
-  !args.includes("--verify-daemon")
+  !args.includes("--verify-daemon") &&
+  !args.includes("--verify-stage0-e2e")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

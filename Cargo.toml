@@ -5,6 +5,17 @@
 # the workspace — `crates/daemon` shells out to the `sqlite3` binary in PATH
 # rather than linking a SQLite crate, so the workspace never touches the
 # network to resolve a registry dependency.
+#
+# `packages/rust-core` is excluded, not a member: it is its own standalone
+# crate (`scripts/test.mjs --verify-rust-core` / `--verify-mpc-core` run
+# `cargo test --manifest-path packages/rust-core/Cargo.toml` directly) that
+# predates this workspace and carries its own `.cargo/config.toml` target
+# config (AC-028's Android ELF alignment flag) — pulling it into this
+# workspace would make it inherit this workspace's (empty) target config
+# instead, and an unlisted, unexcluded manifest under this root merely
+# errors at `cargo test` time rather than building, per Cargo's nested-
+# workspace rule.
 [workspace]
 resolver = "2"
 members = ["crates/core-model", "crates/daemon"]
+exclude = ["packages/rust-core"]
