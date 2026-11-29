@@ -1,11 +1,13 @@
 // Node 18 does not expand globs in `node --test` arguments; list test files here instead.
 import {
+  cpSync,
   existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1541,6 +1543,183 @@ function runVerifyMpcCore() {
   process.exit(ok ? 0 : 1);
 }
 
+// Stage 0 (S0-1) core-model gates: static (Lean import separation, Rust
+// purity boundary, zero-sorry, emitter drift), mutation (Stratum 5
+// non-exhaustive-match), and execution (Lean build + Rust test suite
+// confirming the full minimal transition tour) — see docs/process.md
+// "Executable gates (three kinds)".
+const CORE_MODEL_LEAN_DIR = "lean";
+const CORE_MODEL_CRATE_DIR = "crates/core-model";
+const CORE_MODEL_BANNED_TOKENS = [
+  "std::fs",
+  "std::net",
+  "SystemTime",
+  "Instant",
+  "getrandom",
+  "OnceLock",
+];
+
+function stripRustComments(text) {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+}
+
+function runLeanBuild() {
+  const r = spawnSync("lake", ["build"], {
+    cwd: join(process.cwd(), CORE_MODEL_LEAN_DIR),
+    encoding: "utf8",
+  });
+  return { ok: r.status === 0, stdout: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+// Static gate 1: Invariant.lean never imports Machine.lean (the invariant is
+// a property of the state space, checkable independent of any step
+// function — docs/process.md Stratum 2), and the Lean build itself succeeds.
+function checkLeanOk() {
+  const invariantPath = join(
+    process.cwd(),
+    CORE_MODEL_LEAN_DIR,
+    "ArmadaClient/Spec/Invariant.lean",
+  );
+  let noMachineImport = false;
+  try {
+    const text = readFileSync(invariantPath, "utf8");
+    noMachineImport = !/import\s+ArmadaClient\.Spec\.Machine\b/.test(text);
+  } catch {
+    noMachineImport = false;
+  }
+  const build = runLeanBuild();
+  return { lean_ok: noMachineImport && build.ok, build };
+}
+
+// Static gate 2: zero `sorry`/`admit` as a Lean keyword (not inside a
+// comment or backtick-quoted doc prose) across the spec modules, AND zero
+// `sorryAx` in the kernel's own `#print axioms` report for every theorem in
+// Theorems.lean (the authoritative source: a keyword-grep is a second,
+// weaker check, never a substitute for asking the kernel).
+function checkNoSorryOk(leanBuild) {
+  const specDir = join(process.cwd(), CORE_MODEL_LEAN_DIR, "ArmadaClient/Spec");
+  let noKeyword = true;
+  try {
+    for (const f of readdirSync(specDir)) {
+      if (!f.endsWith(".lean")) continue;
+      const raw = readFileSync(join(specDir, f), "utf8");
+      const stripped = raw
+        .replace(/\/-[\s\S]*?-\//g, "")
+        .replace(/--[^\n]*/g, "");
+      if (/\b(sorry|admit)\b/.test(stripped)) noKeyword = false;
+    }
+  } catch {
+    noKeyword = false;
+  }
+  const noSorryAx = leanBuild.ok && !leanBuild.stdout.includes("sorryAx");
+  return noKeyword && noSorryAx;
+}
+
+// Static gate 3: the purity boundary. The crate root (src/lib.rs) carries
+// `no_std`/`forbid(unsafe_code)`, and no source file in the crate references
+// ambient IO, the clock, randomness, or global mutable statics — see
+// docs/process.md Layer 2, "a functional core ... cannot be wrong in the
+// ways the types forbid".
+function checkBoundaryOk() {
+  const libPath = join(process.cwd(), CORE_MODEL_CRATE_DIR, "src/lib.rs");
+  let hasNoStd = false;
+  let hasForbidUnsafe = false;
+  let zeroBannedTokens = true;
+  try {
+    const libText = readFileSync(libPath, "utf8");
+    hasNoStd = /#!\[cfg_attr\(not\(test\),\s*no_std\)\]|#!\[no_std\]/.test(libText);
+    hasForbidUnsafe = /#!\[forbid\(unsafe_code\)\]/.test(libText);
+    const srcDir = join(process.cwd(), CORE_MODEL_CRATE_DIR, "src");
+    for (const f of readdirSync(srcDir)) {
+      if (!f.endsWith(".rs")) continue;
+      const stripped = stripRustComments(readFileSync(join(srcDir, f), "utf8"));
+      for (const tok of CORE_MODEL_BANNED_TOKENS) {
+        if (stripped.includes(tok)) zeroBannedTokens = false;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return hasNoStd && hasForbidUnsafe && zeroBannedTokens;
+}
+
+// Static gate 4: the emitter reproduces `generated.rs` byte-for-byte from
+// the committed Lean source — zero drift between the spec and the core.
+function checkEmitterOk() {
+  const r = spawnSync("python3", ["scripts/emit_core_model.py", "--check"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+  });
+  return r.status === 0;
+}
+
+// Stratum 5 mutation gate: copy the crate to a scratch dir, inject an
+// unhandled `ClientEffect` variant into the enum WITHOUT adding a matching
+// arm to `effect_is_reject`'s exhaustive match, and assert `cargo check`
+// fails with the compiler's own non-exhaustive-match diagnostic — proving
+// the match is genuinely exhaustive, not an incidental pass.
+function checkMutationOk() {
+  const crateDir = join(process.cwd(), CORE_MODEL_CRATE_DIR);
+  const scratch = mkdtempSync(join(tmpdir(), "core-model-mutation-"));
+  try {
+    const copyDir = join(scratch, "core-model");
+    cpSync(crateDir, copyDir, { recursive: true });
+    const generatedPath = join(copyDir, "src/generated.rs");
+    const original = readFileSync(generatedPath, "utf8");
+    const marker = "    Reject { reason: RejectionReason },\n}";
+    if (!original.includes(marker)) return false;
+    const mutated = original.replace(
+      marker,
+      "    Reject { reason: RejectionReason },\n    MutatedSentinel,\n}",
+    );
+    writeFileSync(generatedPath, mutated);
+    const r = spawnSync("cargo", ["check", "--offline"], {
+      cwd: copyDir,
+      encoding: "utf8",
+    });
+    const stderr = r.stderr ?? "";
+    return r.status !== 0 && /non-exhaustive patterns/.test(stderr);
+  } catch {
+    return false;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// Execution gate: `lake build` (already run for lean_ok) plus `cargo test
+// --offline`, confirming the full minimal transition tour test passed —
+// the acceptance command runs the real system and the derived spec's `then`
+// predicates own the verdict (docs/process.md "Executable gates").
+function checkTourOk(leanBuild) {
+  if (!leanBuild.ok) return false;
+  const r = spawnSync("cargo", ["test", "--offline"], {
+    cwd: join(process.cwd(), CORE_MODEL_CRATE_DIR),
+    encoding: "utf8",
+  });
+  const stdout = r.stdout ?? "";
+  return (
+    r.status === 0 &&
+    stdout.includes("minimal_tour_touches_every_client_mode_and_event_constructor ... ok") &&
+    stdout.includes("property_full_tour_conserves_value_on_both_watchtower_branches ... ok")
+  );
+}
+
+function runVerifyCoreModel() {
+  const { lean_ok, build: leanBuild } = checkLeanOk();
+  const no_sorry_ok = checkNoSorryOk(leanBuild);
+  const boundary_ok = checkBoundaryOk();
+  const emitter_ok = checkEmitterOk();
+  const mutation_ok = checkMutationOk();
+  const tour_ok = checkTourOk(leanBuild);
+  const ok = lean_ok && no_sorry_ok && boundary_ok && emitter_ok && mutation_ok && tour_ok;
+  process.stdout.write(
+    `${JSON.stringify({ ok, lean_ok, no_sorry_ok, boundary_ok, emitter_ok, mutation_ok, tour_ok })}\n`,
+  );
+  process.exit(ok ? 0 : 1);
+}
+
 function runVerifyRegistry() {
   const { irOk, count, rootId, drift_count } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
@@ -1599,6 +1778,9 @@ if (args.includes("--verify-rust-core")) {
 if (args.includes("--verify-mpc-core")) {
   runVerifyMpcCore();
 }
+if (args.includes("--verify-core-model")) {
+  runVerifyCoreModel();
+}
 if (args.includes("--verify-enclave")) {
   runVerifyEnclave().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -1631,6 +1813,7 @@ if (
   !args.includes("--verify-custody") &&
   !args.includes("--verify-rust-core") &&
   !args.includes("--verify-mpc-core") &&
+  !args.includes("--verify-core-model") &&
   !args.includes("--verify-enclave") &&
   !args.includes("--verify-wallet") &&
   !args.includes("--verify-relay") &&

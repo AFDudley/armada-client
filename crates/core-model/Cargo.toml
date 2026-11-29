@@ -1,0 +1,17 @@
+# Stage 0 (S0-1) unified Lean -> Rust -> Lean core (docs/process.md Layer 2):
+# the authoritative `#![no_std] + alloc` functional core for the shield ->
+# HubCustodian yield -> watchtower checkpoint -> SHIELD settle -> unshield
+# pipeline. Hermetic: ZERO crates.io dependencies, so `cargo test --offline`
+# runs inside the Nix flake gate container with no network.
+[package]
+name = "armada-core-model"
+version = "0.1.0"
+edition = "2021"
+description = "Lean-emitted #![no_std] + alloc pure core: ClientMode/ClientEvent/ClientEffect state machine."
+
+[lib]
+name = "core_model"
+path = "src/lib.rs"
+
+# No external dependencies — pure core, no_std + alloc only.
+[dependencies]

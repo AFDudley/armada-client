@@ -4,6 +4,7 @@ dist/
 data/
 lean/.lake/
 lean/lake-manifest.json
+__pycache__/
 
 # exophial runtime state (config, invariant IR, and LKB are tracked)
 .worktrees/
