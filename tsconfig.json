@@ -10,6 +10,7 @@
     { "path": "packages/config" },
     { "path": "packages/core" },
     { "path": "packages/contracts" },
-    { "path": "packages/custody" }
+    { "path": "packages/custody" },
+    { "path": "packages/enclave-module" }
   ]
 }

@@ -351,6 +351,14 @@ function ensureCustodyBuilt(cwd) {
   spawnSync(tsc, ["-b", "packages/custody"], { stdio: "inherit" });
 }
 
+function ensureEnclaveBuilt(cwd) {
+  const dist = join(cwd, "packages/enclave-module/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "packages/enclave-module"], { stdio: "inherit" });
+}
+
 function runVerifyContracts() {
   return (async () => {
     const cwd = process.cwd();
@@ -581,6 +589,111 @@ function runVerifyCustody() {
   })();
 }
 
+function runVerifyEnclave() {
+  return (async () => {
+    const cwd = process.cwd();
+    ensureEnclaveBuilt(cwd);
+    const {
+      InMemoryDriver,
+      makeInMemoryDriver,
+      EnclaveKeyWrapAdapter,
+      verifyGrapheneAttestation,
+    } = await import("../packages/enclave-module/dist/index.js");
+    const {
+      CustodyAuthError,
+      CustodyWipedError,
+    } = await import("../packages/custody/dist/index.js");
+
+    const requiredNative = [
+      "packages/enclave-module/expo-module.config.json",
+      "packages/enclave-module/android/src/main/AndroidManifest.xml",
+      "packages/enclave-module/android/src/main/java/com/armada/enclave/StrongBoxKeyWrap.kt",
+      "packages/enclave-module/android/src/main/java/com/armada/enclave/GrapheneAttestation.kt",
+      "packages/enclave-module/ios/SEKeyWrap.swift",
+      "packages/enclave-module/ios/AppAttestPeer.swift",
+    ];
+
+    // native_files_ok (AC-015): the Android + iOS native sources exist.
+    let native_files_ok = true;
+    for (const rel of requiredNative) {
+      const missing = !existsSync(join(cwd, rel));
+      if (missing) native_files_ok = false;
+    }
+
+    // wrap_ok (AC-015): a 32-byte secret round-trips through the in-memory
+    // AES-256-GCM driver (real node:crypto, hermetic — no mocks).
+    let wrap_ok;
+    try {
+      const driver = makeInMemoryDriver();
+      const secret = new Uint8Array(32).fill(7);
+      const wrapped = await driver.wrap(secret);
+      const unwrapped = await driver.unwrap(wrapped);
+      let unwarsed = false;
+      unwarsed = unwrapped.length === secret.length && Array.from(unwrapped).every((b, i) => b === secret[i]);
+      wrap_ok = unwarsed;
+    } catch {
+      wrap_ok = false;
+    }
+
+    // auth_fail_closed_ok (AC-014): the adapter maps a failing driver's
+    // wrap/unwrap error to a typed custody error.
+    let auth_fail_closed_ok;
+    try {
+      const failingDriver = {
+        wrap: async (_p) => { throw new Error("kek-auth-failed"); },
+        unwrap: async (_b) => { throw new Error("kek-auth-failed"); },
+        destroyKey: async () => {},
+        getAttestation: async () => ({
+          keyId: "graphene-m2",
+          attested: true,
+          deviceLocked: true,
+          verifiedBootState: "SELF_SIGNED",
+          verifiedBootKeySha256: "sha256-verified-boot-key",
+          apkDigest: "sha256-apk-digest",
+        }),
+      };
+      const adapter = new EnclaveKeyWrapAdapter(failingDriver, "enclave-kek");
+      const secret = new Uint8Array(32).fill(7);
+      try {
+        await adapter.wrap(secret);
+        auth_fail_closed_ok = false;
+      } catch (err) {
+        auth_fail_closed_ok = err instanceof CustodyAuthError;
+      }
+    } catch {
+      auth_fail_closed_ok = false;
+    }
+
+    // attestation_ok (AC-025): the GrapheneOS Titan M2 verifier reports a
+    // result for a matching attestation.
+    let attestation_ok;
+    try {
+      const policy = {
+        verifiedBootKeySha256: "sha256-verified-boot-key",
+        apkDigest: "sha256-apk-digest",
+      };
+      const attestation = {
+        keyId: "graphene-m2",
+        attested: true,
+        deviceLocked: true,
+        verifiedBootState: "SELF_SIGNED",
+        verifiedBootKeySha256: policy.verifiedBootKeySha256,
+        apkDigest: policy.apkDigest,
+      };
+      const result = verifyGrapheneAttestation(attestation, policy);
+      attestation_ok = result.ok && result.reason === "PASS";
+    } catch {
+      attestation_ok = false;
+    }
+
+    const ok = native_files_ok && wrap_ok && auth_fail_closed_ok && attestation_ok;
+    process.stdout.write(
+      `${JSON.stringify({ ok, native_files_ok, wrap_ok, auth_fail_closed_ok, attestation_ok })}\n`
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyRustCore() {
   const cwd = process.cwd();
   const manifestPath = join(cwd, "packages/rust-core/Cargo.toml");
@@ -763,6 +876,12 @@ if (args.includes("--verify-rust-core")) {
 if (args.includes("--verify-mpc-core")) {
   runVerifyMpcCore();
 }
+if (args.includes("--verify-enclave")) {
+  runVerifyEnclave().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -770,7 +889,8 @@ if (
   !args.includes("--verify-contracts") &&
   !args.includes("--verify-custody") &&
   !args.includes("--verify-rust-core") &&
-  !args.includes("--verify-mpc-core")
+  !args.includes("--verify-mpc-core") &&
+  !args.includes("--verify-enclave")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

@@ -1,0 +1,48 @@
+# packages/enclave-module — Native enclave bridge (`@armada-client/enclave-module`)
+
+Strict-TS ESM package. The hardware enclave bridge: wraps a 32-byte secret
+through a native enclave (Android StrongBox Titan M2, iOS Secure Enclave) and
+verifies GrapheneOS Titan M2 attestation. Typed errors and verdicts are
+distinct values, not free-text reasons.
+
+- `android/`: Android Kotlin native sources.
+  - `StrongBoxKeyWrap.kt` — Titan M2 StrongBox AES-256-GCM KEK with
+    `setIsStrongBoxBacked(true)` and `setUserAuthenticationRequired(true)`
+    (AC-014, AC-015).
+  - `GrapheneAttestation.kt` — StrongBox P-256 peer-identity key with
+    `setAttestationChallenge` returning a cert chain for GrapheneOS
+    SELF_SIGNED AVB verification (AC-025).
+  - `android/src/main/AndroidManifest.xml` — declares `android:allowBackup="false"`
+    so a real hardware-locked KEK is never carried by the backup/restore path
+    (AC-015).
+- `ios/`: iOS Swift native sources.
+  - `SEKeyWrap.swift` — Secure Enclave P-256 KeyAgreement.PrivateKey ->
+    HKDF-SHA256 -> AES-256-GCM KEK, bound to the device
+    (kSecAttrAccessibleWhenUnlockedThisDeviceOnly) with a fail-closed
+    biometric/passcode gate (AC-014, AC-015).
+  - `AppAttestPeer.swift` — optional iOS peer attestation (DCAppAttestService).
+- `src/`:
+  - `types.ts` — `NativeEnclaveDriver`, `EnclaveWrapResult`,
+    `GrapheneAttestation`, `GrapheneAttestationPolicy`,
+    `AttestationVerificationResult`.
+  - `driver.ts` — `InMemoryDriver` (node:crypto AES-256-GCM), a hermetic,
+    test-only in-memory driver for Node 18 contract tests.
+  - `adapter.ts` — `EnclaveKeyWrapAdapter` implementing the custody
+    `EnclaveKeyWrapPort`; fails closed on auth failure (AC-014) and
+    invalidates subsequent unwraps after a complete `destroyKey` wipe
+    (AC-016).
+  - `attestation.ts` — `verifyGrapheneAttestation` (AC-025): asserts
+    `attested`, `deviceLocked`, `verifiedBootState === "SELF_SIGNED"`,
+    and the pinned GrapheneOS verified-boot key SHA-256 + APK digest; rejects
+    unlocked, software-key, or unpinned attestations.
+- `test/enclave.test.ts` — the `node:test` contract suite (wrap round-trip,
+  fail-closed auth, wipe, attestation verifier).
+
+The package imports the custody port via the relative path
+`../../custody/dist/index.js` and references `../custody` in its tsconfig; it
+uses only Node 18 `node:crypto` for the in-memory driver.
+
+`node scripts/test.mjs --verify-enclave` builds the package and exercises all
+five checks (native files, wrap round-trip, fail-closed auth, attestation
+verifier, and the composite), printing
+`{ ok, native_files_ok, wrap_ok, auth_fail_closed_ok, attestation_ok }`.
