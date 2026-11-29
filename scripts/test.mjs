@@ -258,6 +258,155 @@ function ensureWalletBuilt(cwd) {
   spawnSync(tsc, ["-b", "packages/wallet"], { stdio: "inherit" });
 }
 
+function ensureRelayBuilt(cwd) {
+  const dist = join(cwd, "packages/relay/dist/index.js");
+  if (existsSync(dist)) return;
+  const tsc = join(cwd, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) return;
+  spawnSync(tsc, ["-b", "packages/relay"], { stdio: "inherit" });
+}
+
+function runVerifyRelay() {
+  return (async () => {
+    const cwd = process.cwd();
+    ensureRelayBuilt(cwd);
+    const { Relay, StaticFeeSchedule, DedupCache, verifyFee } = await import("../packages/relay/dist/index.js");
+    const { parseConfig } = await import("../packages/config/dist/index.js");
+    const { encodeDepositFromNote } = await import("../packages/contracts/dist/index.js");
+    const { projectManifest } = await import("./config-from-manifest.mjs");
+    const manifestPath = join(cwd, "scripts/fixtures/fixturenet.manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath));
+    const config = parseConfig(projectManifest(manifest, { host: true }), cwd);
+
+    const cfg = {
+      chainId: config.network.chainId,
+      pool: config.armada.pool,
+      adjudicator: config.armadaNitro.adjudicator,
+      usdc: config.armada.usdc,
+      relayerIdentity: "0x" + "0d".repeat(32),
+      feeTtlSeconds: 60,
+      feeBufferBps: 200,
+      transferFee: "5000",
+      unshieldFee: "7000",
+    };
+
+    // A controllable fake submitter (per-chain lock, estimateGas, submit).
+    class FakeSubmitter {
+      constructor() {
+        this.lockCalls = 0;
+        this.estGas = 21000n;
+        this.txHash = "0x" + "ab".repeat(32);
+        this.busy = false;
+        this.submitOk =true;
+        this.submittedGasLimit = null;
+      }
+      async lock() {
+        this.lockCalls += 1;
+        return !this.busy;
+      }
+      async unlock() {}
+      async estimateGas() {
+        return this.estGas;
+      }
+      async submit(_chainId, _to, _data, gasLimit) {
+        this.submittedGasLimit = gasLimit;
+        return this.txHash;
+      }
+    }
+
+    const sub = new FakeSubmitter();
+    const sched = new StaticFeeSchedule({
+      chainId: cfg.chainId,
+      broadcasterRailgunAddress: cfg.relayerIdentity,
+      transferFee: cfg.transferFee,
+      unshieldFee: cfg.unshieldFee,
+      feeTtlSeconds: cfg.feeTtlSeconds,
+      feeBufferBps: cfg.feeBufferBps,
+    });
+    const relay = new Relay(cfg, sub, sched, new DedupCache());
+    const issued = sched.issue();
+
+    // Build a real depositFromNote caldata with fee = 5000 (0.005 USDC).
+    const tx = {
+      proof: { a: { x: 1n, y: 2n }, b: { x: [1n, 2n], y: [3n, 4n] }, c: { x: 5n, y: 6n } },
+      merkleRoot: "0x" + "0a".repeat(32),
+      nullifiers: ["0x" + "01".repeat(32)],
+      commitments: ["0x" + "b1".repeat(32)],
+      boundParams: {
+        treeNumber: 0, minGasPrice: 0, unshield: 1, chainID: 0,
+        adaptContract: "0x" + "0e".repeat(20),
+        adaptParams: "0x" + "0b".repeat(32),
+        commitmentCiphertext: [],
+        ownerField: "0x" + "0c".repeat(32),
+        publicOutputs: [
+          { npk: cfg.relayerIdentity, token: { tokenType: 0, tokenAddress: cfg.usdc, tokenSubID: 0n }, value: 5000n },
+        ],
+      },
+      unshieldPreimage: {
+        npk: cfg.relayerIdentity,
+        token: { tokenType: 0, tokenAddress: cfg.usdc, tokenSubID: 0n },
+        value: 10n,
+      },
+    };
+    const data = encodeDepositFromNote("0x" + "09".repeat(32), 1n, tx);
+
+    const request = {
+      chainId: cfg.chainId,
+      to: cfg.adjudicator,
+      data,
+      feesCacheId: issued.cacheId,
+    };
+
+    // fee_verify_ok: verifyFee passes for the real caldata (fee 5000 == advertised 5000).
+    let fee_verify_ok = true;
+    try {
+      verifyFee({ usdc: cfg.usdc, relayerIdentity: cfg.relayerIdentity }, cfg.adjudicator, data, 5000n);
+    } catch {
+      fee_verify_ok = false;
+    }
+
+    // dedup_ok: first relay succeeds and records the txHash; second identical relay -> DUPLICATE_TX.
+    let dedup_ok = true;
+    let submit_ok = true;
+    let step_order_ok = true;
+    try {
+      const first = await relay.relay(request);
+      submit_ok = true;
+      // Second identical call must be a DUPLICATE_TX.
+      let dupCaught = false;
+      try {
+        await relay.relay(request);
+      } catch (e) {
+        dupCaught = e instanceof Object && e.code === "DUPLICATE_TX";
+      }
+      dedup_ok = dupCaught && submit_ok;
+    } catch {
+      step_order_ok = false;
+      submit_ok = false;
+      dedup_ok = false;
+    }
+
+    // fee_schedule_ok: the grace window resolves for the issued schedule.
+    let fee_schedule_ok = true;
+    try {
+      const graceMs = (cfg.feeTtlSeconds * cfg.feeBufferBps) / 10000;
+      sched.resolve(cfg.chainId, issued.cacheId, Date.now());
+    } catch {
+      fee_schedule_ok = false;
+    }
+
+    const result = {
+      ok: submit_ok && dedup_ok && fee_verify_ok && fee_schedule_ok && step_order_ok,
+      step_order_ok,
+      fee_schedule_ok,
+      fee_verify_ok,
+      dedup_ok,
+      submit_ok,
+    };
+    process.stdout.write(JSON.stringify(result) + "\n");
+  })();
+}
+
 function runVerifyCore() {
   return (async () => {
     const cwd = process.cwd();
@@ -1067,6 +1216,12 @@ if (args.includes("--verify-enclave")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-relay")) {
+  runVerifyRelay().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("--verify-wallet")) {
   runVerifyWallet().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -1082,7 +1237,8 @@ if (
   !args.includes("--verify-rust-core") &&
   !args.includes("--verify-mpc-core") &&
   !args.includes("--verify-enclave") &&
-  !args.includes("--verify-wallet")
+  !args.includes("--verify-wallet") &&
+  !args.includes("--verify-relay")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

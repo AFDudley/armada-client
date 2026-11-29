@@ -12,6 +12,7 @@
     { "path": "packages/contracts" },
     { "path": "packages/custody" },
     { "path": "packages/enclave-module" },
-    { "path": "packages/wallet" }
+    { "path": "packages/wallet" },
+    { "path": "packages/relay" }
   ]
 }
