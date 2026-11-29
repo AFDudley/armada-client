@@ -1,0 +1,116 @@
+{
+  "id": "derived-arc-e7d",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a co-signer checks an attestation then the co-signer reports a result.\nWhat holds now? Describe the current, observed state. packages/enclave-module does not exist, and the enclave check output is absent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The enclave check output reports ok equal to true, native_files_ok equal to true, wrap_ok equal to true, auth_fail_closed_ok equal to true, and attestation_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI command: node scripts/test.mjs --verify-enclave returning JSON stdout with ok=true, native_files_ok=true, wrap_ok=true, auth_fail_closed_ok=true, and attestation_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps (do NOT modify package-lock.json, flake.nix, nix/gate.nix, or .exophial/invariants.ir.json); use relative paths for cross-package imports (../packages/enclave-module/dist/index.js in scripts/test.mjs and ../../custody/dist/index.js inside packages/enclave-module with packages/custody referenced in packages/enclave-module/tsconfig.json); keep root tsconfig.json files: [] and add packages/enclave-module to references. Deliverables (packages/enclave-module, strict TS ESM, CLAUDE.md in packages/enclave-module, src, test): (1) expo-module.config.json and android/src/main/AndroidManifest.xml declaring android:allowBackup=\"false\" (AC-015). (2) Android Kotlin native sources under android/src/main/java/com/armada/enclave/: StrongBoxKeyWrap.kt (Titan M2 StrongBox AES-256-GCM KEK with setIsStrongBoxBacked(true), setUserAuthenticationRequired(true) fail-closed on auth failure \u2014 AC-014, AC-015) and GrapheneAttestation.kt (StrongBox P-256 peer identity key with setAttestationChallenge returning cert chain for GrapheneOS SELF_SIGNED AVB verification \u2014 AC-025). (3) iOS Swift native sources under ios/: SEKeyWrap.swift (SecureEnclave.P256.KeyAgreement.PrivateKey -> HKDF-SHA256 -> AES-256-GCM KEK with kSecAttrAccessibleWhenUnlockedThisDeviceOnly and fail-closed biometric/passcode gate \u2014 AC-014, AC-015) and AppAttestPeer.swift (DCAppAttestService optional iOS peer attestation). (4) TypeScript bridge under src/: NativeEnclaveDriver interface, EnclaveKeyWrapAdapter implementing EnclaveKeyWrapPort (from ../../custody/dist/index.js) enforcing fail-closed CustodyAuthError on auth cancel/error (AC-014), complete destroyKey wipe invalidating subsequent unwraps (AC-016), GrapheneOS Titan M2 attestation verifier (asserting STRONGBOX, deviceLocked===true, VerifiedBootState==='SELF_SIGNED' with pinned GrapheneOS verifiedBootKey SHA-256, and pinned APK digest \u2014 rejecting unlocked/software/unpinned keys \u2014 AC-025), and an explicit test-only in-memory AES-256-GCM driver (using node:crypto) for Node 18 contract tests. (5) Comprehensive red-before-green node:test suite in packages/enclave-module/test/enclave.test.ts and --verify-enclave handler in scripts/test.mjs.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/enclave-module and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain glossary or LKB vocabulary term changes.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define strict TypeScript types NativeEnclaveDriver, EnclaveWrapResult, GrapheneAttestationPolicy, and AttestationVerificationResult in packages/enclave-module.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-014 fail-closed auth, AC-015 hardware KEK wrapping with allowBackup=false, AC-016 destroyKey wipe, and AC-025 GrapheneOS Titan M2 SELF_SIGNED attestation.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate auth states, attestation fields, native module manifests, and --verify-enclave flag at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile packages/enclave-module under strict TypeScript ESM (tsc -b) with zero errors or warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check (including packages/enclave-module/test/enclave.test.ts) and node scripts/test.mjs --verify-enclave end to end.",
+  "restatement": "If a co-signer X1 checks an attestation then the co-signer X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a co-signer X1 checks an attestation then the co-signer X1 reports a result."
+    }
+  ],
+  "goal": "If a co-signer X1 checks an attestation then the co-signer X1 reports a result.",
+  "acceptance_criteria": [
+    "If a co-signer X1 checks an attestation then the co-signer X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a co-signer X1 checks an attestation then the co-signer X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a co-signer X1 checks an attestation then the co-signer X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a co-signer X1 checks an attestation then the co-signer X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "native_files_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "wrap_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "auth_fail_closed_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "attestation_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-enclave"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No domain glossary or LKB vocabulary term changes."
+    },
+    {
+      "acceptance": "Define strict TypeScript types NativeEnclaveDriver, EnclaveWrapResult, GrapheneAttestationPolicy, and AttestationVerificationResult in packages/enclave-module.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-014 fail-closed auth, AC-015 hardware KEK wrapping with allowBackup=false, AC-016 destroyKey wipe, and AC-025 GrapheneOS Titan M2 SELF_SIGNED attestation.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate auth states, attestation fields, native module manifests, and --verify-enclave flag at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile packages/enclave-module under strict TypeScript ESM (tsc -b) with zero errors or warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check (including packages/enclave-module/test/enclave.test.ts) and node scripts/test.mjs --verify-enclave end to end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-014",
+    "AC-015",
+    "AC-016",
+    "AC-025"
+  ]
+}
