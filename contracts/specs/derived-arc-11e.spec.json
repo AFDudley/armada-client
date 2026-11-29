@@ -1,0 +1,130 @@
+{
+  "id": "derived-arc-11e",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a shielded-wallet reserves a nullifier then the shielded-wallet reports a result.\nWhat holds now? Describe the current, observed state. The Lean specification only contains a placeholder boot module and no #![no_std] crates/core-model, no Lean-to-Rust emitter, and no static, mutation, or tour gates for the shield, HubCustodian yield channel, and watchtower state machine.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The Stage 0 core-model verification output reports ok equal to true, lean_ok equal to true, no_sorry_ok equal to true, boundary_ok equal to true, emitter_ok equal to true, mutation_ok equal to true, and tour_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-core-model returning JSON stdout with ok=true, lean_ok=true, no_sorry_ok=true, boundary_ok=true, emitter_ok=true, mutation_ok=true, and tour_ok=true (exit 0). Preserve all existing --verify-* flags and default node scripts/test.mjs behavior so npm run check passes. Hermetic gate rules: zero new npm deps and zero external crates.io deps (do NOT modify package-lock.json, flake.nix, nix/*, or .exophial/invariants.ir.json). Follow docs/process.md Strata 0-6 strictly: (1) Stratum 1 (lean/ArmadaClient/Spec/Types.lean): closed algebraic types for the Stage 0 shield -> HubCustodian yield -> SHIELD settle -> unshield + Nitro watchtower + relay pipeline flow: ClientMode (idle | shielded balance | channelOpen channelId principal accruedYield turnNum | challenged channelId challengeTurn | settling channelId | unshielded), ClientEvent (shield amount | openYieldChannel channelId amount | accrueYield delta | challengeRegistered challengeTurn | settleShield | unshield amount), ClientEffect (none | submitShield amount | submitDepositFromNote channelId amount | submitCheckpoint channelId heldTurn | submitConcludeShield channelId total | submitUnshield amount | reject reason), RejectionReason (zeroAmount | insufficientBalance | channelAlreadyOpen | noActiveChannel | staleTurn | invalidTransition), and WatchtowerDecision (ignoreCurrent | respondCheckpoint heldTurn). (2) Stratum 2 (lean/ArmadaClient/Spec/Invariant.lean \u2014 static gate MUST verify Invariant.lean does NOT import Machine.lean): define single machineInvariant (non-negative conservation: every open channel has principal > 0, accruedYield >= 0, turnNum >= 1; challenged state only exists when challengeTurn < heldTurn; total value conserved across shield/deposit/settle/unshield) plus machinePrecondition and machinePostcondition. (3) Stratum 4-5 (lean/ArmadaClient/Spec/Machine.lean + lean/ArmadaClient/Spec/Theorems.lean): total pure step function covering shield -> openYieldChannel -> accrueYield -> challengeRegistered (watchtower responds with submitCheckpoint iff challengeTurn < heldTurn, else ignoreCurrent) -> settleShield (returns principal + accruedYield to shielded balance) -> unshield; prove machineInvariant preservation across every transition AND prove reachability ('can happen') theorems for the full shield -> yield -> watchtower-checkpoint -> settleShield -> unshield tour with ZERO sorry and clean #print axioms. (4) Deterministic Lean->Rust emitter (scripts/emit-core-model.mjs or scripts/emit_core_model.py) generating crates/core-model/src/generated.rs (#![no_std]+alloc, #![forbid(unsafe_code)], zero std::fs/net/SystemTime/Instant/getrandom/OnceLock, exhaustive match) plus --check drift verification. (5) Standalone Cargo crate crates/core-model/ (Cargo.toml, Cargo.lock, src/lib.rs re-exporting generated.rs + pure unit tests, deterministic property tests with generator validity checks per Stratum 8.2, and computed minimal transition tour ledger touching every transition). (6) Add --verify-core-model handler in scripts/test.mjs running all 3 gate kinds: static checks (Invariant.lean imports no Machine.lean, #![no_std] & #![forbid(unsafe_code)] & zero ambient IO/clock in crates/core-model, NoSorry Lean check confirming zero sorryAx, emitter --check zero drift), Stratum 5 mutation gate (copy crates/core-model to temp dir, inject unhandled ClientEffect::MutatedSentinel variant, assert cargo check --offline fails with non-exhaustive pattern error), and execution gate ((cd lean && lake build) + (cd crates/core-model && cargo test --offline) confirming full minimal transition tour).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) lean/, crates/core-model/, scripts/emit_core_model.py, and scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: All domain terms (core-model, hub-custodian, watchtower, translation-validation) are declared in glossary.md and .exophial/lkb/.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define closed Lean and #![no_std] Rust state space for ClientMode, ClientEvent, ClientEffect, RejectionReason, and WatchtowerDecision.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define machineInvariant in lean/ArmadaClient/Spec/Invariant.lean without importing Machine.lean and prove preservation with zero sorry.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce #![no_std]+alloc purity boundary in crates/core-model with static purity and emitter zero-drift checks.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Prove totality via Lean autoImplicit=false and Stratum 5 Rust non-exhaustive-match mutation gate.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run npm run check and node scripts/test.mjs --verify-core-model confirming full shield->yield->watchtower->settle->unshield tour.",
+  "restatement": "If a shielded-wallet X1 reserves a nullifier then the shielded-wallet X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a shielded-wallet X1 reserves a nullifier then the shielded-wallet X1 reports a result."
+    }
+  ],
+  "goal": "If a shielded-wallet X1 reserves a nullifier then the shielded-wallet X1 reports a result.",
+  "acceptance_criteria": [
+    "If a shielded-wallet X1 reserves a nullifier then the shielded-wallet X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a shielded-wallet X1 reserves a nullifier then the shielded-wallet X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a shielded-wallet X1 reserves a nullifier then the shielded-wallet X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a shielded-wallet X1 reserves a nullifier then the shielded-wallet X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lean_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "no_sorry_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "boundary_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "emitter_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "mutation_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "tour_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 300,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-core-model"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "All domain terms (core-model, hub-custodian, watchtower, translation-validation) are declared in glossary.md and .exophial/lkb/."
+    },
+    {
+      "acceptance": "Define closed Lean and #![no_std] Rust state space for ClientMode, ClientEvent, ClientEffect, RejectionReason, and WatchtowerDecision.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Define machineInvariant in lean/ArmadaClient/Spec/Invariant.lean without importing Machine.lean and prove preservation with zero sorry.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Enforce #![no_std]+alloc purity boundary in crates/core-model with static purity and emitter zero-drift checks.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Prove totality via Lean autoImplicit=false and Stratum 5 Rust non-exhaustive-match mutation gate.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run npm run check and node scripts/test.mjs --verify-core-model confirming full shield->yield->watchtower->settle->unshield tour.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-001",
+    "AC-006",
+    "AC-011",
+    "AC-012",
+    "AC-030"
+  ]
+}
