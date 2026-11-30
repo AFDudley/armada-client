@@ -1526,9 +1526,13 @@ function runVerifyNativeEnclave() {
       const r = spawnSync(
         process.execPath,
         ["--import", "tsx", "--test", join(cwd, "packages/enclave-module/test/enclave.test.ts")],
-        { stdio: "inherit" }
+        { cwd, encoding: "utf8" }
       );
       enclave_ts_ok = r.status === 0;
+      if (!enclave_ts_ok) {
+        process.stderr.write(r.stdout ?? "");
+        process.stderr.write(r.stderr ?? "");
+      }
     } catch {
       enclave_ts_ok = false;
     }
