@@ -1,0 +1,122 @@
+{
+  "id": "derived-arc-dab",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a release-packager builds a daemon-release then the daemon-release reports a result.\nWhat holds now? Describe the current, observed state. Linux release packaging and the stack container build only target the deprecated Node daemon instead of producing a verified zero-Node standalone Rust daemon release with static browser assets.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The production packaging check reports ok equal to true, tarball_created_ok equal to true, manifest_sha256_ok equal to true, zero_node_in_release equal to true, extracted_daemon_e2e_ok equal to true, and rust_dockerfile_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-production-pack returning JSON stdout with ok=true, tarball_created_ok=true, manifest_sha256_ok=true, zero_node_in_release=true, extracted_daemon_e2e_ok=true, and rust_dockerfile_ok=true (exit 0). Preserve ALL existing --verify-* flags (including --verify-daemon, --verify-stage0-e2e, --verify-stage1-rust, --verify-stage1-unified, --verify-stage2-channels, verify-mobile) and default npm run check. Hermetic gate rules: ZERO new npm deps and ZERO new crates.io deps (do NOT modify package.json, package-lock.json, Cargo.toml, Cargo.lock, flake.nix, nix/*, or .exophial/invariants.ir.json). Deliverables: (1) Standalone Rust Linux packager scripts/package-rust-linux.mjs (and expose a --rust flag in scripts/package-linux.mjs delegating to it while keeping --dry-run backward-compatible for --verify-daemon): compiles crates/daemon (armada-daemon binary) and apps/web (dist/ + index.html + styles.css), stages bin/armada-daemon + web/ static assets + an armada-daemon launcher + SHA256SUMS manifest (ZERO node binary, ZERO node_modules, ZERO apps/daemon JS files), and packs a real .tar.gz archive into a caller-specified --out-dir (default dist-release/). (2) Zero-Node production multi-stage Dockerfile at stack/container-build/cerc-armada-client/Dockerfile.rust (builder stage compiles crates/daemon + apps/web static assets; final runtime stage uses debian:bookworm-slim or distroless with ONLY libsqlite3 + armada-daemon + static web assets and ZERO node/npm binaries, CMD ['/usr/local/bin/armada-daemon', ...]), update stack/container-build/cerc-armada-client/build.sh to support --rust (defaulting cleanly or selectable without breaking --verify-daemon), and document the zero-Node Rust production runtime in stack/README.md. (3) Add --verify-production-pack to scripts/test.mjs (and guard default sweep with !args.includes('--verify-production-pack')) that runs scripts/package-rust-linux.mjs into a temp dir, verifies the real .tar.gz archive exists (tarball_created_ok=true), extracts it to a clean temp dir and verifies every SHA256SUMS entry (manifest_sha256_ok=true), confirms zero node binaries or node_modules exist anywhere inside the extracted tree (zero_node_in_release=true), spawns the extracted bin/armada-daemon binary directly on 127.0.0.1:0 against a fresh SQLite DB and runs a full live E2E loop verifying AC-009 relayer-disabled default + shield -> openYieldChannel -> accrueYield -> stale ChallengeRegistered auto-checkpoint -> settleShield -> backup export/restore -> unshield (extracted_daemon_e2e_ok=true), and validates stack/container-build/cerc-armada-client/Dockerfile.rust has multi-stage Rust build and zero node in the final stage (rust_dockerfile_ok=true).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) scripts/package-rust-linux.mjs, scripts/package-linux.mjs, scripts/test.mjs, stack/container-build/cerc-armada-client/Dockerfile.rust, stack/container-build/cerc-armada-client/build.sh, stack/README.md\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define Rust release tarball layout, SHA256SUMS manifest, and multi-stage Dockerfile.rust.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce zero Node runtime in production Rust release artifacts and AC-009 relayer-disabled default on extracted binary.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate manifest digests and CLI args once at the packager boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Pass --verify-production-pack and npm run check cleanly offline.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run node scripts/test.mjs --verify-production-pack inside the offline Nix gate.",
+  "restatement": "If a release-packager builds a daemon-release X1 then the daemon-release X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a release-packager builds a daemon-release X1 then the daemon-release X1 reports a result."
+    }
+  ],
+  "goal": "If a release-packager builds a daemon-release X1 then the daemon-release X1 reports a result.",
+  "acceptance_criteria": [
+    "If a release-packager builds a daemon-release X1 then the daemon-release X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a release-packager builds a daemon-release X1 then the daemon-release X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a release-packager builds a daemon-release X1 then the daemon-release X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a release-packager builds a daemon-release X1 then the daemon-release X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "tarball_created_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "manifest_sha256_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "zero_node_in_release",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "extracted_daemon_e2e_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "rust_dockerfile_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-production-pack"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "acceptance": "Define Rust release tarball layout, SHA256SUMS manifest, and multi-stage Dockerfile.rust.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce zero Node runtime in production Rust release artifacts and AC-009 relayer-disabled default on extracted binary.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate manifest digests and CLI args once at the packager boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Pass --verify-production-pack and npm run check cleanly offline.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run node scripts/test.mjs --verify-production-pack inside the offline Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-001",
+    "AC-007",
+    "AC-009",
+    "AC-030"
+  ]
+}
