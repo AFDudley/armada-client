@@ -10,5 +10,17 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
+  },
+  "dependencies": {
+    "@armada-client/custody": "0.1.0",
+    "@armada-client/enclave-module": "0.1.0",
+    "@armada-client/ui": "0.1.0",
+    "expo": "~54.0.33",
+    "expo-status-bar": "~3.0.9",
+    "react": "19.1.0",
+    "react-native": "0.81.5"
+  },
+  "devDependencies": {
+    "@types/react": "~19.1.0"
   }
 }
