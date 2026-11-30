@@ -12,7 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { createDecipheriv, pbkdf2Sync } from "node:crypto";
+import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
+import { extractTarGz } from "./tar-mini.mjs";
 
 const EXPECTED_COUNT = 31;
 const EXPECTED_ROOT_ID = "AC-000";
@@ -2720,6 +2721,283 @@ function runVerifyMobile() {
   process.exit(r.status === null ? 1 : r.status);
 }
 
+// Stage 2 (S2-2): zero-Node standalone Rust `armada-daemon` production
+// release oracle. Builds the real tarball via
+// `scripts/package-rust-linux.mjs`, extracts it with the pure-JS ustar
+// reader (`tar-mini.mjs` — the hermetic Nix gate carries no system `tar`),
+// verifies every `SHA256SUMS` entry, confirms there is no Node anywhere in
+// the extracted tree, spawns the extracted `bin/armada-daemon` binary
+// directly for a full live HTTP E2E loop (no mocks, no imported web
+// client), and statically validates `Dockerfile.rust` stays multi-stage
+// with a Node-free final stage.
+
+function findReleaseRoot(extractDir) {
+  const entries = readdirSync(extractDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+  return entries.length === 1 ? join(extractDir, entries[0].name) : null;
+}
+
+function verifyManifestSha256(releaseRoot) {
+  const manifestPath = join(releaseRoot, "SHA256SUMS");
+  if (!existsSync(manifestPath)) return false;
+  const lines = readFileSync(manifestPath, "utf8").trim().split("\n").filter(Boolean);
+  if (lines.length === 0) return false;
+  return lines.every((line) => {
+    const m = line.match(/^([0-9a-f]{64}) {2}(.+)$/);
+    if (!m) return false;
+    const [, expectedHash, relPath] = m;
+    const filePath = join(releaseRoot, relPath);
+    if (!existsSync(filePath)) return false;
+    const actualHash = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+    return actualHash === expectedHash;
+  });
+}
+
+function findZeroNodeViolations(dir) {
+  const violations = [];
+  (function walk(d) {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const full = join(d, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules") violations.push(full);
+        else walk(full);
+      } else if (entry.name === "node") {
+        violations.push(full);
+      }
+    }
+  })(dir);
+  return violations;
+}
+
+// Spawn the extracted `bin/armada-daemon` directly (an arbitrary absolute
+// path, unlike `STAGE0_DAEMON_BIN`'s fixed `target/debug/` location) and
+// resolve once it announces its bound port exactly like every other daemon
+// spawn in this file.
+function spawnDaemonBinaryAt(binPath, dbPath, enableRelayer) {
+  return new Promise((resolve, reject) => {
+    const args = ["--listen", "127.0.0.1:0", "--db", dbPath];
+    if (enableRelayer) args.push("--enable-relayer");
+    const child = spawn(binPath, args, { stdio: ["ignore", "pipe", "pipe"], env: cargoRuntimeEnv() });
+    let settled = false;
+    let buf = "";
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      reject(new Error("extracted armada-daemon did not print BOUND_ADDR within 5s"));
+    }, 5000);
+    child.stdout.on("data", (chunk) => {
+      if (settled) return;
+      buf += chunk.toString("utf8");
+      const m = buf.match(/BOUND_ADDR=(http:\/\/\S+)/);
+      if (m) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ child, baseUrl: m[1] });
+      }
+    });
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`extracted armada-daemon exited before binding (code ${code})`));
+    });
+  });
+}
+
+// shield -> openYieldChannel -> accrueYield -> stale ChallengeRegistered
+// auto-checkpoint -> settleShield -> backup export/restore -> unshield,
+// driven over real HTTP against the extracted release binary — the same
+// flow `--verify-stage0-e2e` proves against the `target/debug/` build,
+// now proving the *packaged* artifact actually works standalone.
+async function checkExtractedDaemonE2e(binPath) {
+  const workDir = mkdtempSync(join(tmpdir(), "production-pack-e2e-"));
+  let daemon = null;
+  try {
+    daemon = await spawnDaemonBinaryAt(binPath, join(workDir, "release.sqlite3"), false);
+
+    // AC-009: the relayer is disabled by default -> /fees is 404/disabled.
+    const feesRes = await fetch(daemon.baseUrl + "/fees");
+    if (feesRes.status !== 404) return false;
+
+    const shield = await postJson(daemon.baseUrl, "/action", { type: "Shield", amount: 100_000_000 });
+    if (
+      shield.status !== 200 ||
+      !shield.json?.accepted ||
+      shield.json.mode?.type !== "Shielded" ||
+      shield.json.mode?.balance !== 100_000_000
+    )
+      return false;
+
+    const open = await postJson(daemon.baseUrl, "/action", {
+      type: "OpenYieldChannel",
+      channel_id: 1,
+      amount: 100_000_000,
+    });
+    if (
+      open.status !== 200 ||
+      !open.json?.accepted ||
+      open.json.mode?.type !== "ChannelOpen" ||
+      open.json.mode?.channel_id !== 1 ||
+      open.json.mode?.principal !== 100_000_000 ||
+      open.json.effect?.type !== "SubmitDepositFromNote"
+    )
+      return false;
+
+    const accrue = await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 5_000_000 });
+    if (
+      accrue.status !== 200 ||
+      !accrue.json?.accepted ||
+      accrue.json.mode?.type !== "ChannelOpen" ||
+      accrue.json.mode?.turn_num !== 2 ||
+      accrue.json.mode?.accrued_yield !== 5_000_000
+    )
+      return false;
+
+    // Stale challenge (turn 1 < held turn 2): disputed with a checkpoint
+    // at the held turn (auto-checkpoint).
+    const challenge = await postJson(daemon.baseUrl, "/action", { type: "ChallengeRegistered", challenge_turn: 1 });
+    if (
+      challenge.status !== 200 ||
+      !challenge.json?.accepted ||
+      challenge.json.mode?.type !== "Challenged" ||
+      challenge.json.effect?.type !== "SubmitCheckpoint" ||
+      challenge.json.effect?.held_turn !== 2
+    )
+      return false;
+
+    const settle1 = await postJson(daemon.baseUrl, "/action", { type: "SettleShield" });
+    if (
+      settle1.status !== 200 ||
+      !settle1.json?.accepted ||
+      settle1.json.mode?.type !== "Settling" ||
+      settle1.json.mode?.total !== 105_000_000
+    )
+      return false;
+    const settle2 = await postJson(daemon.baseUrl, "/action", { type: "SettleShield" });
+    if (
+      settle2.status !== 200 ||
+      !settle2.json?.accepted ||
+      settle2.json.mode?.type !== "Shielded" ||
+      settle2.json.mode?.balance !== 105_000_000
+    )
+      return false;
+
+    // Backup export -> independent Node decrypt -> restore -> tamper/
+    // wrong-passphrase rejection, over the real extracted binary.
+    if (!(await checkAesGcmBackup(daemon.baseUrl))) return false;
+
+    const unshield = await postJson(daemon.baseUrl, "/action", { type: "Unshield", amount: 105_000_000 });
+    if (
+      unshield.status !== 200 ||
+      !unshield.json?.accepted ||
+      unshield.json.mode?.type !== "Unshielded" ||
+      unshield.json.effect?.type !== "SubmitUnshield" ||
+      unshield.json.effect?.amount !== 105_000_000
+    )
+      return false;
+
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (daemon) await stopStage0Daemon(daemon.child);
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+// Static validation: `Dockerfile.rust` stays a real multi-stage build
+// (>= 2 `FROM` stages) whose final stage (comments stripped, since prose
+// documenting "no Node" would otherwise false-positive the very check it
+// describes) names zero `node`/`npm`/`node_modules` token and still CMDs
+// into the compiled binary.
+function checkRustDockerfile(cwd) {
+  const path = join(cwd, "stack/container-build/cerc-armada-client/Dockerfile.rust");
+  if (!existsSync(path)) return false;
+  const lines = readFileSync(path, "utf8").split("\n");
+  const fromIndices = [];
+  lines.forEach((line, i) => {
+    if (/^FROM\s+/i.test(line.trim())) fromIndices.push(i);
+  });
+  if (fromIndices.length < 2) return false;
+
+  const lastStageLines = lines.slice(fromIndices[fromIndices.length - 1]).filter((l) => !l.trim().startsWith("#"));
+  const lastStageText = lastStageLines.join("\n");
+  const nodeFreeOk =
+    !/\bnode\b/i.test(lastStageText) && !/\bnpm\b/i.test(lastStageText) && !/node_modules/i.test(lastStageText);
+  const cmdOk = /CMD\s*\[\s*"\/usr\/local\/bin\/armada-daemon"/.test(lastStageText);
+  return nodeFreeOk && cmdOk;
+}
+
+function runVerifyProductionPack() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    let tarball_created_ok = false;
+    let manifest_sha256_ok = false;
+    let zero_node_in_release = false;
+    let extracted_daemon_e2e_ok = false;
+
+    const packDir = mkdtempSync(join(tmpdir(), "production-pack-out-"));
+    const extractDir = mkdtempSync(join(tmpdir(), "production-pack-extract-"));
+    try {
+      const packResult = spawnSync(
+        process.execPath,
+        [join(cwd, "scripts/package-rust-linux.mjs"), "--out-dir", packDir],
+        { cwd, encoding: "utf8" },
+      );
+      let tarballPath = null;
+      if (packResult.status === 0) {
+        try {
+          const summary = JSON.parse(packResult.stdout);
+          tarballPath = summary.ok === true ? summary.tarballPath : null;
+        } catch {
+          tarballPath = null;
+        }
+      }
+      tarball_created_ok = tarballPath !== null && existsSync(tarballPath) && tarballPath.endsWith(".tar.gz");
+
+      if (tarball_created_ok) {
+        extractTarGz(tarballPath, extractDir);
+        const releaseRoot = findReleaseRoot(extractDir);
+        if (releaseRoot) {
+          manifest_sha256_ok = verifyManifestSha256(releaseRoot);
+          zero_node_in_release = findZeroNodeViolations(releaseRoot).length === 0;
+          const binPath = join(releaseRoot, "bin/armada-daemon");
+          if (zero_node_in_release && existsSync(binPath)) {
+            extracted_daemon_e2e_ok = await checkExtractedDaemonE2e(binPath);
+          }
+        }
+      }
+    } finally {
+      rmSync(packDir, { recursive: true, force: true });
+      rmSync(extractDir, { recursive: true, force: true });
+    }
+
+    const rust_dockerfile_ok = checkRustDockerfile(cwd);
+
+    const ok =
+      tarball_created_ok && manifest_sha256_ok && zero_node_in_release && extracted_daemon_e2e_ok && rust_dockerfile_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        tarball_created_ok,
+        manifest_sha256_ok,
+        zero_node_in_release,
+        extracted_daemon_e2e_ok,
+        rust_dockerfile_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 if (process.argv.slice(2).includes("--verify-toolchain")) {
   verifyToolchain();
 }
@@ -2808,6 +3086,12 @@ if (args.includes("--verify-stage2-channels")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-production-pack")) {
+  runVerifyProductionPack().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("verify-mobile") || args.includes("--verify-mobile")) {
   runVerifyMobile();
 }
@@ -2828,6 +3112,7 @@ if (
   !args.includes("--verify-stage1-rust") &&
   !args.includes("--verify-stage1-unified") &&
   !args.includes("--verify-stage2-channels") &&
+  !args.includes("--verify-production-pack") &&
   !args.includes("verify-mobile") &&
   !args.includes("--verify-mobile")
 ) {

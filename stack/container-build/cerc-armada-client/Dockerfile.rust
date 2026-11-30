@@ -1,0 +1,49 @@
+# S2-2: zero-Node production image for `armada-daemon`.
+#
+# Three build stages, none of which survive into the runtime stage:
+#   1. `rust-builder` compiles `crates/daemon` (the `armada-daemon` binary,
+#      release profile) against the unified Cargo workspace.
+#   2. `web-builder` compiles `apps/web`'s browser static assets
+#      (`dist/api.js`, `dist/app.js`, `index.html`, `src/styles.css`) with
+#      `tsc` — the ONLY stage that touches Node/npm, and it never reaches
+#      the final image.
+#   3. `runtime` is `debian:bookworm-slim` + `libsqlite3-0` (the daemon's
+#      only native dependency — see `crates/daemon/Cargo.toml`'s `rusqlite`)
+#      plus the compiled binary and static assets. No `node`, no `npm`, no
+#      `node_modules` anywhere in this stage — see `scripts/test.mjs`'s
+#      `--verify-production-pack` (`rust_dockerfile_ok`) for the oracle that
+#      checks this file stays multi-stage and that the final stage stays
+#      Node-free.
+#
+# This replaces `Dockerfile` (the Node 18.20.4 `armada-client` image, P1-09)
+# for production deployment; `Dockerfile` is unchanged and still used by the
+# `armada-e2e-relay` job (stack/README.md).
+
+FROM rust:1.86-slim-bookworm AS rust-builder
+WORKDIR /workspace
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pkg-config libsqlite3-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY packages/rust-core ./packages/rust-core
+RUN cargo build --release --manifest-path crates/daemon/Cargo.toml
+
+FROM node:18.20.4-slim AS web-builder
+WORKDIR /workspace
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY apps/web ./apps/web
+RUN npm ci && npx tsc -b apps/web
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=rust-builder /workspace/target/release/armada-daemon /usr/local/bin/armada-daemon
+COPY --from=web-builder /workspace/apps/web/index.html /srv/web/index.html
+COPY --from=web-builder /workspace/apps/web/src/styles.css /srv/web/src/styles.css
+COPY --from=web-builder /workspace/apps/web/dist /srv/web/dist
+
+# The relayer pod runs the daemon directly — no `node`, no shell launcher
+# indirection needed in a container that already pins its entrypoint.
+CMD ["/usr/local/bin/armada-daemon", "--listen", "0.0.0.0:8080", "--db", "/data/armada-daemon.sqlite3"]

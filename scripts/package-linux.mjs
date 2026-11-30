@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * P1-10: a self-contained Linux x64 tarball of `armada-client`.
+ * P1-10: a self-contained Linux x64 tarball of `armada-client` (the
+ * deprecated Node daemon release).
  *
  * Produces `dist-release/armada-client-<version>-linux-x64.tar.gz` containing
  * the official Node 18.20.4 linux-x64 binary (verified against SHASUMS256.txt),
@@ -8,7 +9,12 @@
  * shell launcher that runs `node/bin/node apps/daemon/dist/main.js "$@"`.
  *
  * `--dry-run` performs an offline check and returns a JSON summary (used by
- * the `--verify-daemon` gate).
+ * the `--verify-daemon` gate) — unchanged by the addition below.
+ *
+ * `--rust` (S2-2) delegates entirely to `scripts/package-rust-linux.mjs`,
+ * the zero-Node standalone Rust `armada-daemon` release packager that
+ * replaces this Node packager for production use; every argument after
+ * `--rust` (e.g. `--out-dir`) is forwarded to it unchanged.
  */
 import {
   existsSync,
@@ -20,6 +26,15 @@ import {
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
+
+/** `--rust`: delegate entirely to the standalone Rust packager, forwarding
+ * every other argument (e.g. `--out-dir`) and this process's stdio. */
+function runRustPack(rustArgs) {
+  const r = spawnSync(process.execPath, [join(dirname(process.argv[1]), "package-rust-linux.mjs"), ...rustArgs], {
+    stdio: "inherit",
+  });
+  process.exit(r.status ?? 1);
+}
 
 const NODE_VERSION = "18.20.4";
 const NODE_BASE = "https://nodejs.org/dist/v18.20.4/";
@@ -62,6 +77,11 @@ function runFullPack() {
 }
 
 function main(argv) {
+  const rustIdx = argv.indexOf("--rust");
+  if (rustIdx !== -1) {
+    runRustPack([...argv.slice(0, rustIdx), ...argv.slice(rustIdx + 1)]);
+    return;
+  }
   const dryRun = argv.includes("--dry-run");
   if (dryRun) {
     const summary = dryRunSummary();
