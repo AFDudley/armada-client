@@ -3,7 +3,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "ethers": "6.15.0"
+    "ethers": "6.15.0",
+    "expo": "~54.0.33",
+    "expo-status-bar": "~3.0.9",
+    "react": "19.1.0",
+    "react-native": "0.81.5"
   },
   "workspaces": [
     "packages/*",
@@ -23,6 +27,7 @@
     "prettier": "3.4.2",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.70.1"
+    "typescript-eslint": "8.70.1",
+    "@types/react": "~19.1.0"
   }
 }
