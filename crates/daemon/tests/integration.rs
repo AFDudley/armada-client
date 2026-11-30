@@ -21,7 +21,10 @@ fn scratch_db(name: &str) -> PathBuf {
 }
 
 fn req(method: &str, path: &str, body: &str) -> Request {
-    Request { method: method.to_string(), path: path.to_string(), body: body.as_bytes().to_vec() }
+    let mut parts = path.splitn(2, '?');
+    let p = parts.next().unwrap_or("").to_string();
+    let q = parts.next().unwrap_or("").to_string();
+    Request { method: method.to_string(), path: p, query: q, body: body.as_bytes().to_vec() }
 }
 
 #[test]

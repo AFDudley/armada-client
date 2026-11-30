@@ -12,6 +12,7 @@ use std::net::TcpStream;
 pub struct Request {
     pub method: String,
     pub path: String,
+    pub query: String,
     pub body: Vec<u8>,
 }
 
@@ -30,8 +31,12 @@ pub fn read_request(stream: &TcpStream) -> Result<Request, HttpError> {
     let mut parts = request_line.trim_end().split(' ');
     let method = parts.next().ok_or_else(|| HttpError("empty request line".to_string()))?.to_string();
     let full_path = parts.next().ok_or_else(|| HttpError("missing request path".to_string()))?.to_string();
-    // Strip any query string — no route here needs one.
-    let path = full_path.split('?').next().unwrap_or(&full_path).to_string();
+    // Strip any query string — no route here needs one except `/v1/logs`,
+    // which reads `request.query` instead; routing itself still matches
+    // only the query-stripped `path`.
+    let mut path_parts = full_path.splitn(2, '?');
+    let path = path_parts.next().unwrap_or("").to_string();
+    let query = path_parts.next().unwrap_or("").to_string();
 
     let mut content_length: usize = 0;
     loop {
@@ -53,7 +58,7 @@ pub fn read_request(stream: &TcpStream) -> Result<Request, HttpError> {
         reader.read_exact(&mut body).map_err(|e| HttpError(format!("read body: {e}")))?;
     }
 
-    Ok(Request { method, path, body })
+    Ok(Request { method, path, query, body })
 }
 
 pub struct Response {

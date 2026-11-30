@@ -2304,6 +2304,276 @@ function runVerifyStage1Rust() {
   })();
 }
 
+// Stage 1 (S1-2) unified oracle (docs/process.md Layer 3): the executable
+// Lean-vs-Rust differential conformance harness, the unified Armada
+// watcher/watchtower (reorg cascade + auto-checkpoint), the native 9-step
+// relayer, and the browser backup/logs/watchtower/fees UI — all driven
+// against the real compiled artifacts (the real `lake`-built `conformance`
+// Lean executable, the real `armada-daemon` binary over live HTTP, the real
+// compiled `apps/web/dist/api.js`), no mocks.
+function runVerifyStage1Unified() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    // Deliverable (1): `lake build conformance` (produces
+    // `lean/.lake/build/bin/conformance` directly, independent of which
+    // lakefile targets carry `@[default_target]`) then the Rust side that
+    // spawns it and asserts byte-for-byte agreement over >= 100 generated
+    // traces (`crates/daemon/tests/conformance.rs`).
+    const leanBuild = runLeanBuild();
+    const leanConformanceBuild = spawnSync("lake", ["build", "conformance"], {
+      cwd: join(cwd, CORE_MODEL_LEAN_DIR),
+      encoding: "utf8",
+    });
+    let lean_rust_conformance_ok = false;
+    if (leanBuild.ok && leanConformanceBuild.status === 0) {
+      const r = spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "conformance"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      );
+      lean_rust_conformance_ok = r.status === 0;
+    }
+
+    // Deliverables (2)+(3): build the daemon and run its full `cargo test`
+    // suite — this is what exercises the watcher's reorg/cascade/non-stale
+    // unit tests AND every one of the relayer's 9 steps including the
+    // whitebox RELAYER_BUSY test (a single-threaded, one-connection-at-a-
+    // time server cannot exhibit genuine concurrent lock contention over
+    // live HTTP, so that one branch's oracle is the compiled test, not the
+    // live run below — see `crates/daemon/src/relay.rs`'s own doc comment).
+    const daemon_built_ok = buildStage0Daemon(cwd);
+    let daemon_cargo_test_ok = false;
+    if (daemon_built_ok) {
+      const r = spawnSync("cargo", ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml")], {
+        cwd,
+        encoding: "utf8",
+        env: cargoRuntimeEnv(),
+      });
+      daemon_cargo_test_ok = r.status === 0;
+    }
+
+    const web_no_node_ok = checkWebNoNodeImports(cwd);
+    const webBuildOk = buildStage0Web(cwd);
+
+    let watcher_reorg_ok = false;
+    let watchtower_auto_checkpoint_ok = false;
+    let relay_9step_ok = false;
+    let web_backup_logs_ok = false;
+
+    if (daemon_built_ok && webBuildOk && web_no_node_ok) {
+      const api = await import(join(cwd, "apps/web/dist/api.js"));
+      const workDir = mkdtempSync(join(tmpdir(), "stage1-unified-"));
+      let disabledDaemon = null;
+      let daemon = null;
+      try {
+        // AC-009: the relayer stays disabled by default, over a throwaway
+        // daemon never reused for the enabled checks below.
+        disabledDaemon = await spawnStage0Daemon(cwd, join(workDir, "disabled.sqlite3"), false);
+        const feesDisabled = await fetch(disabledDaemon.baseUrl + "/fees");
+        const relayDisabled = await fetch(disabledDaemon.baseUrl + "/relay", { method: "POST", body: "{}" });
+        const statusDisabled = await fetch(disabledDaemon.baseUrl + "/status/0x00");
+        const relayer_disabled_ok =
+          feesDisabled.status === 404 && relayDisabled.status === 404 && statusDisabled.status === 404;
+        await stopStage0Daemon(disabledDaemon.child);
+        disabledDaemon = null;
+
+        daemon = await spawnStage0Daemon(cwd, join(workDir, "unified.sqlite3"), true);
+        const baseUrl = daemon.baseUrl;
+
+        // -- Watcher: genesis -> open a channel -> ingest a block whose
+        // ChallengeRegistered is stale (held turn_num=2 > challenge_turn=1)
+        // -> the watcher must invoke `core_model::step` itself and persist
+        // an automatic checkpoint response (AC-030).
+        const genesis = await postJson(baseUrl, "/watcher/ingest-block", {
+          block_hash: "0xg",
+          parent_hash: "0x0",
+          block_number: 0,
+          events: [],
+        });
+        const genesisOk = genesis.status === 200 && genesis.json?.accepted === true;
+
+        await postJson(baseUrl, "/action", { type: "Shield", amount: 100_000_000 });
+        await postJson(baseUrl, "/action", { type: "OpenYieldChannel", channel_id: 1, amount: 100_000_000 });
+        await postJson(baseUrl, "/action", { type: "AccrueYield", delta: 1 }); // turn_num: 1 -> 2
+
+        const block1 = await postJson(baseUrl, "/watcher/ingest-block", {
+          block_hash: "0xb1",
+          parent_hash: "0xg",
+          block_number: 1,
+          events: [
+            { contract: "ArmadaNitroAdjudicator", event_name: "ChallengeRegistered", channel_id: 1, challenge_turn: 1 },
+          ],
+        });
+        const checkpoint = block1.json?.watchtower_responses?.[0];
+        watchtower_auto_checkpoint_ok =
+          genesisOk &&
+          block1.status === 200 &&
+          block1.json?.reorg === false &&
+          checkpoint?.channel_id === 1 &&
+          checkpoint?.held_turn === 2;
+
+        const responsesBefore = await (await fetch(baseUrl + "/watchtower/responses")).json();
+        const beforeHasResponse = (responsesBefore.responses ?? []).length === 1;
+
+        // Fork: a competing block at the SAME height off the SAME parent,
+        // carrying no events -> `reorg: true`, and block1's orphaned
+        // `watchtower_response`/`indexed_event` rows must cascade away
+        // (FOREIGN KEY ... ON DELETE CASCADE).
+        const block1Alt = await postJson(baseUrl, "/watcher/ingest-block", {
+          block_hash: "0xb1-alt",
+          parent_hash: "0xg",
+          block_number: 1,
+          events: [],
+        });
+        const reorgReported = block1Alt.status === 200 && block1Alt.json?.reorg === true;
+
+        const responsesAfter = await (await fetch(baseUrl + "/watchtower/responses")).json();
+        const afterHasNoResponse = (responsesAfter.responses ?? []).length === 0;
+
+        const logs = await (await fetch(baseUrl + "/v1/logs?fromBlock=1&toBlock=1")).json();
+        const logsShowOnlyAltBlock =
+          Array.isArray(logs.events) &&
+          logs.events.every((e) => e.block_hash === "0xb1-alt") &&
+          logs.next_block === 2;
+
+        watcher_reorg_ok = reorgReported && beforeHasResponse && afterHasNoResponse && logsShowOnlyAltBlock;
+
+        // -- Relayer: the 9-step pipeline, live, exact order, each check
+        // isolating exactly one failing step (every earlier step passes).
+        const feesRes = await fetch(baseUrl + "/fees");
+        const feesJson = await feesRes.json();
+        const cacheId = feesJson.cache_id;
+        const POOL = "0x0000000000000000000000000000000000000001";
+        const TRANSACT_SELECTOR = "0x407ae1b2";
+
+        const wrongTarget = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: "0x0000000000000000000000000000000000000099",
+          data: TRANSACT_SELECTOR,
+          cache_id: cacheId,
+          declared_value: "5000",
+        });
+        const invalidTargetOk = wrongTarget.status === 400 && wrongTarget.json?.error === "INVALID_TARGET";
+
+        const expiredFee = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR,
+          cache_id: "fee-unknown",
+          declared_value: "5000",
+        });
+        const feeExpiredOk = expiredFee.status === 402 && expiredFee.json?.error === "FEE_EXPIRED";
+
+        const badSelector = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: POOL,
+          data: "0xdeadbeef",
+          cache_id: cacheId,
+          declared_value: "5000",
+        });
+        const invalidDataOk = badSelector.status === 400 && badSelector.json?.error === "INVALID_DATA";
+
+        const lowFee = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR,
+          cache_id: cacheId,
+          declared_value: "1",
+        });
+        const feeInsufficientOk = lowFee.status === 402 && lowFee.json?.error === "FEE_INSUFFICIENT";
+
+        const submit = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR,
+          cache_id: cacheId,
+          declared_value: "5000",
+        });
+        const submitOk =
+          submit.status === 200 && submit.json?.status === "pending" && typeof submit.json?.tx_hash === "string";
+
+        const statusRes = await fetch(`${baseUrl}/status/${submit.json?.tx_hash}`);
+        const statusJson = await statusRes.json();
+        const statusOk = statusRes.status === 200 && statusJson.status === "pending";
+
+        const duplicate = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR,
+          cache_id: cacheId,
+          declared_value: "5000",
+        });
+        const duplicateOk =
+          duplicate.status === 409 &&
+          duplicate.json?.error === "DUPLICATE_TX" &&
+          duplicate.json?.prior_tx_hash === submit.json?.tx_hash;
+
+        relay_9step_ok =
+          relayer_disabled_ok &&
+          daemon_cargo_test_ok &&
+          invalidTargetOk &&
+          feeExpiredOk &&
+          invalidDataOk &&
+          feeInsufficientOk &&
+          submitOk &&
+          statusOk &&
+          duplicateOk;
+
+        // -- apps/web: live calls through the compiled browser client to
+        // `/backup/export`, `/backup/restore`, `/v1/logs`, and
+        // `/watchtower/responses` — never a mock of the daemon.
+        const rootSecretHex = "ab".repeat(32);
+        const envelope = await api.backupExport(baseUrl, {
+          root_secret_hex: rootSecretHex,
+          creation_block: 9,
+          passphrase: "correct horse battery staple",
+        });
+        const restored = await api.backupRestore(baseUrl, {
+          ...envelope,
+          passphrase: "correct horse battery staple",
+        });
+        const backupOk = restored.root_secret_hex === rootSecretHex && restored.creation_block === 9;
+
+        const webLogs = await api.getLogs(baseUrl, { fromBlock: 0 });
+        const webLogsOk = Array.isArray(webLogs.events) && typeof webLogs.next_block === "number";
+
+        const webWatchtower = await api.getWatchtowerResponses(baseUrl);
+        const webWatchtowerOk = Array.isArray(webWatchtower.responses);
+
+        web_backup_logs_ok = backupOk && webLogsOk && webWatchtowerOk;
+      } catch {
+        // Leave whichever flags were already computed before the failure;
+        // the rest stay `false` — a judge never fails open, so a
+        // mid-sequence failure reports the honest partial verdict.
+      } finally {
+        if (disabledDaemon) await stopStage0Daemon(disabledDaemon.child);
+        if (daemon) await stopStage0Daemon(daemon.child);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const ok =
+      lean_rust_conformance_ok &&
+      watcher_reorg_ok &&
+      watchtower_auto_checkpoint_ok &&
+      relay_9step_ok &&
+      web_backup_logs_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        lean_rust_conformance_ok,
+        watcher_reorg_ok,
+        watchtower_auto_checkpoint_ok,
+        relay_9step_ok,
+        web_backup_logs_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 if (process.argv.slice(2).includes("--verify-toolchain")) {
   verifyToolchain();
 }
@@ -2380,6 +2650,12 @@ if (args.includes("--verify-stage1-rust")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-stage1-unified")) {
+  runVerifyStage1Unified().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -2394,7 +2670,8 @@ if (
   !args.includes("--verify-relay") &&
   !args.includes("--verify-daemon") &&
   !args.includes("--verify-stage0-e2e") &&
-  !args.includes("--verify-stage1-rust")
+  !args.includes("--verify-stage1-rust") &&
+  !args.includes("--verify-stage1-unified")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

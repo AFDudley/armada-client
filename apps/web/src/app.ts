@@ -9,7 +9,19 @@
  * No `node:*` import, no duplicated state-machine logic.
  */
 
-import { getHealth, getState, postAction, DaemonApiError, type ClientEvent } from "./api.js";
+import {
+  getHealth,
+  getState,
+  postAction,
+  backupExport,
+  backupRestore,
+  getLogs,
+  getWatchtowerResponses,
+  getFees,
+  DaemonApiError,
+  type ClientEvent,
+  type BackupEnvelope,
+} from "./api.js";
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -31,6 +43,7 @@ class App {
   private readonly baseUrlInput = requireElement<HTMLInputElement>("base-url");
   private readonly modeDisplay = requireElement<HTMLElement>("mode-display");
   private readonly log = requireElement<HTMLElement>("log");
+  private backupEnvelope: BackupEnvelope | null = null;
 
   private baseUrl(): string {
     return this.baseUrlInput.value.replace(/\/$/, "");
@@ -99,6 +112,86 @@ class App {
     const amount = requireNumber(requireElement<HTMLInputElement>("unshield-amount"));
     await this.runEvent({ type: "Unshield", amount });
   }
+
+  async backupExportAction(): Promise<void> {
+    const output = requireElement<HTMLElement>("backup-envelope");
+    try {
+      const passphrase = requireElement<HTMLInputElement>("backup-passphrase").value;
+      const root_secret_hex = requireElement<HTMLInputElement>("backup-root-secret").value;
+      const creation_block = requireNumber(requireElement<HTMLInputElement>("backup-creation-block"));
+      const envelope = await backupExport(this.baseUrl(), { root_secret_hex, creation_block, passphrase });
+      this.backupEnvelope = envelope;
+      output.textContent = JSON.stringify(envelope, null, 2);
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  async backupRestoreAction(): Promise<void> {
+    const output = requireElement<HTMLElement>("backup-envelope");
+    try {
+      if (this.backupEnvelope === null) {
+        throw new Error("no backup envelope to restore — export first");
+      }
+      const passphrase = requireElement<HTMLInputElement>("backup-passphrase").value;
+      const payload = await backupRestore(this.baseUrl(), { ...this.backupEnvelope, passphrase });
+      output.textContent = JSON.stringify(payload, null, 2);
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  async refreshLogs(): Promise<void> {
+    const output = requireElement<HTMLElement>("logs-output");
+    try {
+      const fromBlockInput = requireElement<HTMLInputElement>("logs-from-block").value;
+      const toBlockInput = requireElement<HTMLInputElement>("logs-to-block").value;
+      const contractInput = requireElement<HTMLInputElement>("logs-contract").value;
+      const params: { fromBlock?: number; toBlock?: number; contract?: string } = {};
+      if (fromBlockInput !== "") {
+        params.fromBlock = Number(fromBlockInput);
+      }
+      if (toBlockInput !== "") {
+        params.toBlock = Number(toBlockInput);
+      }
+      if (contractInput !== "") {
+        params.contract = contractInput;
+      }
+      const response = await getLogs(this.baseUrl(), params);
+      output.textContent = JSON.stringify(response, null, 2);
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  async refreshWatchtower(): Promise<void> {
+    const output = requireElement<HTMLElement>("watchtower-output");
+    try {
+      const response = await getWatchtowerResponses(this.baseUrl());
+      output.textContent = JSON.stringify(response.responses, null, 2);
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  async refreshFees(): Promise<void> {
+    const output = requireElement<HTMLElement>("fees-output");
+    try {
+      const quote = await getFees(this.baseUrl());
+      output.textContent = JSON.stringify(quote, null, 2);
+    } catch (err) {
+      if (err instanceof DaemonApiError && err.status === 404) {
+        output.textContent = "relayer disabled";
+        return;
+      }
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
 }
 
 function bindClick(id: string, handler: () => Promise<void>): void {
@@ -119,6 +212,11 @@ function main(): void {
   bindClick("btn-challenge", () => app.registerChallenge());
   bindClick("btn-settle", () => app.settle());
   bindClick("btn-unshield", () => app.unshield());
+  bindClick("btn-backup-export", () => app.backupExportAction());
+  bindClick("btn-backup-restore", () => app.backupRestoreAction());
+  bindClick("btn-logs-refresh", () => app.refreshLogs());
+  bindClick("btn-watchtower-refresh", () => app.refreshWatchtower());
+  bindClick("btn-fees-refresh", () => app.refreshFees());
 }
 
 document.addEventListener("DOMContentLoaded", main);

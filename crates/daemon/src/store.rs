@@ -69,7 +69,7 @@ pub struct HistoryRow {
 /// `foreign_keys` is a per-connection setting SQLite never persists to the
 /// database file itself, and re-running `journal_mode = WAL` on an
 /// already-WAL database is a no-op.
-fn open(db_path: &Path) -> Result<Connection, StoreError> {
+pub(crate) fn open(db_path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open(db_path)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;

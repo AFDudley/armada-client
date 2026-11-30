@@ -115,3 +115,123 @@ export async function postAction(baseUrl: string, event: ClientEvent): Promise<A
   }
   return (await response.json()) as ActionResponse;
 }
+
+export interface BackupEnvelope {
+  suite: number;
+  salt_hex: string;
+  iterations: number;
+  nonce_hex: string;
+  ciphertext_hex: string;
+  tag_hex: string;
+}
+
+export interface BackupPayload {
+  root_secret_hex: string;
+  creation_block: number;
+}
+
+export interface LogEvent {
+  block_hash: string;
+  block_number: number;
+  contract: string;
+  event_name: string;
+  data: unknown;
+}
+
+export interface LogsResponse {
+  events: LogEvent[];
+  next_block: number;
+}
+
+export interface WatchtowerResponseEntry {
+  block_hash: string;
+  block_number: number;
+  channel_id: number;
+  held_turn: number;
+}
+
+export interface WatchtowerResponsesResponse {
+  responses: WatchtowerResponseEntry[];
+}
+
+export interface FeeQuote {
+  cache_id: string;
+  expires_at_ms: number;
+  chain_id: number;
+  broadcaster_railgun_address: string;
+  fees: Record<string, string>;
+}
+
+/**
+ * Encrypt the given root secret into a portable `BackupEnvelope` under the
+ * supplied passphrase (`crates/daemon/src/routes.rs::backup_export`).
+ */
+export async function backupExport(
+  baseUrl: string,
+  request: { root_secret_hex: string; creation_block: number; passphrase: string },
+): Promise<BackupEnvelope> {
+  const response = await fetch(`${baseUrl}/backup/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (response.status !== 200) {
+    throw new DaemonApiError(response.status, `POST ${baseUrl}/backup/export failed with status ${response.status}`);
+  }
+  return (await response.json()) as BackupEnvelope;
+}
+
+/**
+ * Decrypt a previously exported `BackupEnvelope` back into the root secret
+ * (`crates/daemon/src/routes.rs::backup_restore`).
+ */
+export async function backupRestore(
+  baseUrl: string,
+  request: BackupEnvelope & { passphrase: string },
+): Promise<BackupPayload> {
+  const response = await fetch(`${baseUrl}/backup/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (response.status !== 200) {
+    throw new DaemonApiError(response.status, `POST ${baseUrl}/backup/restore failed with status ${response.status}`);
+  }
+  return (await response.json()) as BackupPayload;
+}
+
+/**
+ * Fetch canonical indexed events (`crates/daemon/src/watcher.rs::get_logs`),
+ * paging via `next_block` as the next call's `fromBlock`.
+ */
+export async function getLogs(
+  baseUrl: string,
+  params?: { fromBlock?: number; toBlock?: number; contract?: string },
+): Promise<LogsResponse> {
+  const query = new URLSearchParams();
+  if (params?.fromBlock !== undefined) {
+    query.set("fromBlock", String(params.fromBlock));
+  }
+  if (params?.toBlock !== undefined) {
+    query.set("toBlock", String(params.toBlock));
+  }
+  if (params?.contract !== undefined) {
+    query.set("contract", params.contract);
+  }
+  const qs = query.toString();
+  return getJson<LogsResponse>(`${baseUrl}/v1/logs${qs === "" ? "" : `?${qs}`}`);
+}
+
+export async function getWatchtowerResponses(baseUrl: string): Promise<WatchtowerResponsesResponse> {
+  return getJson<WatchtowerResponsesResponse>(`${baseUrl}/watchtower/responses`);
+}
+
+/**
+ * Fetch a fresh relayer fee quote. A `404` means the relayer is disabled
+ * (`AppState.relayer_enabled === false`) and surfaces as a thrown
+ * `DaemonApiError`, same as any other unexpected status — callers that want
+ * to treat that as an expected state should check `err.status === 404`.
+ */
+export async function getFees(baseUrl: string): Promise<FeeQuote> {
+  return getJson<FeeQuote>(`${baseUrl}/fees`);
+}

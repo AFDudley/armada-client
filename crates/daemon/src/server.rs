@@ -13,11 +13,13 @@ use core_model::{step, ClientMode};
 use crate::dto;
 use crate::http::{Request, Response};
 use crate::json::Value;
+use crate::relay;
 use crate::store;
 
 pub struct AppState {
     pub db_path: PathBuf,
     pub relayer_enabled: bool,
+    pub relay: relay::RelayShared,
     mode: ClientMode,
     history_count: u64,
 }
@@ -31,10 +33,25 @@ impl AppState {
     /// history, a restarted one resumes exactly where it left off (AC-007).
     pub fn open(db_path: PathBuf, relayer_enabled: bool) -> Result<AppState, StateError> {
         store::init(&db_path).map_err(|e| StateError(e.to_string()))?;
+        crate::watcher::init(&db_path).map_err(|e| StateError(e.to_string()))?;
         let (mode_json, history_count) = store::load_current(&db_path).map_err(|e| StateError(e.to_string()))?;
         let mode_value = crate::json::parse(&mode_json).map_err(StateError)?;
         let mode = dto::parse_mode(&mode_value).map_err(|e| StateError(e.to_string()))?;
-        Ok(AppState { db_path, relayer_enabled, mode, history_count })
+        Ok(AppState { db_path, relayer_enabled, relay: relay::RelayShared::default(), mode, history_count })
+    }
+
+    /// Current `core_model::ClientMode` — `watcher.rs`'s `ChallengeRegistered`
+    /// replay reads this through the same pipeline `post_action` uses,
+    /// never a second copy of the state machine.
+    pub(crate) fn mode(&self) -> ClientMode {
+        self.mode
+    }
+
+    /// Set after a successful `core_model::step` + `store::append`, bumping
+    /// `history_count` exactly the way `post_action` does inline.
+    pub(crate) fn set_mode(&mut self, mode: ClientMode) {
+        self.mode = mode;
+        self.history_count += 1;
     }
 }
 
@@ -49,11 +66,33 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
         ("GET", "/health") => health(state),
         ("GET", "/state") => get_state(state),
         ("POST", "/action") => post_action(state, &request.body),
-        ("GET", "/fees") => fees(state),
-        ("POST", "/relay") => relay(state),
+        ("GET", "/fees") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                relay::fees(&mut state.relay)
+            }
+        }
+        ("POST", "/relay") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                relay::relay(&mut state.relay, &request.body)
+            }
+        }
+        ("POST", "/watcher/ingest-block") => crate::watcher::ingest_block(state, &request.body),
+        ("GET", "/v1/logs") => crate::watcher::get_logs(state, &request.query),
+        ("GET", "/watchtower/responses") => crate::watcher::get_watchtower_responses(state),
         ("POST", "/backup/export") => crate::routes::backup_export(&request.body),
         ("POST", "/backup/restore") => crate::routes::backup_restore(&request.body),
         ("POST", "/contracts/deposit-binding") => crate::routes::deposit_binding(&request.body),
+        _ if request.method == "GET" && request.path.starts_with("/status/") => {
+            if state.relayer_enabled {
+                relay::status(&state.relay, &request.path)
+            } else {
+                relayer_disabled()
+            }
+        }
         _ => Response::json(404, Value::obj(vec![("error", Value::String("not_found".to_string()))]).to_json()),
     }
 }
@@ -129,31 +168,6 @@ fn post_action(state: &mut AppState, body: &[u8]) -> Response {
     Response::json(status, body.to_json())
 }
 
-/// AC-009: the relayer is disabled by default, and while disabled these
-/// routes report `404`/disabled rather than any relayer behavior — Stage 0
-/// scopes the relayer itself out (docs/process.md's browser end-goal is
-/// shield -> yield -> settle -> unshield), so "enabled" is a trivial static
-/// stub, never a real fee schedule or submission pipeline.
-fn fees(state: &AppState) -> Response {
-    if !state.relayer_enabled {
-        return relayer_disabled();
-    }
-    Response::json(200, Value::obj(vec![("fees", Value::Array(Vec::new()))]).to_json())
-}
-
-fn relay(state: &AppState) -> Response {
-    if !state.relayer_enabled {
-        return relayer_disabled();
-    }
-    Response::json(
-        200,
-        Value::obj(vec![
-            ("accepted", Value::Bool(false)),
-            ("error", Value::String("relayer_not_implemented_in_stage0".to_string())),
-        ])
-        .to_json(),
-    )
-}
 
 fn relayer_disabled() -> Response {
     Response::json(404, Value::obj(vec![("error", Value::String("relayer_disabled".to_string()))]).to_json())
@@ -188,7 +202,10 @@ mod tests {
     }
 
     fn req(method: &str, path: &str, body: &str) -> Request {
-        Request { method: method.to_string(), path: path.to_string(), body: body.as_bytes().to_vec() }
+        let mut parts = path.splitn(2, '?');
+        let p = parts.next().unwrap_or("").to_string();
+        let q = parts.next().unwrap_or("").to_string();
+        Request { method: method.to_string(), path: p, query: q, body: body.as_bytes().to_vec() }
     }
 
     #[test]

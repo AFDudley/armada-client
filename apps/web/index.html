@@ -49,6 +49,56 @@
       </div>
     </div>
 
+    <h2>Backup</h2>
+    <div class="steps">
+      <div>
+        <label for="backup-passphrase">Passphrase</label>
+        <input id="backup-passphrase" type="password" size="32" />
+      </div>
+      <div>
+        <label for="backup-root-secret">Root secret (hex)</label>
+        <input id="backup-root-secret" type="text" size="64" />
+        <label for="backup-creation-block">Creation block</label>
+        <input id="backup-creation-block" type="number" value="0" min="0" />
+        <button id="btn-backup-export" type="button">Export backup</button>
+      </div>
+      <div>
+        <button id="btn-backup-restore" type="button">Restore from exported backup</button>
+      </div>
+    </div>
+    <pre id="backup-envelope"></pre>
+
+    <h2>Logs</h2>
+    <div class="steps">
+      <div>
+        <label for="logs-from-block">From block</label>
+        <input id="logs-from-block" type="number" min="0" />
+        <label for="logs-to-block">To block</label>
+        <input id="logs-to-block" type="number" min="0" />
+        <label for="logs-contract">Contract</label>
+        <input id="logs-contract" type="text" size="24" />
+        <button id="btn-logs-refresh" type="button">Refresh logs</button>
+      </div>
+    </div>
+    <pre id="logs-output"></pre>
+
+    <h2>Watchtower</h2>
+    <div class="steps">
+      <div>
+        <button id="btn-watchtower-refresh" type="button">Refresh watchtower responses</button>
+      </div>
+    </div>
+    <pre id="watchtower-output"></pre>
+
+    <h2>Relayer fees</h2>
+    <div class="steps">
+      <div>
+        <button id="btn-fees-refresh" type="button">Refresh fee quote</button>
+      </div>
+    </div>
+    <pre id="fees-output"></pre>
+
+
     <h2>Log</h2>
     <pre id="log"></pre>
 

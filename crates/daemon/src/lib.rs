@@ -11,9 +11,17 @@
 pub mod dto;
 pub mod http;
 pub mod json;
+pub mod relay;
 pub mod routes;
 pub mod server;
 pub mod store;
+pub mod watcher;
+
+/// Re-exported so sibling `tests/` binaries (which are their own crate,
+/// `use armada_daemon::{core_model, dto}`) can reach the pure core's types
+/// without a new `[dev-dependencies]` entry — `core-model` is already a
+/// normal dependency of this crate (see `Cargo.toml`).
+pub use core_model;
 
 use std::net::TcpListener;
 use std::path::PathBuf;

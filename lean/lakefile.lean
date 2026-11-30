@@ -6,3 +6,7 @@ package armada_client where
 
 @[default_target]
 lean_lib ArmadaClient where
+
+@[default_target]
+lean_exe conformance where
+  root := `ArmadaClient.Conformance
