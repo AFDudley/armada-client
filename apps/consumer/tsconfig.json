@@ -2,12 +2,15 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "src",
-    "outDir": "dist"
+    "outDir": "dist",
+    "jsx": "react-jsx",
+    "skipLibCheck": true
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
   "references": [
     { "path": "../../packages/core" },
     { "path": "../../packages/ui" },
-    { "path": "../../packages/custody" }
+    { "path": "../../packages/custody" },
+    { "path": "../../packages/enclave-module" }
   ]
 }

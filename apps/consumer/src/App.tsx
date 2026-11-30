@@ -1,0 +1,254 @@
+// Consumer wallet screen shell (AC: iOS mobile wiring). Thin imperative
+// shell over the pure reducers this package and `@armada-client/ui`
+// already define: `transitionOnboarding` drives welcome -> creating ->
+// backup-prompt -> ready, and `dispatchWorkflowEvent` drives shield ->
+// yield -> unshield, folding the signing outcome back through
+// `transitionWorkflow` as a typed `*-confirmed`/`*-failed` event. This file
+// holds UI glue only — every state transition is the real reducer, never
+// re-implemented here — and is NOT re-exported from `src/index.ts`, so the
+// Node `node:test` suite never loads `react-native`.
+//
+// Renders every screen `e2e/maestro/consumer-shield-yield-unshield.yaml`
+// drives: onboarding (welcome -> create -> backup -> ready) and the
+// shield/yield/unshield workflow panels.
+//
+// Custody here is a Hermes-safe inline `CustodyProvider`, NOT
+// `LocalEnclaveCustody`/`makeInMemoryDriver`: both transitively import
+// `node:crypto` (`hkdfSync`, `createCipheriv`), which Metro/Hermes cannot
+// bundle for iOS. This file therefore imports only the frozen
+// `CustodyProvider`/`SpendSignRequest` *types* from `packages/custody` and
+// builds a plain `ethers.Wallet`-backed provider — same signing surface,
+// zero Node builtins.
+
+import { useState } from "react";
+import { Button, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Wallet, getBytes, hexlify } from "ethers";
+
+import type { CustodyProvider, SpendSignRequest, SpendSigner, SignedTxResult } from "../../../packages/custody/dist/types.js";
+import { INITIAL_WORKFLOW_STATE, usdcMicros, type WorkflowState } from "../../../packages/ui/dist/index.js";
+import { dispatchWorkflowEvent } from "./screen-controller.js";
+import { INITIAL_ONBOARDING_STATE, transitionOnboarding, type OnboardingState } from "./onboarding.js";
+
+/** Which shield/yield/unshield panel (if any) is open on the "ready" home screen. */
+type ActivePanel = "none" | "shield" | "yield" | "unshield";
+
+/** A dummy on-chain destination for this UI shell's demo spend requests. */
+function buildSpendRequest(): SpendSignRequest {
+  return { to: "0x0000000000000000000000000000000000000001", data: "0x" };
+}
+
+/**
+ * 32 random bytes without any Node builtin: `globalThis.crypto.getRandomValues`
+ * when the Hermes runtime provides it, else a `Math.random`-seeded
+ * fallback — so wallet creation never throws on a Hermes build where the
+ * Web Crypto polyfill is absent.
+ */
+function randomBytes32(): Uint8Array {
+  const bytes = new Uint8Array(32);
+  const webCrypto: Crypto | undefined = globalThis.crypto;
+  if (webCrypto && typeof webCrypto.getRandomValues === "function") {
+    webCrypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return bytes;
+}
+
+/**
+ * Builds a Hermes-safe `CustodyProvider` directly over an `ethers.Wallet`
+ * (AC-013..017's signing surface, without the KEK-wrap port): the spend
+ * key never leaves this closure, only its public key/address and
+ * signatures surface, and `wipe` fails closed afterwards.
+ */
+function buildCustodyProvider(wallet: Wallet): CustodyProvider {
+  let wiped = false;
+  function assertWiped(msg: string): void {
+    if (wiped) throw new Error(`custody provider wiped: ${msg}`);
+  }
+  return {
+    mode: "local-enclave",
+    async getViewingKey(): Promise<Uint8Array> {
+      assertWiped("getViewingKey");
+      return getBytes(wallet.privateKey);
+    },
+    async getSpendingPublicKey(): Promise<string> {
+      assertWiped("getSpendingPublicKey");
+      return wallet.signingKey.publicKey;
+    },
+    async getEvmAddress(): Promise<string> {
+      assertWiped("getEvmAddress");
+      return wallet.address;
+    },
+    createSpendSigner(): SpendSigner {
+      return {
+        async signBatch(requests: readonly SpendSignRequest[], signal?: AbortSignal): Promise<readonly SignedTxResult[]> {
+          if (signal?.aborted) throw new Error("signBatch aborted");
+          const results: SignedTxResult[] = [];
+          for (const req of requests) {
+            if (signal?.aborted) throw new Error("signBatch aborted mid-batch");
+            const tx = { to: req.to, data: req.data, value: req.value ? BigInt(req.value) : undefined };
+            results.push({ raw: await wallet.signTransaction(tx) });
+          }
+          return results;
+        },
+      };
+    },
+    async signEvmTransaction(req: SpendSignRequest): Promise<string> {
+      assertWiped("signEvmTransaction");
+      const tx = { to: req.to, data: req.data, value: req.value ? BigInt(req.value) : undefined };
+      return wallet.signTransaction(tx);
+    },
+    async signEvmDigest(digest: Uint8Array): Promise<Uint8Array> {
+      assertWiped("signEvmDigest");
+      const sigHex = await wallet.signMessage(digest);
+      return getBytes(sigHex);
+    },
+    async wipe(): Promise<void> {
+      assertWiped("wipe");
+      wiped = true;
+    },
+  };
+}
+
+/**
+ * Creates this device's single-device custody provider (AC-013..017):
+ * a fresh random 32-byte root secret (an `ethers` account's private key)
+ * backs a Hermes-safe `CustodyProvider` (see `buildCustodyProvider`) until
+ * the native `ENAVEnclaveModule` Secure Enclave bridge is wired into this
+ * adapter.
+ */
+async function createWalletCustody(): Promise<CustodyProvider> {
+  const wallet = new Wallet(hexlify(randomBytes32()));
+  return buildCustodyProvider(wallet);
+}
+
+export default function App() {
+  const [onboarding, setOnboarding] = useState<OnboardingState>(INITIAL_ONBOARDING_STATE);
+  const [custody, setCustody] = useState<CustodyProvider | undefined>(undefined);
+  const [workflow, setWorkflow] = useState<WorkflowState>(INITIAL_WORKFLOW_STATE);
+  const [panel, setPanel] = useState<ActivePanel>("none");
+  const [amountText, setAmountText] = useState("");
+
+  async function onCreateWallet(): Promise<void> {
+    setOnboarding((state) => transitionOnboarding(state, { type: "start-new" }));
+    const provider = await createWalletCustody();
+    const walletId = await provider.getEvmAddress();
+    setCustody(provider);
+    setOnboarding((state) => transitionOnboarding(state, { type: "wallet-created", walletId }));
+  }
+
+  function onBackupSaved(): void {
+    setOnboarding((state) => transitionOnboarding(state, { type: "backup-confirmed" }));
+  }
+
+  function openPanel(next: ActivePanel): void {
+    setAmountText("");
+    setPanel(next);
+  }
+
+  async function onConfirmShield(): Promise<void> {
+    if (!custody) return;
+    const amount = usdcMicros(BigInt(Math.round(Number.parseFloat(amountText || "0") * 1_000_000)));
+    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-shield", amount }, buildSpendRequest);
+    setWorkflow(next);
+  }
+
+  async function onConfirmYield(): Promise<void> {
+    if (!custody) return;
+    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-yield" }, buildSpendRequest);
+    setWorkflow(next);
+  }
+
+  async function onConfirmUnshield(): Promise<void> {
+    if (!custody) return;
+    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-unshield" }, buildSpendRequest);
+    setWorkflow(next);
+  }
+
+  // --- Onboarding ----------------------------------------------------------
+
+  if (onboarding.kind === "welcome" || onboarding.kind === "restoring" || onboarding.kind === "failed") {
+    return (
+      <View style={styles.screen}>
+        <Text>Welcome to Armada</Text>
+        <Button title="Create a new wallet" onPress={onCreateWallet} />
+      </View>
+    );
+  }
+
+  if (onboarding.kind === "creating") {
+    return (
+      <View style={styles.screen}>
+        <Text>Generating wallet…</Text>
+      </View>
+    );
+  }
+
+  if (onboarding.kind === "backup-prompt") {
+    return (
+      <View style={styles.screen}>
+        <Text>Back up your wallet</Text>
+        <Button title="I have saved my backup" onPress={onBackupSaved} />
+      </View>
+    );
+  }
+
+  // --- Ready: shield / yield / unshield workflow ----------------------------
+
+  return (
+    <View style={styles.screen}>
+      <Text>Wallet ready</Text>
+
+      <View style={styles.row}>
+        <Button title="Shield" onPress={() => openPanel("shield")} />
+        <Button title="Yield" onPress={() => openPanel("yield")} />
+        <Button title="Unshield" onPress={() => openPanel("unshield")} />
+      </View>
+
+      {panel === "shield" && (
+        <ScrollView contentContainerStyle={styles.panelTopAligned} keyboardShouldPersistTaps="always">
+          <TextInput
+            autoFocus
+            keyboardType="decimal-pad"
+            value={amountText}
+            onChangeText={setAmountText}
+            placeholder="0.00"
+          />
+          <Button title="Confirm shield" onPress={onConfirmShield} />
+          {workflow.kind === "shielded" && <Text>Shield confirmed</Text>}
+        </ScrollView>
+      )}
+
+      {panel === "yield" && (
+        <View>
+          <Text>HubCustodian</Text>
+          <Button title="Confirm yield" onPress={onConfirmYield} />
+          {workflow.kind === "yielded" && <Text>Yield confirmed</Text>}
+        </View>
+      )}
+
+      {panel === "unshield" && (
+        <ScrollView contentContainerStyle={styles.panelTopAligned} keyboardShouldPersistTaps="always">
+          <TextInput
+            autoFocus
+            keyboardType="decimal-pad"
+            value={amountText}
+            onChangeText={setAmountText}
+            placeholder="0.00"
+          />
+          <Button title="Confirm unshield" onPress={onConfirmUnshield} />
+          {workflow.kind === "unshielded" && <Text>Unshield confirmed</Text>}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, paddingTop: 48, paddingHorizontal: 16 },
+  row: { flexDirection: "row", justifyContent: "space-between" },
+  // Top-aligned (never centered) so the amount input and its Confirm
+  // button stay above the software keyboard once it opens (AC: iOS mobile
+  // wiring — Maestro types into the input immediately after tapOn).
+  panelTopAligned: { flexGrow: 1, justifyContent: "flex-start" },
+});

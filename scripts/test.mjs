@@ -2848,6 +2848,250 @@ function runVerifyMobile() {
   process.exit(r.status === null ? 1 : r.status);
 }
 
+// Stage 3 (S3-1) iOS mobile wiring oracle (pebble arc-583): Expo 54 / RN
+// 0.81 `apps/consumer` / `apps/institutional` shells, Hermes-safe MPC
+// custody (`packages/custody/src/mpc-quorum.ts`), and the
+// `packages/enclave-module` native iOS podspec/plugin/autolinking schema.
+//
+// `node scripts/test.mjs --verify-ios-app-wiring` prints one flat JSON
+// object (`ok`, `consumer_expo_ok`, `institutional_expo_ok`,
+// `enclave_module_ios_ok`, `mpc_hermes_safe_ok`) and exits 0 only when
+// every check passed — exactly like `scripts/verify-mobile.mjs`, a step
+// this oracle could not run (a missing `tsc`, an unresolvable plugin)
+// counts as that check's own field failing, never `true` by default.
+
+function tscBinPath(cwd) {
+  return join(cwd, "node_modules/.bin/tsc");
+}
+
+/** Runs `tsc -b <projectPath>` with piped stdio (so stdout carries only this oracle's final JSON line); `false` on a missing toolchain or non-zero exit. */
+function runPipedTscBuild(cwd, projectPath) {
+  const tsc = tscBinPath(cwd);
+  if (!existsSync(tsc)) return false;
+  const r = spawnSync(tsc, ["-b", projectPath], { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  if (r.status !== 0) {
+    process.stderr.write(`[verify-ios-app-wiring] tsc -b ${projectPath} failed:\n${r.stdout}${r.stderr}\n`);
+  }
+  return r.status === 0;
+}
+
+/** Runs one `.test.ts` file via `tsx --test` with piped stdio; `false` on a missing toolchain, a missing file, or a non-zero exit. */
+function runPipedTscTestFile(cwd, testFile) {
+  const tsx = join(cwd, "node_modules/.bin/tsx");
+  const abs = join(cwd, testFile);
+  if (!existsSync(tsx) || !existsSync(abs)) return false;
+  const r = spawnSync(tsx, ["--test", abs], { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  if (r.status !== 0) {
+    process.stderr.write(`[verify-ios-app-wiring] tests in ${testFile} failed:\n${r.stdout}${r.stderr}\n`);
+  }
+  return r.status === 0;
+}
+
+/** `mpc_hermes_safe_ok`: zero `node:*` imports and zero `Buffer` in `mpc-quorum.ts`, plus its own `node:test` suite passing (piped stdio). */
+function checkMpcHermesSafe(cwd) {
+  const srcPath = join(cwd, "packages/custody/src/mpc-quorum.ts");
+  if (!existsSync(srcPath)) return false;
+  const source = readFileSync(srcPath, "utf8");
+  const zeroNodeImports = !/(?:from\s+|require\()\s*["']node:[a-z0-9/_-]+["']/i.test(source);
+  const zeroBuffer = !/\bBuffer\b/.test(source);
+  const built = runPipedTscBuild(cwd, "packages/custody");
+  const tested = runPipedTscTestFile(cwd, "packages/custody/test/mpc-quorum.test.ts");
+  return zeroNodeImports && zeroBuffer && built && tested;
+}
+
+/** Validates `expo-module.config.json`'s Expo 54 schema: `platforms` names `apple`/`android`/`web`, `apple.modules` names `ENAVEnclaveModule`, `android.modules` names the Kotlin module, and the invalid legacy `p` key is gone. */
+function checkExpoModuleConfigSchema(cwd) {
+  const configPath = join(cwd, "packages/enclave-module/expo-module.config.json");
+  if (!existsSync(configPath)) return false;
+  let config;
+  try {
+    config = JSON.parse(readFileSync(configPath, "utf8"));
+  } catch {
+    return false;
+  }
+  const platformsOk =
+    Array.isArray(config.platforms) && ["apple", "android", "web"].every((p) => config.platforms.includes(p));
+  const appleOk = Array.isArray(config.apple?.modules) && config.apple.modules.includes("ENAVEnclaveModule");
+  const androidOk =
+    Array.isArray(config.android?.modules) && config.android.modules.includes("com.armada.enclave.EnclaveModule");
+  const noLegacyKeyOk = !("p" in config);
+  return platformsOk && appleOk && androidOk && noLegacyKeyOk;
+}
+
+/** Structural check: `ArmadaEnclaveModule.podspec` names every field the pebble requires (name, iOS 15.1, Swift 5.9, static framework, `ExpoModulesCore` dependency, source files glob, `DEFINES_MODULE`). */
+function checkEnclavePodspec(cwd) {
+  const podspecPath = join(cwd, "packages/enclave-module/ios/ArmadaEnclaveModule.podspec");
+  if (!existsSync(podspecPath)) return false;
+  const text = readFileSync(podspecPath, "utf8");
+  return (
+    /s\.name\s*=\s*'ArmadaEnclaveModule'/.test(text) &&
+    /:ios\s*=>\s*'15\.1'/.test(text) &&
+    /s\.swift_version\s*=\s*'5\.9'/.test(text) &&
+    /s\.static_framework\s*=\s*true/.test(text) &&
+    /s\.dependency\s*'ExpoModulesCore'/.test(text) &&
+    /s\.source_files\s*=\s*'\*\*\/\*\.\{h,m,swift\}'/.test(text) &&
+    /DEFINES_MODULE'\s*=>\s*'YES'/.test(text)
+  );
+}
+
+/** Structural check: `EnclaveModule.swift` defines `ENAVEnclaveModule: Module` named `ArmadaEnclave`, wrapping `SecureEnclaveKeyWrap`'s wrap/unwrap/destroyKey and `AppAttestPeer`'s getAttestation — and leaves both standalone-compilable files themselves untouched (this oracle only reads them). */
+function checkEnclaveSwiftModule(cwd) {
+  const swiftPath = join(cwd, "packages/enclave-module/ios/EnclaveModule.swift");
+  const seKeyWrapPath = join(cwd, "packages/enclave-module/ios/SEKeyWrap.swift");
+  const appAttestPath = join(cwd, "packages/enclave-module/ios/AppAttestPeer.swift");
+  if (!existsSync(swiftPath) || !existsSync(seKeyWrapPath) || !existsSync(appAttestPath)) return false;
+  const text = readFileSync(swiftPath, "utf8");
+  return (
+    /import ExpoModulesCore/.test(text) &&
+    /public final class ENAVEnclaveModule\s*:\s*Module/.test(text) &&
+    /Name\("ArmadaEnclave"\)/.test(text) &&
+    /"wrap"/.test(text) &&
+    /"unwrap"/.test(text) &&
+    /"destroyKey"/.test(text) &&
+    /"getAttestation"/.test(text) &&
+    /SecureEnclaveKeyWrap/.test(text) &&
+    /AppAttestPeer/.test(text)
+  );
+}
+
+/** `app.plugin.js` resolves as a real function through `@expo/config-plugins`' own plugin resolver (never a hand-rolled parallel check), against both app roots' `plugins: ["@armada-client/enclave-module"]` reference. */
+async function checkEnclaveAppPlugin(cwd) {
+  const pluginPath = join(cwd, "packages/enclave-module/app.plugin.js");
+  if (!existsSync(pluginPath)) return false;
+  try {
+    const { resolveConfigPluginFunctionWithInfo } = await import(
+      "@expo/config-plugins/build/utils/plugin-resolver.js"
+    );
+    const consumerResolved = resolveConfigPluginFunctionWithInfo(
+      join(cwd, "apps/consumer"),
+      "@armada-client/enclave-module",
+    );
+    const institutionalResolved = resolveConfigPluginFunctionWithInfo(
+      join(cwd, "apps/institutional"),
+      "@armada-client/enclave-module",
+    );
+    return typeof consumerResolved.plugin === "function" && typeof institutionalResolved.plugin === "function";
+  } catch {
+    return false;
+  }
+}
+
+async function checkEnclaveModuleIos(cwd) {
+  const schemaOk = checkExpoModuleConfigSchema(cwd);
+  const podspecOk = checkEnclavePodspec(cwd);
+  const swiftOk = checkEnclaveSwiftModule(cwd);
+  const pluginOk = await checkEnclaveAppPlugin(cwd);
+  return schemaOk && podspecOk && swiftOk && pluginOk;
+}
+
+/** `true` iff every one of `labels` appears verbatim somewhere in `source`. */
+function sourceCoversLabels(source, labels) {
+  return labels.every((label) => source.includes(label));
+}
+
+const CONSUMER_MAESTRO_LABELS = [
+  "Welcome to Armada",
+  "Create a new wallet",
+  "Generating wallet",
+  "Back up your wallet",
+  "I have saved my backup",
+  "Wallet ready",
+  "Shield",
+  "Confirm shield",
+  "Shield confirmed",
+  "Yield",
+  "HubCustodian",
+  "Confirm yield",
+  "Yield confirmed",
+  "Unshield",
+  "Confirm unshield",
+  "Unshield confirmed",
+];
+
+const INSTITUTIONAL_MAESTRO_LABELS = [
+  "Institutional",
+  "Enroll as Hardened Co-Signer",
+  "Titan M2 attestation",
+  "Verify attestation",
+  "Attestation verified",
+  "Start DKG",
+  "DKG round 1",
+  "DKG round 2",
+  "DKG complete",
+  "Approval queue",
+  "Pending approval",
+  "Approve",
+  "Approved",
+  "Settings",
+  "Change co-signer quorum",
+  "Confirm quorum change",
+  "Share epoch incremented",
+  "Stale epoch rejected",
+];
+
+/** `@expo/config/build/paths/paths.js`'s real `resolveEntryPoint` resolves `projectDir` to its `index.js`. */
+async function checkResolvesToIndexJs(cwd, projectDir) {
+  try {
+    const { resolveEntryPoint } = await import("@expo/config/build/paths/paths.js");
+    const resolved = resolveEntryPoint(join(cwd, projectDir));
+    return resolved === join(cwd, projectDir, "index.js");
+  } catch {
+    return false;
+  }
+}
+
+/** `@expo/config`'s real `getConfig` resolves `projectDir` to `bundleId`, which only succeeds once its `plugins: ["@armada-client/enclave-module"]` entry resolves and runs. */
+async function checkGetConfigResolves(cwd, projectDir, bundleId) {
+  try {
+    const { getConfig } = await import("@expo/config");
+    const { exp } = getConfig(join(cwd, projectDir), { skipSDKVersionRequirement: true });
+    return exp.ios?.bundleIdentifier === bundleId && exp.android?.package === bundleId;
+  } catch {
+    return false;
+  }
+}
+
+async function checkConsumerExpo(cwd) {
+  const built = runPipedTscBuild(cwd, "apps/consumer");
+  const entryOk = await checkResolvesToIndexJs(cwd, "apps/consumer");
+  const configOk = await checkGetConfigResolves(cwd, "apps/consumer", "com.armadaclient.consumer");
+  const appTsxPath = join(cwd, "apps/consumer/src/App.tsx");
+  const labelsOk =
+    existsSync(appTsxPath) && sourceCoversLabels(readFileSync(appTsxPath, "utf8"), CONSUMER_MAESTRO_LABELS);
+  return built && entryOk && configOk && labelsOk;
+}
+
+async function checkInstitutionalExpo(cwd) {
+  const built = runPipedTscBuild(cwd, "apps/institutional");
+  const entryOk = await checkResolvesToIndexJs(cwd, "apps/institutional");
+  const configOk = await checkGetConfigResolves(cwd, "apps/institutional", "com.armadaclient.institutional");
+  const appTsxPath = join(cwd, "apps/institutional/src/App.tsx");
+  const labelsOk =
+    existsSync(appTsxPath) && sourceCoversLabels(readFileSync(appTsxPath, "utf8"), INSTITUTIONAL_MAESTRO_LABELS);
+  return built && entryOk && configOk && labelsOk;
+}
+
+function runVerifyIosAppWiring() {
+  return (async () => {
+    const cwd = process.cwd();
+    const mpc_hermes_safe_ok = checkMpcHermesSafe(cwd);
+    const enclave_module_ios_ok = await checkEnclaveModuleIos(cwd);
+    const consumer_expo_ok = await checkConsumerExpo(cwd);
+    const institutional_expo_ok = await checkInstitutionalExpo(cwd);
+    const ok = mpc_hermes_safe_ok && enclave_module_ios_ok && consumer_expo_ok && institutional_expo_ok;
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        consumer_expo_ok,
+        institutional_expo_ok,
+        enclave_module_ios_ok,
+        mpc_hermes_safe_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 // Stage 2 (S2-2): zero-Node standalone Rust `armada-daemon` production
 // release oracle. Builds the real tarball via
 // `scripts/package-rust-linux.mjs`, extracts it with the pure-JS ustar
@@ -3298,6 +3542,9 @@ if (args.includes("--verify-node-pin")) {
 if (args.includes("verify-mobile") || args.includes("--verify-mobile")) {
   runVerifyMobile();
 }
+if (args.includes("--verify-ios-app-wiring")) {
+  runVerifyIosAppWiring();
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -3319,7 +3566,8 @@ if (
   !args.includes("--verify-production-pack") &&
   !args.includes("--verify-node-pin") &&
   !args.includes("verify-mobile") &&
-  !args.includes("--verify-mobile")
+  !args.includes("--verify-mobile") &&
+  !args.includes("--verify-ios-app-wiring")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

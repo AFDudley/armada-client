@@ -21,6 +21,19 @@ distinct values, not free-text reasons.
     (kSecAttrAccessibleWhenUnlockedThisDeviceOnly) with a fail-closed
     biometric/passcode gate (AC-014, AC-015).
   - `AppAttestPeer.swift` — optional iOS peer attestation (DCAppAttestService).
+  - `EnclaveModule.swift` — `ENAVEnclaveModule: Module` (Expo Modules
+    `Name("ArmadaEnclave")`, pebble arc-583): the imperative shell bridging
+    `wrap`/`unwrap`/`destroyKey` (`SecureEnclaveKeyWrap`, `SEKeyWrap.swift`)
+    and `getAttestation` (`AppAttestPeer`, `AppAttestPeer.swift`) to
+    JavaScript, one handle per `keyId`. Leaves both of those files
+    untouched/standalone-compilable.
+  - `ArmadaEnclaveModule.podspec` — iOS 15.1, Swift 5.9, static framework,
+    `ExpoModulesCore` dependency (pebble arc-583).
+- `app.plugin.js` — the Expo config-plugin entrypoint `apps/consumer` and
+  `apps/institutional`'s `app.json` `plugins: ["@armada-client/enclave-module"]`
+  entry resolves to (`@expo/config-plugins`'s resolver loads it with
+  `require()`; see `expo-module.config.json`'s `apple.modules: ["ENAVEnclaveModule"]`
+  / `android.modules` for the autolinked native classes).
 - `src/`:
   - `types.ts` — `NativeEnclaveDriver`, `EnclaveWrapResult`,
     `GrapheneAttestation`, `GrapheneAttestationPolicy`,
@@ -46,3 +59,9 @@ uses only Node 18 `node:crypto` for the in-memory driver.
 five checks (native files, wrap round-trip, fail-closed auth, attestation
 verifier, and the composite), printing
 `{ ok, native_files_ok, wrap_ok, auth_fail_closed_ok, attestation_ok }`.
+
+`node scripts/test.mjs --verify-ios-app-wiring` (pebble arc-583) validates
+`expo-module.config.json`'s Expo 54 schema, `ArmadaEnclaveModule.podspec`,
+`EnclaveModule.swift`, and `app.plugin.js` resolving as a real function
+through `@expo/config-plugins`'s own resolver as part of that oracle's
+`enclave_module_ios_ok`.

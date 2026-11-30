@@ -1,9 +1,8 @@
 {
   "name": "EnclaveModule",
-  "platforms": ["android", "ios", "web"],
-  "ios": {
-    "modules": ["ENAVEnclaveModule"],
-    "p": { "ios": ["Swift"] }
+  "platforms": ["apple", "android", "web"],
+  "apple": {
+    "modules": ["ENAVEnclaveModule"]
   },
   "android": {
     "modules": ["com.armada.enclave.EnclaveModule"]

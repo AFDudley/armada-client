@@ -11,8 +11,15 @@
 // `createSpendSigner().signBatch` members therefore always refuse with a
 // typed error on this provider. The real release path is `signSpendIntent`,
 // which requires a full quorum's worth of fresh-epoch partial signatures.
+//
+// Hermes-safe (iOS mobile wiring, pebble arc-583): zero `node:*` imports.
+// Every SHA-256 digest below is computed via `ethers`'s `sha256`/`concat`
+// over byte arrays assembled with `getBytes`/`toUtf8Bytes` — streaming a
+// hash over N byte strings and hashing their concatenation are the same
+// SHA-256 digest, so this stays byte-identical to the Rust co-signer and to
+// the previous `node:crypto` implementation.
 
-import { createHash } from "node:crypto";
+import { concat, getBytes, sha256, toUtf8Bytes } from "ethers";
 import {
   AbortedError,
   AttestationRejectedError,
@@ -117,13 +124,12 @@ export function aggregatePartialSignatures(
     if (a.member !== b.member) return a.member < b.member ? -1 : 1;
     return compareBytes(a.payload, b.payload);
   });
-  const hash = createHash("sha256");
-  hash.update(Buffer.from("mpc-agg-v1", "ascii"));
+  const parts: Uint8Array[] = [toUtf8Bytes("mpc-agg-v1")];
   for (const sig of sorted) {
-    hash.update(Buffer.from(sig.member, "utf8"));
-    hash.update(Buffer.from(sig.payload));
+    parts.push(toUtf8Bytes(sig.member));
+    parts.push(getBytes(sig.payload));
   }
-  return new Uint8Array(hash.digest());
+  return getBytes(sha256(concat(parts)));
 }
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
@@ -164,19 +170,20 @@ export function computeSpendIntentDigest(ctx: SpendIntentContext): Uint8Array {
   if (ctx.nullifiers.length > 0xffff) throw new RangeError("nullifiers count must be <= 65535");
   if (ctx.commitmentsOut.length > 255) throw new RangeError("commitmentsOut count must be <= 255");
 
-  const hash = createHash("sha256");
-  hash.update(Buffer.from("mpc-intent-v1", "ascii"));
   const nLen = ctx.nullifiers.length;
-  hash.update(Buffer.from([(nLen >> 8) & 0xff, nLen & 0xff]));
-  for (const n of ctx.nullifiers) hash.update(Buffer.from(n));
-  hash.update(Buffer.from([ctx.commitmentsOut.length & 0xff]));
-  for (const c of ctx.commitmentsOut) hash.update(Buffer.from(c));
-  hash.update(Buffer.from(ctx.merkleRoot));
-  hash.update(Buffer.from([ctx.boundParams.length & 0xff]));
-  hash.update(Buffer.from(ctx.boundParams));
-  hash.update(Buffer.from([ctx.commitmentCiphertext.length & 0xff]));
-  hash.update(Buffer.from(ctx.commitmentCiphertext));
-  return new Uint8Array(hash.digest());
+  const parts: Uint8Array[] = [
+    toUtf8Bytes("mpc-intent-v1"),
+    Uint8Array.of((nLen >> 8) & 0xff, nLen & 0xff),
+  ];
+  for (const n of ctx.nullifiers) parts.push(getBytes(n));
+  parts.push(Uint8Array.of(ctx.commitmentsOut.length & 0xff));
+  for (const c of ctx.commitmentsOut) parts.push(getBytes(c));
+  parts.push(getBytes(ctx.merkleRoot));
+  parts.push(Uint8Array.of(ctx.boundParams.length & 0xff));
+  parts.push(getBytes(ctx.boundParams));
+  parts.push(Uint8Array.of(ctx.commitmentCiphertext.length & 0xff));
+  parts.push(getBytes(ctx.commitmentCiphertext));
+  return getBytes(sha256(concat(parts)));
 }
 
 function assertLen32(bytes: Uint8Array, label: string): void {

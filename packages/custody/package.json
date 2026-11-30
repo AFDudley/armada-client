@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./mpc-quorum": {
+      "types": "./dist/mpc-quorum.d.ts",
+      "default": "./dist/mpc-quorum.js"
     }
   }
 }

@@ -35,8 +35,14 @@ it depends on, plus the `LocalEnclaveCustody`, `WebWalletCustody`, and
   secret or identifying material in logs or error strings (AC-018).
 
 The package imports core via relative path `../../core/dist/index.js` and
-references `../core` in its tsconfig; it uses `ethers` (a root dep) for
-secp256k1 / EVM address derivation, and `node:crypto` for SHA-256 digests.
+references `../core` in its tsconfig. `local-enclave.ts`/`web-wallet.ts` use
+`ethers` (a root dep) for secp256k1 / EVM address derivation and
+`node:crypto` for SHA-256/HKDF; `mpc-quorum.ts` is Hermes-safe (iOS mobile
+wiring, pebble arc-583) — it computes every SHA-256 digest via `ethers`'s
+`sha256`/`concat`/`getBytes`/`toUtf8Bytes`, zero `node:*` imports, so the
+institutional app can import it directly (`./dist/mpc-quorum.js`, also
+exported as the `./mpc-quorum` subpath) without pulling `node:crypto` into
+the Hermes bundle through `index.js`.
 
 `node scripts/test.mjs --verify-custody` builds the package and exercises all
 six checks, printing
