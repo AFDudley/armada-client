@@ -1,0 +1,108 @@
+{
+  "id": "derived-arc-f9c",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a toolchain verifies a runtime-version then the toolchain reports a result.\nWhat holds now? Describe the current, observed state. The Nix gate, .nvmrc, package.json, Dockerfiles, and packaging scripts pin Node 18.20.4 while Expo 54 and React Native 0.81 require Node 20 or newer.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The single Node version check reports ok equal to true, runtime_is_22_20_0 equal to true, single_node_pin_ok equal to true, and zero_node18_refs equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-node-pin returning JSON stdout with ok=true, runtime_is_22_20_0=true, single_node_pin_ok=true, and zero_node18_refs=true (exit 0). Preserve ALL existing --verify-* flags (including --verify-toolchain, --verify-daemon, --verify-native-enclave, --verify-production-pack, verify-mobile) and default npm run check. CRITICAL env_change_e2e RULE: make TWO separate commits on the worker branch \u2014 Commit 1 MUST touch ONLY Nix files (flake.nix, nix/pins.nix, nix/gate.nix, nix/CLAUDE.md; NO non-Nix files in Commit 1); Commit 2 updates .nvmrc, package.json, scripts/package-linux.mjs, stack/container-build/cerc-armada-client/{Dockerfile,Dockerfile.rust,build.sh}, stack/README.md, docs/SPEC.md, README.md, glossary.md, packages/invariants/test/CLAUDE.md, and scripts/test.mjs. Do NOT modify package-lock.json, Cargo.toml, Cargo.lock, or .exophial/invariants.ir.json. Commit 1 Nix wiring: DELETE node18 completely from nix/pins.nix (zero dual-Node coexistence!) and define 'nodejs = pkgs.nodejs_22;' (which evaluates to exact version 22.20.0 in the pinned nixpkgs ac62194c and is already cached in /nix/store); in nix/gate.nix replace pins.node18 with pins.nodejs in toolPaths and importNpmLock.buildNodeModules; in flake.nix export 'inherit (pins) nodejs agy omp aeneas;' (removing node18) and update the description string from 18.20.4 to 22.20.0. Commit 2 deliverables: (1) Update .nvmrc to '22.20.0' and package.json engines.node to '22.20.0'. (2) Update scripts/package-linux.mjs NODE_VERSION to '22.20.0' and NODE_BASE to 'https://nodejs.org/dist/v22.20.0/'. (3) Update stack/container-build/cerc-armada-client/{Dockerfile,Dockerfile.rust,build.sh} and stack/README.md from 18.20.4 to 22.20.0 (preserving Dockerfile.rust's zero-Node final runtime stage). (4) Update docs/SPEC.md, README.md, glossary.md, and packages/invariants/test/CLAUDE.md so 22.20.0 is the sole pinned Node version (historical docs/tasks/P1-*.md briefs may remain untouched). (5) Add --verify-node-pin to scripts/test.mjs (and guard default sweep with !args.includes('--verify-node-pin')) verifying: (a) process.versions.node === '22.20.0' (runtime_is_22_20_0=true), (b) .nvmrc, package.json engines.node, scripts/package-linux.mjs, stack/container-build/cerc-armada-client/Dockerfile.rust, stack/container-build/cerc-armada-client/Dockerfile, and nix/pins.nix all agree on the single pin 22.20.0 / pkgs.nodejs_22 (single_node_pin_ok=true), and (c) ZERO references to '18.20.4' or 'node18' exist in flake.nix, nix/, .nvmrc, package.json, scripts/, stack/, README.md, or docs/SPEC.md (zero_node18_refs=true).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) flake.nix, nix/pins.nix, nix/gate.nix, .nvmrc, package.json, scripts/package-linux.mjs, stack/, docs/SPEC.md, README.md, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new state-space types added.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce one single Node 22.20.0 pin across Nix, package.json, .nvmrc, scripts, and Dockerfiles with zero Node 18 coexistence.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No runtime boundary parsers changed.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Build Nix gate image cleanly with pkgs.nodejs_22 and pass all existing TypeScript/Rust/Lean checks.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run node scripts/test.mjs --verify-node-pin and npm run check inside the Nix gate.",
+  "restatement": "If a toolchain X1 verifies a runtime-version then the toolchain X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a toolchain X1 verifies a runtime-version then the toolchain X1 reports a result."
+    }
+  ],
+  "goal": "If a toolchain X1 verifies a runtime-version then the toolchain X1 reports a result.",
+  "acceptance_criteria": [
+    "If a toolchain X1 verifies a runtime-version then the toolchain X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a toolchain X1 verifies a runtime-version then the toolchain X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a toolchain X1 verifies a runtime-version then the toolchain X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a toolchain X1 verifies a runtime-version then the toolchain X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "runtime_is_22_20_0",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "single_node_pin_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "zero_node18_refs",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-node-pin"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "No new state-space types added."
+    },
+    {
+      "acceptance": "Enforce one single Node 22.20.0 pin across Nix, package.json, .nvmrc, scripts, and Dockerfiles with zero Node 18 coexistence.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_3",
+      "reason": "No runtime boundary parsers changed."
+    },
+    {
+      "acceptance": "Build Nix gate image cleanly with pkgs.nodejs_22 and pass all existing TypeScript/Rust/Lean checks.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run node scripts/test.mjs --verify-node-pin and npm run check inside the Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-001",
+    "AC-002"
+  ]
+}
