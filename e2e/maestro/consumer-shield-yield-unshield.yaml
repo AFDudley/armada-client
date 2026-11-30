@@ -1,0 +1,38 @@
+appId: com.armadaclient.consumer
+name: consumer-shield-yield-unshield
+tags:
+  - consumer
+  - shield
+  - yield
+  - unshield
+---
+# Onboarding: create a new wallet and complete the encrypted-backup prompt
+# (AES-256-GCM, AC-019/AC-020) before the wallet is usable.
+- launchApp:
+    clearState: true
+- assertVisible: "Welcome to Armada"
+- tapOn: "Create a new wallet"
+- assertVisible:
+    text: ".*Generating wallet.*"
+    optional: true
+- assertVisible: "Back up your wallet"
+- tapOn: "I have saved my backup"
+- assertVisible: "Wallet ready"
+
+# Shield: deposit USDC into the shielded pool.
+- tapOn: "Shield"
+- inputText: "100.00"
+- tapOn: "Confirm shield"
+- assertVisible: "Shield confirmed"
+
+# Yield: route the shielded balance through the HubCustodian yield strategy.
+- tapOn: "Yield"
+- assertVisible: "HubCustodian"
+- tapOn: "Confirm yield"
+- assertVisible: "Yield confirmed"
+
+# Unshield: withdraw back out of the shielded pool.
+- tapOn: "Unshield"
+- inputText: "100.00"
+- tapOn: "Confirm unshield"
+- assertVisible: "Unshield confirmed"

@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "Armada Consumer",
+    "slug": "armada-client-consumer",
+    "version": "0.1.0",
+    "sdkVersion": "54.0.0",
+    "platforms": ["ios", "android"],
+    "jsEngine": "hermes",
+    "android": {
+      "package": "com.armadaclient.consumer",
+      "allowBackup": false
+    },
+    "ios": {
+      "bundleIdentifier": "com.armadaclient.consumer"
+    },
+    "plugins": ["@armada-client/enclave-module"]
+  }
+}

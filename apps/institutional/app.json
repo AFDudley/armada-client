@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "Armada Institutional",
+    "slug": "armada-client-institutional",
+    "version": "0.1.0",
+    "sdkVersion": "54.0.0",
+    "platforms": ["ios", "android"],
+    "jsEngine": "hermes",
+    "android": {
+      "package": "com.armadaclient.institutional",
+      "allowBackup": false
+    },
+    "ios": {
+      "bundleIdentifier": "com.armadaclient.institutional"
+    },
+    "plugins": ["@armada-client/enclave-module"]
+  }
+}

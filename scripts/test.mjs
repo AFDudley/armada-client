@@ -2708,6 +2708,18 @@ function runVerifyStage2Channels() {
   })();
 }
 
+// Stage 2 (S2-1) mobile shells (pebble arc-12a): the acceptance oracle lives in
+// `scripts/verify-mobile.mjs` (packages/ui, MpcQuorumCustody, apps/consumer,
+// apps/institutional, Maestro flows); this just forwards to it so
+// `node scripts/test.mjs verify-mobile` prints that oracle's flat JSON
+// verbatim and exits with its exit code.
+function runVerifyMobile() {
+  const r = spawnSync(process.execPath, [join(process.cwd(), "scripts/verify-mobile.mjs")], {
+    stdio: "inherit",
+  });
+  process.exit(r.status === null ? 1 : r.status);
+}
+
 if (process.argv.slice(2).includes("--verify-toolchain")) {
   verifyToolchain();
 }
@@ -2796,6 +2808,9 @@ if (args.includes("--verify-stage2-channels")) {
     process.exit(1);
   });
 }
+if (args.includes("verify-mobile") || args.includes("--verify-mobile")) {
+  runVerifyMobile();
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -2812,7 +2827,9 @@ if (
   !args.includes("--verify-stage0-e2e") &&
   !args.includes("--verify-stage1-rust") &&
   !args.includes("--verify-stage1-unified") &&
-  !args.includes("--verify-stage2-channels")
+  !args.includes("--verify-stage2-channels") &&
+  !args.includes("verify-mobile") &&
+  !args.includes("--verify-mobile")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

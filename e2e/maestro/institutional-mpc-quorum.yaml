@@ -1,0 +1,43 @@
+appId: com.armadaclient.institutional
+name: institutional-mpc-quorum
+tags:
+  - institutional
+  - dkg
+  - approval
+  - epoch-eviction
+---
+# Hardened Co-Signer enrollment: GrapheneOS Pixel Titan M2 attestation gate
+# (AC-025) must pass before Distributed Key Generation (DKG) starts.
+- launchApp:
+    clearState: true
+- assertVisible: "Institutional"
+- tapOn: "Enroll as Hardened Co-Signer"
+- assertVisible: "Titan M2 attestation"
+- tapOn: "Verify attestation"
+- assertVisible: "Attestation verified"
+
+# DKG: round1 (commitments) -> round2 (shares) -> complete (group public key).
+- tapOn: "Start DKG"
+- assertVisible: "DKG round 1"
+- assertVisible: "DKG round 2"
+- assertVisible: "DKG complete"
+
+# Operator proposes a spend intent; the Hardened Co-Signer sees it queued as
+# an approval card with a digest preview and the quorum's collected/threshold
+# progress (AC-021, AC-022, AC-023).
+- tapOn: "Approval queue"
+- assertVisible: "Pending approval"
+- assertVisible:
+    text: "[0-9]+ of [0-9]+"
+- tapOn: "Approve"
+- assertVisible: "Approved"
+
+# quorum_change epoch eviction: after a membership change, a stale-epoch
+# partial must never approve a card (AC-027).
+- tapOn: "Settings"
+- tapOn: "Change co-signer quorum"
+- tapOn: "Confirm quorum change"
+- assertVisible: "Share epoch incremented"
+- tapOn: "Approval queue"
+- tapOn: "Approve"
+- assertVisible: "Stale epoch rejected"
