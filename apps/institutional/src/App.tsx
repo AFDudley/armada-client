@@ -31,8 +31,11 @@ import {
   type ThresholdQuorumConfig,
   type VerifiedIntent,
 } from "../../../packages/custody/dist/mpc-quorum.js";
-import { EvictedMemberShareError, StaleShareEpochError } from "../../../packages/custody/dist/errors.js";
-import { HardenedCoSignerController, type ApprovalQueueEntry } from "./co-signer.js";
+import {
+  EvictedMemberShareError,
+  StaleShareEpochError,
+} from "../../../packages/custody/dist/errors.js";
+import { HardenedCoSignerController } from "./co-signer.js";
 import { proposeSpendIntent } from "./operator.js";
 
 type Screen = "home" | "attestation" | "queue" | "settings" | "confirmQuorum";
@@ -116,15 +119,24 @@ export default function App() {
   // Hardened Co-Signer; a locally-simulated Operator proposes the demo
   // spend intents this screen's approval queue walks.
   const custody = useRef(
-    new MpcQuorumCustody({ quorum: QUORUM, role: "hardened-co-signer", policy: POLICY, attestationPolicy: ATTESTATION_POLICY }),
+    new MpcQuorumCustody({
+      quorum: QUORUM,
+      role: "hardened-co-signer",
+      policy: POLICY,
+      attestationPolicy: ATTESTATION_POLICY,
+    }),
   ).current;
-  const operator = useRef(new MpcQuorumCustody({ quorum: QUORUM, role: "operator", policy: POLICY })).current;
+  const operator = useRef(
+    new MpcQuorumCustody({ quorum: QUORUM, role: "operator", policy: POLICY }),
+  ).current;
   const controller = useRef(new HardenedCoSignerController(custody)).current;
 
   // The intent-2 partials captured at `shareEpoch: 1`, kept around so the
   // post-`quorum_change` approve attempt below really does carry a stale
   // epoch (AC-027) — the same shape `co-signer.ts`'s own test suite uses.
-  const staleEpoch1Partials = useRef<readonly PartialSignature[] | undefined>(undefined);
+  const staleEpoch1Partials = useRef<readonly PartialSignature[] | undefined>(
+    undefined,
+  );
 
   function onVerifyAttestation(): void {
     controller.gateAttestation(passingAttestation());
@@ -132,7 +144,10 @@ export default function App() {
   }
 
   function onStartDkg(): void {
-    controller.dispatchDkg({ type: "start", participants: QUORUM.members.map((m) => m.id) });
+    controller.dispatchDkg({
+      type: "start",
+      participants: QUORUM.members.map((m) => m.id),
+    });
     controller.dispatchDkg({ type: "round1-complete" });
     controller.dispatchDkg({
       type: "round2-complete",
@@ -144,19 +159,37 @@ export default function App() {
     // intent-2's partials are captured now (current epoch) so the later
     // `quorum_change` genuinely evicts them (AC-021, AC-027).
     const proposal1 = proposeSpendIntent(operator, spendIntentCtx(1), INTENT);
-    controller.enqueue("intent-1", spendIntentCtx(1), proposal1.digest, INTENT, QUORUM.threshold);
+    controller.enqueue(
+      "intent-1",
+      spendIntentCtx(1),
+      proposal1.digest,
+      INTENT,
+      QUORUM.threshold,
+    );
     const proposal2 = proposeSpendIntent(operator, spendIntentCtx(11), INTENT);
-    controller.enqueue("intent-2", spendIntentCtx(11), proposal2.digest, INTENT, QUORUM.threshold);
+    controller.enqueue(
+      "intent-2",
+      spendIntentCtx(11),
+      proposal2.digest,
+      INTENT,
+      QUORUM.threshold,
+    );
     staleEpoch1Partials.current = freshPartials(QUORUM);
 
     setDkgComplete(true);
   }
 
-  async function onApprove(intentId: string, partials: readonly PartialSignature[]): Promise<void> {
+  async function onApprove(
+    intentId: string,
+    partials: readonly PartialSignature[],
+  ): Promise<void> {
     try {
       await controller.approve(intentId, partials);
     } catch (err) {
-      if (err instanceof StaleShareEpochError || err instanceof EvictedMemberShareError) {
+      if (
+        err instanceof StaleShareEpochError ||
+        err instanceof EvictedMemberShareError
+      ) {
         setStaleRejected(true);
         return;
       }
@@ -176,8 +209,13 @@ export default function App() {
     return (
       <View style={styles.screen}>
         <Text>Institutional</Text>
-        <Button title="Enroll as Hardened Co-Signer" onPress={() => setScreen("attestation")} />
-        {dkgComplete && <Button title="Approval queue" onPress={() => setScreen("queue")} />}
+        <Button
+          title="Enroll as Hardened Co-Signer"
+          onPress={() => setScreen("attestation")}
+        />
+        {dkgComplete && (
+          <Button title="Approval queue" onPress={() => setScreen("queue")} />
+        )}
         <Button title="Settings" onPress={() => setScreen("settings")} />
       </View>
     );
@@ -191,7 +229,9 @@ export default function App() {
         <Text>Titan M2 attestation</Text>
         <Button title="Verify attestation" onPress={onVerifyAttestation} />
         {attestationVerified && <Text>Attestation verified</Text>}
-        {attestationVerified && <Button title="Start DKG" onPress={onStartDkg} />}
+        {attestationVerified && (
+          <Button title="Start DKG" onPress={onStartDkg} />
+        )}
         {dkgComplete && (
           <View>
             <Text>DKG round 1</Text>
@@ -215,22 +255,33 @@ export default function App() {
         <Text>Pending approval</Text>
         {entry1 && (
           <Text>
-            {entry1.card.status === "approved" ? "Approved" : `${entry1.card.quorumProgress.collected} of ${entry1.card.quorumProgress.threshold}`}
+            {entry1.card.status === "approved"
+              ? "Approved"
+              : `${entry1.card.quorumProgress.collected} of ${entry1.card.quorumProgress.threshold}`}
           </Text>
         )}
         {entry2 && entry2.card.status === "pending" && (
           <Text>{`${entry2.card.quorumProgress.collected} of ${entry2.card.quorumProgress.threshold}`}</Text>
         )}
         {pending && pending.card.intentId === "intent-1" && (
-          <Button title="Approve" onPress={() => onApprove("intent-1", freshPartials(QUORUM))} />
+          <Button
+            title="Approve"
+            onPress={() => onApprove("intent-1", freshPartials(QUORUM))}
+          />
         )}
         {pending && pending.card.intentId === "intent-2" && (
           <Button
             title="Approve"
-            onPress={() => onApprove("intent-2", staleEpoch1Partials.current ?? freshPartials(QUORUM))}
+            onPress={() =>
+              onApprove(
+                "intent-2",
+                staleEpoch1Partials.current ?? freshPartials(QUORUM),
+              )
+            }
           />
         )}
         {staleRejected && <Text>Stale epoch rejected</Text>}
+        <Button title="Settings" onPress={() => setScreen("settings")} />
       </View>
     );
   }
@@ -241,7 +292,10 @@ export default function App() {
     return (
       <View style={styles.screen}>
         <Text>Settings</Text>
-        <Button title="Change co-signer quorum" onPress={() => setScreen("confirmQuorum")} />
+        <Button
+          title="Change co-signer quorum"
+          onPress={() => setScreen("confirmQuorum")}
+        />
       </View>
     );
   }
@@ -251,7 +305,9 @@ export default function App() {
       <Text>Settings</Text>
       <Button title="Confirm quorum change" onPress={onConfirmQuorumChange} />
       {epochIncremented && <Text>Share epoch incremented</Text>}
-      {epochIncremented && <Button title="Approval queue" onPress={() => setScreen("queue")} />}
+      {epochIncremented && (
+        <Button title="Approval queue" onPress={() => setScreen("queue")} />
+      )}
     </View>
   );
 }
