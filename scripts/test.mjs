@@ -1418,6 +1418,129 @@ function runVerifyEnclave() {
   })();
 }
 
+function parensBalanced(src) {
+  let depth = 0;
+  for (const ch of src) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+// Native enclave + workspace lockfile oracle (pebble arc-abf): the iOS
+// Swift (CryptoKit) and Android Kotlin (JCA) native drivers compile-clean
+// (checked lexically — no Xcode/kotlinc toolchain in the hermetic gate),
+// package-lock.json registers every npm workspace, and the enclave-module
+// TS contract tests pass against the real in-memory AES-256-GCM driver.
+function runVerifyNativeEnclave() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    // ios_enclave_ok: SEKeyWrap.swift + AppAttestPeer.swift use real
+    // CryptoKit HKDF<SHA256> + AES.GCM.seal + AES.GCM.open, carry no broken
+    // stub (the deleted fake AESGCM placeholder enum), and balance parens.
+    let ios_enclave_ok;
+    try {
+      const seKeyWrap = readFileSync(join(cwd, "packages/enclave-module/ios/SEKeyWrap.swift"), "utf8");
+      const appAttest = readFileSync(join(cwd, "packages/enclave-module/ios/AppAttestPeer.swift"), "utf8");
+      const hasRealCrypto =
+        seKeyWrap.includes("import CryptoKit") &&
+        seKeyWrap.includes("import Security") &&
+        seKeyWrap.includes("HKDF<SHA256>") &&
+        seKeyWrap.includes("AES.GCM.seal(") &&
+        seKeyWrap.includes("AES.GCM.open(") &&
+        seKeyWrap.includes("SecRandomCopyBytes(");
+      const noBrokenStub = !seKeyWrap.includes("enum AESGCM");
+      ios_enclave_ok =
+        hasRealCrypto &&
+        noBrokenStub &&
+        parensBalanced(seKeyWrap) &&
+        parensBalanced(appAttest) &&
+        appAttest.includes("import DeviceCheck");
+    } catch {
+      ios_enclave_ok = false;
+    }
+
+    // android_enclave_ok: StrongBoxKeyWrap.kt + GrapheneAttestation.kt use
+    // real JCA AES/GCM/NoPadding + GCMParameterSpec, and carry zero nested
+    // `companion object` or `org.junit` stub.
+    let android_enclave_ok;
+    try {
+      const strongBox = readFileSync(
+        join(cwd, "packages/enclave-module/android/src/main/java/com/armada/enclave/StrongBoxKeyWrap.kt"),
+        "utf8"
+      );
+      const graphene = readFileSync(
+        join(cwd, "packages/enclave-module/android/src/main/java/com/armada/enclave/GrapheneAttestation.kt"),
+        "utf8"
+      );
+      const hasRealJca =
+        strongBox.includes('Cipher.getInstance("AES/GCM/NoPadding")') &&
+        strongBox.includes("GCMParameterSpec(") &&
+        strongBox.includes("SecretKeySpec(") &&
+        strongBox.includes("SecureRandom") &&
+        strongBox.includes("MessageDigest");
+      const noCompanionStub = !strongBox.includes("companion object") && !graphene.includes("companion object");
+      const noJunitStub = !strongBox.includes("org.junit") && !graphene.includes("org.junit");
+      android_enclave_ok =
+        hasRealJca &&
+        noCompanionStub &&
+        noJunitStub &&
+        parensBalanced(strongBox) &&
+        parensBalanced(graphene);
+    } catch {
+      android_enclave_ok = false;
+    }
+
+    // lockfile_workspaces_ok: package-lock.json registers every npm
+    // workspace under packages/* and apps/* (one with a package.json) as a
+    // `link:true` entry, with zero new external packages.
+    let lockfile_workspaces_ok;
+    try {
+      const lock = JSON.parse(readFileSync(join(cwd, "package-lock.json"), "utf8"));
+      const expected = [];
+      for (const root of ["packages", "apps"]) {
+        for (const name of readdirSync(join(cwd, root))) {
+          const dir = join(root, name);
+          if (existsSync(join(cwd, dir, "package.json"))) expected.push(dir);
+        }
+      }
+      lockfile_workspaces_ok =
+        expected.length > 0 &&
+        expected.every((dir) => {
+          const entry = lock.packages?.[dir];
+          if (!entry || typeof entry.name !== "string") return false;
+          const linked = lock.packages?.[`node_modules/${entry.name}`];
+          return linked?.resolved === dir && linked?.link === true;
+        });
+    } catch {
+      lockfile_workspaces_ok = false;
+    }
+
+    // enclave_ts_ok: the enclave-module TS contract tests pass (real
+    // node:crypto AES-256-GCM driver, no mocks).
+    let enclave_ts_ok;
+    try {
+      ensureEnclaveBuilt(cwd);
+      const r = spawnSync(
+        process.execPath,
+        ["--import", "tsx", "--test", join(cwd, "packages/enclave-module/test/enclave.test.ts")],
+        { stdio: "inherit" }
+      );
+      enclave_ts_ok = r.status === 0;
+    } catch {
+      enclave_ts_ok = false;
+    }
+
+    const ok = ios_enclave_ok && android_enclave_ok && lockfile_workspaces_ok && enclave_ts_ok;
+    process.stdout.write(
+      `${JSON.stringify({ ok, ios_enclave_ok, android_enclave_ok, lockfile_workspaces_ok, enclave_ts_ok })}\n`
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyRustCore() {
   const cwd = process.cwd();
   const manifestPath = join(cwd, "packages/rust-core/Cargo.toml");
@@ -3044,6 +3167,12 @@ if (args.includes("--verify-enclave")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-native-enclave")) {
+  runVerifyNativeEnclave().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("--verify-relay")) {
   runVerifyRelay().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -3105,6 +3234,7 @@ if (
   !args.includes("--verify-mpc-core") &&
   !args.includes("--verify-core-model") &&
   !args.includes("--verify-enclave") &&
+  !args.includes("--verify-native-enclave") &&
   !args.includes("--verify-wallet") &&
   !args.includes("--verify-relay") &&
   !args.includes("--verify-daemon") &&

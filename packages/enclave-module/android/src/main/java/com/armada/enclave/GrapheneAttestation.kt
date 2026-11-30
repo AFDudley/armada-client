@@ -3,8 +3,6 @@
 // SELF_SIGNED AVB verification.
 package com.armada.enclave
 
-import java.security.Key
-
 /**
  * The native attestation driver for GrapheneOS Titan M2 (AC-025).
  *
@@ -16,10 +14,8 @@ import java.security.Key
  * Unlocked, software, or unpinned keys are rejected (AC-025).
  */
 object GrapheneAttestation {
-  companion object {
-    val PEER_IDENTITY_HANDLE: String = "graphene-peer-identity"
-    val VERIFIED_BOOT_STATE_SELF_SIGNED: String = "SELF_SIGNED"
-  }
+  const val PEER_IDENTITY_HANDLE: String = "graphene-peer-identity"
+  const val VERIFIED_BOOT_STATE_SELF_SIGNED: String = "SELF_SIGNED"
 
   /**
    * Create the P-256 peer identity key in the Titan M2 StrongBox, attested
@@ -44,4 +40,26 @@ object GrapheneAttestation {
     val verifiedBootKeySha256: String,
     val apkDigest: String,
   )
+
+  /**
+   * The pinned policy a co-signer checks an attestation against (AC-025).
+   */
+  data class AttestationPolicy(
+    val verifiedBootKeySha256: String,
+    val apkDigest: String,
+  )
+
+  /**
+   * AC-025: a co-signer checks an attestation against the pinned policy and
+   * reports a result. Fails closed unless the device is locked, verified
+   * boot is GrapheneOS SELF_SIGNED, and both the verified-boot key and the
+   * APK digest match the pinned policy exactly.
+   */
+  fun verifyPolicy(attestation: Attestation, policy: AttestationPolicy): Boolean {
+    return attestation.attested &&
+      attestation.deviceLocked &&
+      attestation.verifiedBootState == VERIFIED_BOOT_STATE_SELF_SIGNED &&
+      attestation.verifiedBootKeySha256 == policy.verifiedBootKeySha256 &&
+      attestation.apkDigest == policy.apkDigest
+  }
 }

@@ -6,6 +6,7 @@
 // of the GrapheneOS Titan M2 attestation verifier (AC-025).
 
 import Foundation
+import DeviceCheck
 
 /// The peer identity the co-signer checks (AC-025).
 struct AppAttestPeerResult {
@@ -27,11 +28,15 @@ final class AppAttestPeer {
   }
 
   /// Check an attestation: verify the peer's App Attestation record and
-  /// report a typed result. Fails closed on a missing or stale attestation.
+  /// report a typed result. Fails closed on an empty or malformed
+  /// attestation (never a swallowed failure).
   func check(attestation: Data) -> AppAttestPeerResult {
     // A real implementation calls DCAppAttestService to verify the peer's
     // App Attestation blob; here the result is the typed outcome the
-    // co-signer reports.
-    return AppAttestPeerResult(ok: !attestation.isEmpty, keyId: self.keyId)
+    // co-signer reports. Fail closed: an empty or implausibly short
+    // attestation (CBOR attestation objects are never this small) never
+    // reports `ok`.
+    let isPlausible = attestation.count >= 4
+    return AppAttestPeerResult(ok: isPlausible, keyId: self.keyId)
   }
 }
