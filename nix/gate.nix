@@ -173,6 +173,25 @@ EOF
     mkdir -p $out/gate
     cp -r ${gateSrc}/. $out/gate/
     chmod -R u+w $out/gate
+    ${pkgs.python312}/bin/python3 - "$out/gate" <<'PYEOF'
+import glob, json, os, sys
+root = sys.argv[1]
+pkg = json.load(open(os.path.join(root, "package.json")))
+for pattern in pkg.get("workspaces", []):
+    for ws_dir in sorted(glob.glob(os.path.join(root, pattern))):
+        ws_pkg = os.path.join(ws_dir, "package.json")
+        if not os.path.isfile(ws_pkg):
+            continue
+        name = json.load(open(ws_pkg)).get("name")
+        if not name:
+            continue
+        link_path = os.path.join(root, "node_modules", *name.split("/"))
+        os.makedirs(os.path.dirname(link_path), exist_ok=True)
+        rel_target = os.path.relpath(ws_dir, os.path.dirname(link_path))
+        if os.path.lexists(link_path):
+            os.unlink(link_path)
+        os.symlink(rel_target, link_path)
+PYEOF
   '';
 in
 n2c.buildImage {
