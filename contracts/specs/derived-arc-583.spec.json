@@ -1,0 +1,117 @@
+{
+  "id": "derived-arc-583",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a mobile-shell verifies a bundle-configuration then the mobile-shell reports a result.\nWhat holds now? Describe the current, observed state. The consumer and institutional mobile apps contain TypeScript controllers and manifests without React Native entrypoints, screens, Metro configs, or a CocoaPods podspec for the enclave module, and the MPC custody module imports node:crypto.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The iOS mobile wiring check reports ok equal to true, consumer_expo_ok equal to true, institutional_expo_ok equal to true, enclave_module_ios_ok equal to true, and mpc_hermes_safe_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-ios-app-wiring returning flat JSON stdout with ok=true, consumer_expo_ok=true, institutional_expo_ok=true, enclave_module_ios_ok=true, and mpc_hermes_safe_ok=true (exit 0). Preserve ALL existing --verify-* flags (including --verify-node-pin, --verify-native-enclave, verify-mobile) and default npm run check. Do NOT modify package-lock.json, flake.nix, nix/, Cargo.toml, Cargo.lock, or .exophial/invariants.ir.json. Deliverables: (1) Hermes-safe packages/custody/src/mpc-quorum.ts: remove import { createHash } from 'node:crypto' and all Buffer.from calls, replacing them with concat, getBytes, sha256, and toUtf8Bytes from 'ethers' so SHA-256 digests stay byte-identical to Rust and Node without Node builtins; add './mpc-quorum': { 'types': './dist/mpc-quorum.d.ts', 'default': './dist/mpc-quorum.js' } to packages/custody/package.json exports. (2) Expo 54 native module in packages/enclave-module/: update expo-module.config.json to valid Expo 54 schema with platforms ['apple','android','web'], apple.modules ['ENAVEnclaveModule'], android.modules ['com.armada.enclave.EnclaveModule'] (removing invalid 'p' key); add ios/ArmadaEnclaveModule.podspec (name 'ArmadaEnclaveModule', ios 15.1, swift_version '5.9', static_framework true, dependency 'ExpoModulesCore', source_files '**/*.{h,m,swift}', DEFINES_MODULE YES); add ios/EnclaveModule.swift importing ExpoModulesCore and defining public final class ENAVEnclaveModule: Module ('ArmadaEnclave') wrapping SeKeyWrap (wrap, unwrap, destroyKey) and AppAttestPeer (getAttestation) without modifying standalone-compilable SEKeyWrap.swift or AppAttestPeer.swift; add app.plugin.js exporting a default Expo config plugin function returning config and expose './app.plugin.js': './app.plugin.js' in packages/enclave-module/package.json exports. (3) Consumer app in apps/consumer/: set package.json main to './index.js' (keeping exports pointing to './dist/index.js' and './dist/index.d.ts'); add jsx 'react-jsx' and include 'src/**/*.tsx' in tsconfig.json; add index.js calling registerRootComponent(App) from 'expo' with App from './src/App'; add babel.config.cjs (presets: ['babel-preset-expo']) and metro.config.cjs using getDefaultConfig(__dirname) from 'expo/metro-config' with watchFolders [monorepoRoot], resolver.nodeModulesPaths [local node_modules, root node_modules], and resolver.unstable_enablePackageExports = true; add src/App.tsx (NOT re-exported from src/index.ts so Node tests never load react-native) wired directly to transitionOnboarding, dispatchWorkflowEvent, INITIAL_WORKFLOW_STATE, and usdcMicros, rendering every label and button required by e2e/maestro/consumer-shield-yield-unshield.yaml: 'Welcome to Armada', 'Create a new wallet', 'Generating wallet', 'Back up your wallet', 'I have saved my backup', 'Wallet ready', 'Shield', 'Confirm shield', 'Shield confirmed', 'Yield', 'HubCustodian', 'Confirm yield', 'Yield confirmed', 'Unshield', 'Confirm unshield', 'Unshield confirmed'. In apps/consumer/src/App.tsx, mount amount TextInput with autoFocus={true} and top-aligned layout inside ScrollView keyboardShouldPersistTaps='always' whenever Shield or Unshield is opened so Maestro inputText immediately after tapOn enters '100.00' and Confirm buttons stay visible above the software keyboard. (4) Institutional app in apps/institutional/: same package.json main, tsconfig.json jsx, index.js, babel.config.cjs, and metro.config.cjs setup; add src/App.tsx (NOT re-exported from src/index.ts) wired directly to MpcQuorumCustody (imported from '../../../packages/custody/dist/mpc-quorum.js'), HardenedCoSignerController, and proposeSpendIntent, rendering every label and interaction required by e2e/maestro/institutional-mpc-quorum.yaml: 'Institutional', 'Enroll as Hardened Co-Signer', 'Titan M2 attestation', 'Verify attestation', 'Attestation verified', 'Start DKG', persistent visible DKG progress lines 'DKG round 1', 'DKG round 2', 'DKG complete' once Start DKG is tapped, 'Approval queue', 'Pending approval', quorum progress matching '[0-9]+ of [0-9]+' (e.g. '0 of 2' then '2 of 2'), 'Approve', 'Approved', 'Settings', 'Change co-signer quorum', 'Confirm quorum change', 'Share epoch incremented', and after quorum change attempting to approve a pending card with stale epoch-1 partials invokes real MpcQuorumCustody.signSpendIntent throwing StaleShareEpochError/EvictedMemberShareError and renders 'Stale epoch rejected'. (5) Add --verify-ios-app-wiring to scripts/test.mjs (excluded from default sweep like other --verify-* flags) validating: mpc_hermes_safe_ok (zero node: imports and zero Buffer in packages/custody/src/mpc-quorum.ts plus mpc-quorum.test.ts passing with piped stdio), enclave_module_ios_ok (expo-module.config.json schema, ArmadaEnclaveModule.podspec, EnclaveModule.swift, app.plugin.js resolvable as a function), consumer_expo_ok (tsc -b apps/consumer passes, @expo/config/paths resolveEntryPoint resolves apps/consumer to index.js, @expo/config getConfig resolves com.armadaclient.consumer with enclave plugin, App.tsx covers all consumer Maestro labels), and institutional_expo_ok (tsc -b apps/institutional passes, resolveEntryPoint resolves apps/institutional to index.js, getConfig resolves com.armadaclient.institutional with enclave plugin, App.tsx covers all institutional Maestro labels).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) apps/consumer/, apps/institutional/, packages/custody/, packages/enclave-module/, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new state-space types added.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce Hermes-safe MPC custody (zero node:crypto) and thin RN UI shells backed by existing pure reducers and controllers.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Provide valid Expo 54 config plugin, podspec, and autolinking schema for @armada-client/enclave-module.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Typecheck consumer and institutional TSX apps with tsc -b and verify Expo config and entrypoint resolution.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run node scripts/test.mjs --verify-ios-app-wiring, verify-mobile, and npm run check inside the Nix gate.",
+  "restatement": "If a mobile-shell X1 verifies a bundle-configuration then the mobile-shell X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a mobile-shell X1 verifies a bundle-configuration then the mobile-shell X1 reports a result."
+    }
+  ],
+  "goal": "If a mobile-shell X1 verifies a bundle-configuration then the mobile-shell X1 reports a result.",
+  "acceptance_criteria": [
+    "If a mobile-shell X1 verifies a bundle-configuration then the mobile-shell X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a mobile-shell X1 verifies a bundle-configuration then the mobile-shell X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a mobile-shell X1 verifies a bundle-configuration then the mobile-shell X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a mobile-shell X1 verifies a bundle-configuration then the mobile-shell X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "consumer_expo_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "institutional_expo_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "enclave_module_ios_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "mpc_hermes_safe_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-ios-app-wiring"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "No new state-space types added."
+    },
+    {
+      "acceptance": "Enforce Hermes-safe MPC custody (zero node:crypto) and thin RN UI shells backed by existing pure reducers and controllers.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Provide valid Expo 54 config plugin, podspec, and autolinking schema for @armada-client/enclave-module.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Typecheck consumer and institutional TSX apps with tsc -b and verify Expo config and entrypoint resolution.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run node scripts/test.mjs --verify-ios-app-wiring, verify-mobile, and npm run check inside the Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-015",
+    "AC-021",
+    "AC-022",
+    "AC-025",
+    "AC-027"
+  ]
+}
