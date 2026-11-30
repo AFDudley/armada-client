@@ -162,6 +162,20 @@ Replaced `nodejs-mobile` with the unified mobile framework documented in [mobile
   StrongBox P-256 with versioned `CipherSuiteId` agility seam (zero runtime PQ code in v1).
 - **UI**: `packages/ui` shared components powering `apps/web`, `apps/consumer`, and `apps/institutional`.
 
+### Phase 4 (v2) — invariant-first Lean-proved browser & mobile
+
+Extends formal Lean proof coverage directly to browser (`apps/web`) and mobile (`apps/consumer`, `apps/institutional`)
+without duplicating hand-written TypeScript logic — see [v2-roadmap.md](v2-roadmap.md):
+
+- **Invariants first (`AC-031`..`AC-034`)**: formalize onboarding, shield/yield/unshield workflow, DKG rounds, local
+  spend policy, attestation verdict, and `quorum_change` epoch eviction in `lean/ArmadaClient/Spec/`.
+- **Deterministic Lean → TS emission (`AC-032`)**: emit browser/mobile TS state machines and policy evaluators directly
+  from the proved Lean source with `--check` drift enforcement, atomically deleting the hand-written TS reducers.
+- **Native/WASM crypto boundary (`AC-033`)**: bind `packages/rust-core` (iOS XCFramework / Android 16 KB `arm64-v8a`)
+  and `crates/web-wasm` into mobile and browser, deleting JS/Hermes fallback crypto and keeping secrets off the JS heap.
+- **Full-surface live E2E (`AC-034`)**: Playwright (`apps/web`) + live Maestro iOS `.app` and Android APK verification
+  over the emitted TS state machines and native Rust/enclave bindings.
+
 ## 8. Known risks (unverified)
 
 - The public Sepolia RPC limits `eth_getLogs` to 50,000 blocks; SDK sync from Armada's `demo3` deploy block on Sepolia
