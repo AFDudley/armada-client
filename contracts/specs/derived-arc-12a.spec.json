@@ -1,0 +1,127 @@
+{
+  "id": "derived-arc-12a",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a custody-provider signs a spend-intent then the custody-provider reports a result.\nWhat holds now? Describe the current, observed state. No shared UI package, no MpcQuorumCustody provider, no consumer or institutional mobile app shells, and no Maestro E2E flows exist in the repository.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The mobile and custody verification reports ok equal to true, ui_shared_ok equal to true, mpc_quorum_custody_ok equal to true, consumer_app_ok equal to true, institutional_app_ok equal to true, and maestro_flows_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/verify-mobile.mjs returning JSON stdout with ok=true, ui_shared_ok=true, mpc_quorum_custody_ok=true, consumer_app_ok=true, institutional_app_ok=true, and maestro_flows_ok=true (exit 0). IMPORTANT FILE BOUNDARY (to stay 100% disjoint from parallel Rust/daemon work): do NOT modify scripts/test.mjs, Cargo.toml, Cargo.lock, crates/*, packages/rust-core/*, flake.nix, nix/*, package.json, package-lock.json, or .exophial/invariants.ir.json. Zero new npm dependencies; all new packages/apps must compile with existing strict TypeScript 5 ESM (tsc -b) and use ZERO node:* imports in runtime src/ (tests may use node:test/node:assert). Deliverables: (1) packages/ui (@armada-client/ui): shared pure TypeScript UI components/view-models (shield/yield/unshield workflow state, formatted USDC balances, encrypted backup prompt model, watchtower alert banner, institutional approval card) with zero node:* imports and zero secret logging (AC-017). (2) packages/custody: add MpcQuorumCustody (exported from packages/custody/src/index.ts) implementing CustodyProvider with mode='mpc-quorum', enforcing t-of-n quorum threshold (AC-021), spend-intent digest verification matching Rust compute_spend_intent_digest (AC-022), local policy checks (AC-023), GrapheneOS Pixel Titan M2 SELF_SIGNED attestation pinning verifiedBootKey + deviceLocked + apkDigest (AC-025), strict Operator vs Hardened Co-Signer separation refusing spend shares on operator devices (AC-026), quorum_change epoch eviction rejecting stale-epoch shares (AC-027), and versioned CipherSuiteId peer channel negotiation (AC-029). (3) apps/consumer (@armada-client/consumer): Expo 54 / RN 0.81 Hermes mobile app shell with app.json setting android.allowBackup=false (AC-018) and zero nodejs-mobile dependency, chain-state-only SQLite reset hook preserving custody keys, onboarding + AES-256-GCM backup parity + shield/yield/unshield screen controller wired to @armada-client/ui and @armada-client/custody, zero node:* imports in src/. (4) apps/institutional (@armada-client/institutional): Expo 54 / RN 0.81 Hermes institutional MPC app shell with app.json setting android.allowBackup=false and zero nodejs-mobile dependency, explicit Operator mode (propose + policy preview, zero key shares) vs Hardened Co-Signer mode (Titan M2 attestation gate + DKG + SpendIntentContext approval queue + quorum_change epoch eviction), zero node:* imports in src/. (5) Maestro E2E flow specs in e2e/maestro/consumer-shield-yield-unshield.yaml and e2e/maestro/institutional-mpc-quorum.yaml covering onboarding, backup, shield -> HubCustodian yield -> unshield, and institutional DKG + approval + epoch eviction. (6) Standalone verification script scripts/verify-mobile.mjs building packages/ui, packages/custody, apps/consumer, and apps/institutional via tsc -b, running all unit/integration tests, validating app.json manifests (android.allowBackup=false, zero nodejs-mobile), zero node:* imports in src/, and Maestro YAML structure, and printing the required flat JSON. Update tsconfig.json references to include packages/ui, apps/consumer, and apps/institutional so npm run check passes cleanly.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/ui/, packages/custody/, apps/consumer/, apps/institutional/, e2e/maestro/, scripts/verify-mobile.mjs, tsconfig.json\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed UI view-models, MpcQuorumCustody provider, Expo 54 app manifests, and Maestro E2E flows.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-018 allowBackup=false, AC-021..AC-029 institutional MPC/attestation/operator-separation invariants, and zero node:* imports.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate attestation payloads, spend intents, and policy bounds once at the custody boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile all TypeScript project references cleanly with strict mode and zero warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run node scripts/verify-mobile.mjs and npm run check inside the offline Nix gate.",
+  "restatement": "If a custody-provider X1 signs a spend-intent then the custody-provider X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a custody-provider X1 signs a spend-intent then the custody-provider X1 reports a result."
+    }
+  ],
+  "goal": "If a custody-provider X1 signs a spend-intent then the custody-provider X1 reports a result.",
+  "acceptance_criteria": [
+    "If a custody-provider X1 signs a spend-intent then the custody-provider X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a custody-provider X1 signs a spend-intent then the custody-provider X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a custody-provider X1 signs a spend-intent then the custody-provider X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a custody-provider X1 signs a spend-intent then the custody-provider X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "ui_shared_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "mpc_quorum_custody_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "consumer_app_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "institutional_app_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "maestro_flows_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "verify-mobile"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "acceptance": "Define typed UI view-models, MpcQuorumCustody provider, Expo 54 app manifests, and Maestro E2E flows.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-018 allowBackup=false, AC-021..AC-029 institutional MPC/attestation/operator-separation invariants, and zero node:* imports.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate attestation payloads, spend intents, and policy bounds once at the custody boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile all TypeScript project references cleanly with strict mode and zero warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run node scripts/verify-mobile.mjs and npm run check inside the offline Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-013",
+    "AC-018",
+    "AC-021",
+    "AC-022",
+    "AC-023",
+    "AC-025",
+    "AC-026",
+    "AC-027",
+    "AC-029"
+  ]
+}
