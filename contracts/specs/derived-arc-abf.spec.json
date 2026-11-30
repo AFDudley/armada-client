@@ -1,0 +1,116 @@
+{
+  "id": "derived-arc-abf",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a custody-provider wraps a root-secret then the custody-provider reports a result.\nWhat holds now? Describe the current, observed state. Native iOS Swift and Android Kotlin enclave source files contain syntax errors and unencrypted placeholder stubs, and package-lock.json omits newly added workspace packages.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The native enclave and lockfile verification reports ok equal to true, ios_enclave_ok equal to true, android_enclave_ok equal to true, lockfile_workspaces_ok equal to true, and enclave_ts_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-native-enclave returning JSON stdout with ok=true, ios_enclave_ok=true, android_enclave_ok=true, lockfile_workspaces_ok=true, and enclave_ts_ok=true (exit 0). Preserve ALL existing --verify-* flags (including --verify-enclave, verify-mobile, --verify-production-pack, --verify-stage2-channels) and default npm run check. Hermetic gate rules: ZERO new external npm registry dependencies and ZERO new crates.io dependencies (do NOT modify package.json, Cargo.toml, Cargo.lock, flake.nix, nix/*, or .exophial/invariants.ir.json; package-lock.json may ONLY add the missing local workspace links for packages/* and apps/* with zero new external packages!). Deliverables: (1) Fix packages/enclave-module/ios/SEKeyWrap.swift so it is 100% valid Swift 6 / iOS 17+ compiling cleanly under Xcode 26.4 iphonesimulator SDK with ZERO syntax errors and real Apple CryptoKit encryption: import Foundation, CryptoKit, Security; implement SecureEnclaveKeyWrap using real HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: ikm), salt: nonceData, info: Data(\"armada-se-kek-v1\".utf8), outputByteCount: 32), real AES.GCM.seal(plaintext, using: kek, nonce: try AES.GCM.Nonce(data: nonceData)) producing nonce (12 B) || ciphertext || tag (16 B), real AES.GCM.open(sealedBox, using: kek) verifying the GCM authentication tag and throwing SeKeyWrapError on destroyed key, malformed length, or tampered ciphertext/tag, real SecRandomCopyBytes for the 12-byte nonce, keeping kSecAttrAccessibleWhenUnlockedThisDeviceOnly documented/supported and keeping EnclaveWrapResult / SeKeyWrapError / SecureEnclaveKeyWrap public API clean (DELETE the broken fake AESGCM placeholder enum!). (2) Ensure packages/enclave-module/ios/AppAttestPeer.swift compiles cleanly under Swift 6 / iOS 17+ SDK (import Foundation, import DeviceCheck; typed AppAttestPeerResult and AppAttestPeer failing closed on empty/invalid attestation). (3) Fix packages/enclave-module/android/src/main/java/com/armada/enclave/StrongBoxKeyWrap.kt and GrapheneAttestation.kt so BOTH compile cleanly under standard Kotlin K2JVMCompiler (kotlinc) with ZERO syntax errors: remove illegal nested companion object inside object declarations (use top-level const val / properties directly on object StrongBoxKeyWrap and object GrapheneAttestation), remove the broken 'if (org.junit...)' line, implement real JCA AES-256-GCM encryption/decryption in StrongBoxKeyWrap using javax.crypto.Cipher.getInstance(\"AES/GCM/NoPadding\"), javax.crypto.spec.GCMParameterSpec(128, nonce), javax.crypto.spec.SecretKeySpec, java.security.SecureRandom, and java.security.MessageDigest (SHA-256 key derivation), keeping active handle tracking so destroyKey(handleId) wipes the key bytes and causes subsequent unwrap() to throw CustodyAuthError (AC-014/AC-016), and keep GrapheneAttestation with a clean verifyPolicy helper enforcing deviceLocked && verifiedBootState == VERIFIED_BOOT_STATE_SELF_SIGNED + pinned verifiedBootKeySha256 and apkDigest (AC-025). Keep AndroidManifest.xml android:allowBackup=\"false\" intact. (4) Update package-lock.json so every workspace under packages/* and apps/* (packages/config, contracts, core, custody, enclave-module, invariants, relay, ui, wallet; apps/consumer, daemon, institutional, web) is registered cleanly in packages with link:true in node_modules/@armada-client/* and ZERO new external npm dependencies so 'npm ci' succeeds on a fresh clone. (5) Add --verify-native-enclave to scripts/test.mjs (and guard default sweep with !args.includes('--verify-native-enclave')) verifying: (a) SEKeyWrap.swift and AppAttestPeer.swift contain real CryptoKit HKDF<SHA256> + AES.GCM.seal + AES.GCM.open and zero broken stubs/unbalanced parens (ios_enclave_ok=true), (b) StrongBoxKeyWrap.kt and GrapheneAttestation.kt contain real JCA AES/GCM/NoPadding + GCMParameterSpec and zero 'companion object' inside 'object' or 'org.junit...' stubs (android_enclave_ok=true), (c) package-lock.json lists every workspace package under packages/* and apps/* (lockfile_workspaces_ok=true), and (d) packages/enclave-module TS tests pass (enclave_ts_ok=true).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/enclave-module/ios/SEKeyWrap.swift, packages/enclave-module/ios/AppAttestPeer.swift, packages/enclave-module/android/src/main/java/com/armada/enclave/StrongBoxKeyWrap.kt, packages/enclave-module/android/src/main/java/com/armada/enclave/GrapheneAttestation.kt, package-lock.json, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define valid Swift 6 CryptoKit and Kotlin JCA enclave types and update workspace entries in package-lock.json.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce real AES-256-GCM authenticated encryption, fail-closed auth/destroyKey, and GrapheneOS SELF_SIGNED policy checks.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate blob lengths, GCM tags, and attestation fields once at the native enclave boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Pass --verify-native-enclave, --verify-enclave, and npm run check cleanly offline.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run node scripts/test.mjs --verify-native-enclave inside the offline Nix gate.",
+  "restatement": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result."
+    }
+  ],
+  "goal": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result.",
+  "acceptance_criteria": [
+    "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a custody-provider X1 wraps a root-secret then the custody-provider X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "ios_enclave_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "android_enclave_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lockfile_workspaces_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "enclave_ts_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-native-enclave"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "acceptance": "Define valid Swift 6 CryptoKit and Kotlin JCA enclave types and update workspace entries in package-lock.json.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce real AES-256-GCM authenticated encryption, fail-closed auth/destroyKey, and GrapheneOS SELF_SIGNED policy checks.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate blob lengths, GCM tags, and attestation fields once at the native enclave boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Pass --verify-native-enclave, --verify-enclave, and npm run check cleanly offline.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run node scripts/test.mjs --verify-native-enclave inside the offline Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-014",
+    "AC-015",
+    "AC-016",
+    "AC-025"
+  ]
+}
