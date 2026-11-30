@@ -8,6 +8,7 @@
 //! never in a submodule).
 #![forbid(unsafe_code)]
 
+pub mod channels;
 pub mod dto;
 pub mod http;
 pub mod json;
@@ -15,6 +16,7 @@ pub mod relay;
 pub mod routes;
 pub mod server;
 pub mod store;
+pub mod transport;
 pub mod watcher;
 
 /// Re-exported so sibling `tests/` binaries (which are their own crate,

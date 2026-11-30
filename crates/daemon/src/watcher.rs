@@ -389,7 +389,7 @@ pub fn get_watchtower_responses(state: &AppState) -> Response {
     json_response(200, &serde_json::json!({ "responses": responses }))
 }
 
-fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
+pub(crate) fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     for pair in query.split('&') {
         if pair.is_empty() {

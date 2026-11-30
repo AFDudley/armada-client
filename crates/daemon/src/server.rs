@@ -20,6 +20,7 @@ pub struct AppState {
     pub db_path: PathBuf,
     pub relayer_enabled: bool,
     pub relay: relay::RelayShared,
+    pub transport: crate::transport::InMemoryRouter,
     mode: ClientMode,
     history_count: u64,
 }
@@ -37,7 +38,14 @@ impl AppState {
         let (mode_json, history_count) = store::load_current(&db_path).map_err(|e| StateError(e.to_string()))?;
         let mode_value = crate::json::parse(&mode_json).map_err(StateError)?;
         let mode = dto::parse_mode(&mode_value).map_err(|e| StateError(e.to_string()))?;
-        Ok(AppState { db_path, relayer_enabled, relay: relay::RelayShared::default(), mode, history_count })
+        Ok(AppState {
+            db_path,
+            relayer_enabled,
+            relay: relay::RelayShared::default(),
+            transport: crate::transport::InMemoryRouter::default(),
+            mode,
+            history_count,
+        })
     }
 
     /// Current `core_model::ClientMode` — `watcher.rs`'s `ChallengeRegistered`
@@ -86,6 +94,8 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
         ("POST", "/backup/export") => crate::routes::backup_export(&request.body),
         ("POST", "/backup/restore") => crate::routes::backup_restore(&request.body),
         ("POST", "/contracts/deposit-binding") => crate::routes::deposit_binding(&request.body),
+        ("POST", "/transport/send") => crate::routes::transport_send(&mut state.transport, &request.body),
+        ("GET", "/transport/messages") => crate::routes::transport_messages(&state.transport, &request.query),
         _ if request.method == "GET" && request.path.starts_with("/status/") => {
             if state.relayer_enabled {
                 relay::status(&state.relay, &request.path)

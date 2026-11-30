@@ -1,26 +1,28 @@
 //! AC-013: Native spend-key isolation.
 //!
 //! `ZeroizingBytes` is a buffer that is deterministically zeroed on Drop.
-//! Each byte is written with `core::ptr::write_volatile` (so the write is
-//! never optimized away) and fenced with a `SeqCst` `compiler_fence` (so the
-//! compiler cannot reorder the zeroing past the point of drop), so a dead
-//! spend-key buffer is not left readable in memory.
+//! Stage 2 (S2-0) replaced the hand-rolled per-byte volatile-write-and-fence
+//! + `compiler_fence` loop with `armada_crypto::Zeroize` (RustCrypto's
+//! audited `zeroize` crate, reached through the single authoritative crypto
+//! core rather than a second direct dependency) — the same audited
+//! volatile-write-and-fence primitive `crates/armada-crypto`'s own
+//! `Zeroizing` buffers use for the identical guarantee.
 
-use core::ptr;
-use core::sync::atomic::compiler_fence;
-use core::sync::atomic::Ordering;
 use std::mem::ManuallyDrop;
+
+use armada_crypto::Zeroize;
 
 /// A buffer of bytes that is deterministically zeroed on Drop (AC-013).
 ///
-/// The backing `Vec<u8>` is held in a `ManuallyDrop`: `drop` zeroes every
-/// byte in place and then intentionally never runs the `Vec`'s own
-/// destructor, so the (now-zeroed) allocation is leaked rather than freed.
-/// This is deliberate: a spend-key buffer is a handful of bytes for the
-/// life of the process, and leaking the zeroed allocation means a pointer
-/// taken before drop keeps observing valid (zeroed) memory afterward,
-/// rather than a freed allocation — reading freed memory would be
-/// undefined behavior.
+/// The backing `Vec<u8>` is held in a `ManuallyDrop`: `drop` zeroizes every
+/// byte in place (`Zeroize::zeroize`, which also wipes the `Vec`'s spare
+/// capacity and only then sets its length to 0) and then intentionally
+/// never runs the `Vec`'s own destructor, so the (now-zeroed) allocation is
+/// leaked rather than freed. This is deliberate: a spend-key buffer is a
+/// handful of bytes for the life of the process, and leaking the zeroed
+/// allocation means a pointer taken before drop keeps observing valid
+/// (zeroed) memory afterward, rather than a freed allocation — reading
+/// freed memory would be undefined behavior.
 pub struct ZeroizingBytes {
     buf: ManuallyDrop<Vec<u8>>,
 }
@@ -56,14 +58,7 @@ impl ZeroizingBytes {
 
 impl Drop for ZeroizingBytes {
     fn drop(&mut self) {
-        let len = self.buf.len();
-        let ptr = self.buf.as_mut_ptr();
-        for i in 0..len {
-            unsafe {
-                ptr::write_volatile(ptr.add(i), 0u8);
-            }
-        }
-        compiler_fence(Ordering::SeqCst);
+        self.buf.zeroize();
         // Intentionally leaked: see the struct doc comment above. The
         // `ManuallyDrop` wrapper means the `Vec`'s destructor (and its
         // `dealloc`) never runs.

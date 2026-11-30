@@ -201,6 +201,80 @@ pub fn deposit_binding(body: &[u8]) -> Response {
     json_response(200, &DepositBindingWire { deposit_binding_hex: format!("0x{}", armada_crypto::hex::encode(hash)) })
 }
 
+/// Phase 2 `POST /transport/send` request wire shape: a content topic and
+/// a hex-encoded opaque payload (the transport never interprets the
+/// payload — that is every consumer's own concern).
+#[derive(Deserialize)]
+struct TransportSendRequest {
+    topic: String,
+    payload_hex: String,
+}
+
+#[derive(Serialize)]
+struct TransportSendWire {
+    ok: bool,
+    seq: u64,
+}
+
+#[derive(Serialize)]
+struct TransportMessageWire {
+    seq: u64,
+    payload_hex: String,
+}
+
+#[derive(Serialize)]
+struct TransportMessagesWire {
+    messages: Vec<TransportMessageWire>,
+}
+
+/// `POST /transport/send`: publishes a message under a content topic via
+/// `crate::transport::MessageTransport` — Phase 2's `InMemoryRouter`,
+/// swappable for a real Waku/HTTP peer transport without touching this
+/// route (see `transport.rs`'s doc comment).
+pub fn transport_send(router: &mut crate::transport::InMemoryRouter, body: &[u8]) -> Response {
+    use crate::transport::MessageTransport;
+
+    let request: TransportSendRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&format!("malformed JSON body: {e}")),
+    };
+    if request.topic.is_empty() {
+        return bad_request("topic must not be empty");
+    }
+    let payload = match parse_hex_vec("payload_hex", &request.payload_hex) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+    match router.send(&request.topic, payload) {
+        Ok(seq) => json_response(200, &TransportSendWire { ok: true, seq }),
+        Err(e) => bad_request(&e.to_string()),
+    }
+}
+
+/// `GET /transport/messages?topic=...`: every message published under
+/// `topic` so far, oldest first.
+pub fn transport_messages(router: &crate::transport::InMemoryRouter, query: &str) -> Response {
+    use crate::transport::MessageTransport;
+
+    let params = crate::watcher::parse_query(query);
+    let topic = match params.get("topic") {
+        Some(t) if !t.is_empty() => t,
+        _ => return bad_request("missing required query param: topic"),
+    };
+    match router.messages(topic) {
+        Ok(messages) => json_response(
+            200,
+            &TransportMessagesWire {
+                messages: messages
+                    .into_iter()
+                    .map(|m| TransportMessageWire { seq: m.seq, payload_hex: armada_crypto::hex::encode(m.payload) })
+                    .collect(),
+            },
+        ),
+        Err(e) => bad_request(&e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +352,32 @@ mod tests {
     fn deposit_binding_rejects_malformed_channel_id_with_400() {
         let request = r#"{"channel_id_hex":"not-hex","expected_held":"0"}"#;
         let response = deposit_binding(&body(request));
+        assert_eq!(response.status, 400);
+    }
+
+    #[test]
+    fn transport_send_and_messages_round_trip() {
+        let mut router = crate::transport::InMemoryRouter::default();
+        let send = transport_send(
+            &mut router,
+            &body(r#"{"topic":"stage2-topic","payload_hex":"68656c6c6f"}"#),
+        );
+        assert_eq!(send.status, 200);
+        let send_json: serde_json::Value = serde_json::from_str(&send.body).expect("valid JSON");
+        assert_eq!(send_json["ok"], true);
+        assert_eq!(send_json["seq"], 0);
+
+        let messages = transport_messages(&router, "topic=stage2-topic");
+        assert_eq!(messages.status, 200);
+        let messages_json: serde_json::Value = serde_json::from_str(&messages.body).expect("valid JSON");
+        assert_eq!(messages_json["messages"][0]["seq"], 0);
+        assert_eq!(messages_json["messages"][0]["payload_hex"], "68656c6c6f");
+    }
+
+    #[test]
+    fn transport_messages_rejects_missing_topic_with_400() {
+        let router = crate::transport::InMemoryRouter::default();
+        let response = transport_messages(&router, "");
         assert_eq!(response.status, 400);
     }
 }

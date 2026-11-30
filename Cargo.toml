@@ -1,23 +1,23 @@
-# Stage 0 (S0-2) + Stage 1 (S1-1) workspace root (docs/process.md Layer 2 +
-# Layer 3): binds the `#![no_std] + alloc` pure core (`crates/core-model`)
-# to its imperative shells (`crates/daemon`, `crates/armada-crypto`) under a
-# single `cargo build` / `cargo test`. `crates/core-model` stays hermetic
-# (zero crates.io dependencies, `#![no_std] + alloc`); `crates/armada-crypto`
-# and `crates/daemon` are audited and vendored via Nix (`nix/gate.nix`
-# `cargoVendor = pkgs.rustPlatform.importCargoLock`), so `cargo test
-# --offline` inside the gate resolves every dependency from the vendored
-# `/gate-cargo/vendor` directory, never the network.
+# Stage 0 (S0-2) + Stage 1 (S1-1) + Stage 2 (S2-0) workspace root
+# (docs/process.md Layer 2 + Layer 3): binds the `#![no_std] + alloc` pure
+# core (`crates/core-model`) to its imperative shells (`crates/daemon`,
+# `crates/armada-crypto`), and now `packages/rust-core`'s mobile core
+# (`armada-mobile-core`), under a single `cargo build` / `cargo test` and a
+# single shared `Cargo.lock`.
 #
-# `packages/rust-core` is excluded, not a member: it is its own standalone
-# crate (`scripts/test.mjs --verify-rust-core` / `--verify-mpc-core` run
-# `cargo test --manifest-path packages/rust-core/Cargo.toml` directly) that
-# predates this workspace and carries its own `.cargo/config.toml` target
-# config (AC-028's Android ELF alignment flag) — pulling it into this
-# workspace would make it inherit this workspace's (empty) target config
-# instead, and an unlisted, unexcluded manifest under this root merely
-# errors at `cargo test` time rather than building, per Cargo's nested-
-# workspace rule.
+# `packages/rust-core` is now a MEMBER, not excluded: Stage 2 unified its
+# crypto onto the single authoritative `crates/armada-crypto` audited core
+# (deleting its hand-rolled SHA-256/HMAC/HKDF/zeroize routines), so it
+# needs the same vendored `sha2`/`hmac`/`hkdf`/`zeroize` registry entries
+# this workspace already resolves for `crates/armada-crypto` — a second,
+# divergent `Cargo.lock` for one crate's dependency graph is exactly the
+# kind of two-homes-for-one-value drift this repo's doctrine singles out.
+# Its own `.cargo/config.toml` (AC-028's Android 16 KB ELF alignment flag)
+# stays untouched and keeps taking effect exactly as before: Cargo's config
+# hierarchy is resolved from the invoking process's current directory, not
+# from workspace membership, and that flag only ever applies to an
+# `aarch64-linux-android` cross build, never this workspace's own `cargo
+# test`/`cargo build` runs on the host target.
 [workspace]
 resolver = "2"
-members = ["crates/core-model", "crates/daemon", "crates/armada-crypto"]
-exclude = ["packages/rust-core"]
+members = ["crates/core-model", "crates/daemon", "crates/armada-crypto", "packages/rust-core"]

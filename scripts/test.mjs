@@ -2574,6 +2574,140 @@ function runVerifyStage1Unified() {
   })();
 }
 
+// Stage 2 (S2-0) unification oracle (docs/process.md Layer 3): the single
+// authoritative audited crypto core cutover
+// (`packages/rust-core` -> `crates/armada-crypto`), the Phase 2
+// `MessageTransport` seam (`POST /transport/send` /
+// `GET /transport/messages?topic=`), and the 21-path HubCustodian
+// EIP-1271 + channel/adjudicator/watchtower matrix
+// (`crates/daemon/tests/adjudicator_matrix.rs`) — driven against the real
+// unified Cargo workspace and a live compiled `armada-daemon` binary, no
+// mocks.
+function checkHandRolledCryptoDeleted(cwd) {
+  const srcDir = join(cwd, "packages/rust-core/src");
+  if (!existsSync(srcDir)) return false;
+  const files = listFilesRecursive(srcDir, ".rs");
+  if (files.length === 0) return false;
+  const banned = ["SHA256_K", "write_volatile", "fn rotl("];
+  return files.every((file) => {
+    const text = readFileSync(file, "utf8");
+    return !banned.some((token) => text.includes(token));
+  });
+}
+
+async function checkMessageTransportRoundTrip(baseUrl) {
+  const topic = "stage2-transport-roundtrip";
+  const payloadHex = Buffer.from("hello-waku-stage2").toString("hex");
+
+  const sendRes = await postJson(baseUrl, "/transport/send", { topic, payload_hex: payloadHex });
+  if (sendRes.status !== 200 || sendRes.json?.ok !== true || sendRes.json?.seq !== 0) return false;
+
+  const getRes = await fetch(`${baseUrl}/transport/messages?topic=${topic}`);
+  if (getRes.status !== 200) return false;
+  const body = await getRes.json();
+  const messages = body.messages ?? [];
+  if (messages.length !== 1 || messages[0].seq !== 0 || messages[0].payload_hex !== payloadHex) return false;
+
+  // A second message under the same topic advances the sequence number —
+  // confirms the router's real per-topic append-only log, not a
+  // single-shot echo.
+  const secondHex = Buffer.from("second-message").toString("hex");
+  const secondSend = await postJson(baseUrl, "/transport/send", { topic, payload_hex: secondHex });
+  if (secondSend.status !== 200 || secondSend.json?.seq !== 1) return false;
+
+  const getRes2 = await fetch(`${baseUrl}/transport/messages?topic=${topic}`);
+  const body2 = await getRes2.json();
+  const messages2 = body2.messages ?? [];
+  return messages2.length === 2 && messages2[1].seq === 1 && messages2[1].payload_hex === secondHex;
+}
+
+const STAGE2_EIP1271_PATHS = [
+  "path_05_wrong_binding_is_rejected",
+  "path_06_wrong_selector_is_rejected",
+  "path_07_wrong_allocation_type_is_rejected",
+  "path_08_custodian_group_key_rotation_valid_epoch_accepted",
+  "path_09_custodian_group_key_stale_epoch_is_rejected",
+  "path_21_unknown_custodian_is_rejected",
+];
+
+function runVerifyStage2Channels() {
+  return (async () => {
+    const cwd = process.cwd();
+    const env = cargoRuntimeEnv();
+
+    // (a) static check: the hand-rolled SHA-256/HMAC/HKDF/zeroize
+    // routines are gone from `packages/rust-core/src/`.
+    const hand_rolled_crypto_deleted = checkHandRolledCryptoDeleted(cwd);
+
+    // (b) unified workspace `cargo test` — core-model, armada-crypto, and
+    // armada-daemon via the shared root workspace, plus armada-mobile-core
+    // (`packages/rust-core`, a workspace member as of Stage 2 but still
+    // run by its own manifest path exactly like `--verify-rust-core`/
+    // `--verify-mpc-core` already do, so its own `.cargo/config.toml`
+    // keeps resolving from its own directory).
+    const workspaceTest = spawnSync("cargo", ["test", "--workspace"], { cwd, encoding: "utf8", env });
+    const rustCoreTest = spawnSync(
+      "cargo",
+      ["test", "--manifest-path", join(cwd, "packages/rust-core/Cargo.toml")],
+      { encoding: "utf8", env },
+    );
+    const rust_core_unified_ok = workspaceTest.status === 0 && rustCoreTest.status === 0;
+
+    // (c) live daemon `/transport/send` + `/transport/messages`
+    // round-trip.
+    const daemon_built_ok = buildStage0Daemon(cwd);
+    let message_transport_ok = false;
+    if (daemon_built_ok) {
+      const workDir = mkdtempSync(join(tmpdir(), "stage2-channels-"));
+      let daemon = null;
+      try {
+        daemon = await spawnStage0Daemon(cwd, join(workDir, "stage2.sqlite3"), false);
+        message_transport_ok = await checkMessageTransportRoundTrip(daemon.baseUrl);
+      } catch {
+        // A judge never fails open — leave `false`.
+      } finally {
+        if (daemon) await stopStage0Daemon(daemon.child);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    // (d)+(e) HubCustodian EIP-1271 valid + rotated-epoch rejection, and
+    // the full 21-path adjudicator/channel/watchtower matrix — both read
+    // off the one real `cargo test --test adjudicator_matrix` run.
+    const adjudicatorMatrix = spawnSync(
+      "cargo",
+      ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "adjudicator_matrix"],
+      { cwd, encoding: "utf8", env },
+    );
+    const adjudicatorOutput = adjudicatorMatrix.stdout ?? "";
+    const passedMatch = adjudicatorOutput.match(/test result: ok\. (\d+) passed/);
+    const adjudicator_21_paths_ok =
+      adjudicatorMatrix.status === 0 && passedMatch !== null && Number(passedMatch[1]) >= 21;
+    const hub_custodian_eip1271_ok =
+      adjudicatorMatrix.status === 0 &&
+      STAGE2_EIP1271_PATHS.every((name) => adjudicatorOutput.includes(`${name} ... ok`));
+
+    const ok =
+      hand_rolled_crypto_deleted &&
+      rust_core_unified_ok &&
+      message_transport_ok &&
+      hub_custodian_eip1271_ok &&
+      adjudicator_21_paths_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        hand_rolled_crypto_deleted,
+        rust_core_unified_ok,
+        message_transport_ok,
+        hub_custodian_eip1271_ok,
+        adjudicator_21_paths_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 if (process.argv.slice(2).includes("--verify-toolchain")) {
   verifyToolchain();
 }
@@ -2656,6 +2790,12 @@ if (args.includes("--verify-stage1-unified")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-stage2-channels")) {
+  runVerifyStage2Channels().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -2671,7 +2811,8 @@ if (
   !args.includes("--verify-daemon") &&
   !args.includes("--verify-stage0-e2e") &&
   !args.includes("--verify-stage1-rust") &&
-  !args.includes("--verify-stage1-unified")
+  !args.includes("--verify-stage1-unified") &&
+  !args.includes("--verify-stage2-channels")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

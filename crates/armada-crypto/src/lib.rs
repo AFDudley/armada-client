@@ -20,6 +20,7 @@
 pub mod backup;
 pub mod deposit_binding;
 pub mod kdf;
+pub mod primitives;
 
 // Re-exported so `crates/daemon`'s HTTP boundary can hex-encode/decode,
 // zeroize a buffer, and build `U256`/`B256` values without adding
@@ -28,8 +29,9 @@ pub mod kdf;
 // via Nix lives in exactly one `Cargo.toml`.
 pub use alloy_primitives::{B256, U256};
 pub use hex;
-pub use zeroize::Zeroizing;
+pub use zeroize::{Zeroize, Zeroizing};
 
 pub use backup::{BackupBlob, BackupError, BackupPayload, CipherSuiteId};
 pub use deposit_binding::{deposit_binding, ChannelId};
 pub use kdf::{derive_root_secret, derive_wallet_id, KdfError};
+pub use primitives::{anti_phish_checksum, hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, sha256};

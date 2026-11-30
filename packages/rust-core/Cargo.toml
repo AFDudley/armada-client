@@ -1,5 +1,13 @@
-# AC-028: hermetic offline crate — ZERO crates.io dependencies (Rust 1.86 std
-# only) so `cargo test` runs offline inside the Nix flake gate container.
+# AC-028: Android 16 KB ELF PT_LOAD alignment (`.cargo/config.toml`,
+# untouched by Stage 2). Stage 2 (S2-0) unified this crate's dependency
+# resolution into the root workspace's single `Cargo.lock` (root
+# `Cargo.toml`'s `members`) and deleted every hand-rolled SHA-256/HMAC/
+# HKDF/zeroize routine from `src/crypto.rs`/`src/zeroize.rs` — the ONE new
+# dependency below (`armada-crypto`, a path dependency already a member of
+# this same workspace) is the crate's single authoritative audited crypto
+# core; every crates.io crate it pulls in (`sha2`, `hmac`, `hkdf`,
+# `zeroize`, ...) was already vendored offline for `crates/armada-crypto`,
+# so this adds zero new registry entries to the shared `Cargo.lock`.
 [package]
 name = "armada-mobile-core"
 version = "0.1.0"
@@ -10,5 +18,5 @@ description = "Offline pure-Rust core: ZeroizingBytes, HKDF/SHA-256, artifact ma
 name = "armada_mobile_core"
 path = "src/lib.rs"
 
-# No external dependencies — pure std.
 [dependencies]
+armada-crypto = { path = "../../crates/armada-crypto" }
