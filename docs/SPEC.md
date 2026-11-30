@@ -28,7 +28,7 @@ Tasks are executed by `exophial` workers (`exophial intake` → `exophial dispat
 ```
 armada-client/
   package.json            npm workspaces: packages/*, apps/*, vendor/armada-sdk
-  .nvmrc                  18.20.4
+  .nvmrc                  22.20.0
   tsconfig.base.json
   glossary.md             canonical domain glossary
   vendor/armada-sdk/      git submodule, ship-armada/armada-sdk @ a77ceeb
@@ -66,7 +66,7 @@ Express, no Postgres: daemon HTTP uses `node:http`.
 
 | Thing | Pin |
 |---|---|
-| Node | 18.20.4, pinned hermetically in `flake.nix` / `nix/pins.nix` (and `.nvmrc`) |
+| Node | 22.20.0, pinned hermetically in `flake.nix` / `nix/pins.nix` (and `.nvmrc`) |
 | armada-sdk | `ship-armada/armada-sdk` `a77ceeb` (submodule) |
 | armada-nitro | `AFDudley/armada-nitro` (contracts, ABIs, and the test environment); commit pinned when its environment lands |
 | Armada deployment | Sepolia `demo3`: pool `0x5f3324b47b3CFf937BB67C30B362898E193e5216`, USDC `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`, deploy block `11588108`, chain id `11155111` |
@@ -98,7 +98,7 @@ manifest (P1-05). Switching target = switching manifest. Everything is proven on
 ## 6. Worker protocol (exophial)
 
 1. Work inside an isolated `exophial` worker worktree/container provisioned from `integrated` (`.exophial/config.yaml`,
-   hermetic Nix `flake.nix` gate pinning Node 18.20.4). Never commit directly to `integrated` or `main`.
+   hermetic Nix `flake.nix` gate pinning Node 22.20.0). Never commit directly to `integrated` or `main`.
 2. Do only what the filed pebble spec and brief say. If a fact in the brief is wrong (a path, a signature, a version),
    stop and report the discrepancy with evidence instead of improvising.
 3. Run the commit-boundary gate (`npm run check` inside the flake container) and the brief's acceptance commands

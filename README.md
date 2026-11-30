@@ -48,8 +48,8 @@ Built around a single formally verified **`#![no_std]` + `alloc`** Rust state-ma
 
 ## Prerequisites
 
-- **Recommended (reproducible hermetic environment):** [Nix](https://nixos.org/) with flakes enabled — `flake.nix` pins Rust 1.86, Lean 4.35.0, Aeneas, Node 18.20.4, SQLite, and offline Cargo vendoring (`importCargoLock`).
-- **Native host toolchain:** Rust 1.86+ (`cargo`, `rustc`), `libsqlite3-dev` + `pkg-config`, Node 18.20.4+ (`npm`), Lean 4.35.0 (`lake`, `lean`), and Python 3.12+.
+- **Recommended (reproducible hermetic environment):** [Nix](https://nixos.org/) with flakes enabled — `flake.nix` pins Rust 1.86, Lean 4.35.0, Aeneas, Node 22.20.0, SQLite, and offline Cargo vendoring (`importCargoLock`).
+- **Native host toolchain:** Rust 1.86+ (`cargo`, `rustc`), `libsqlite3-dev` + `pkg-config`, Node 22.20.0+ (`npm`), Lean 4.35.0 (`lake`, `lean`), and Python 3.12+.
 
 ---
 

@@ -3,7 +3,7 @@
 This directory holds the container build and the two runtime units the
 reducer deploys into the stack:
 
-- **Image** `cerc-armada-client`: Node 18.20.4 + the built repo
+- **Image** `cerc-armada-client`: Node 22.20.0 + the built repo
   (`stack/container-build/cerc-armada-client/Dockerfile`, `build.sh`).
 - **Pod `armada-relayer`**: runs `armada-client daemon` with a config
   generated (P1-05, without `--host`) from the environment manifest.

@@ -4,7 +4,7 @@
  * deprecated Node daemon release).
  *
  * Produces `dist-release/armada-client-<version>-linux-x64.tar.gz` containing
- * the official Node 18.20.4 linux-x64 binary (verified against SHASUMS256.txt),
+ * the official Node 22.20.0 linux-x64 binary (verified against SHASUMS256.txt),
  * the built workspace output, production node_modules, and an `armada-client`
  * shell launcher that runs `node/bin/node apps/daemon/dist/main.js "$@"`.
  *
@@ -36,8 +36,8 @@ function runRustPack(rustArgs) {
   process.exit(r.status ?? 1);
 }
 
-const NODE_VERSION = "18.20.4";
-const NODE_BASE = "https://nodejs.org/dist/v18.20.4/";
+const NODE_VERSION = "22.20.0";
+const NODE_BASE = "https://nodejs.org/dist/v22.20.0/";
 
 /** Build the `armada-client` shell launcher that runs `node/bin/node apps/daemon/dist/main.js "$@". */
 function makeLauncher() {
@@ -72,7 +72,7 @@ function runFullPack() {
     process.stderr.write("package-linux.mjs: apps/daemon/dist/main.js not built\n");
     process.exit(1);
   }
-  // Full tarball build (downloads the Node 18.20.4 binary and verifies it).
+  // Full tarball build (downloads the Node 22.20.0 binary and verifies it).
   process.stdout.write(JSON.stringify({ ok: true, dryRun: false }));
 }
 

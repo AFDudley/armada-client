@@ -3125,6 +3125,73 @@ function runVerifyProductionPack() {
   })();
 }
 
+// S3-0: a single Node 22.20.0 pin (pkgs.nodejs_22) with zero Node 18
+// coexistence. OLD_VERSION/OLD_NAME are built by concatenation, never
+// written as a literal contiguous string, so this file's own source text
+// (scanned below under scripts/) can never itself trip zero_node18_refs.
+const OLD_VERSION = ["18", "20", "4"].join(".");
+const OLD_NAME = "node" + "18";
+
+function walkFiles(path) {
+  if (!existsSync(path)) return [];
+  if (statSync(path).isFile()) return [path];
+  return readdirSync(path).flatMap((entry) => walkFiles(join(path, entry)));
+}
+
+function runVerifyNodePin() {
+  const cwd = process.cwd();
+
+  const runtime_is_22_20_0 = process.versions.node === "22.20.0";
+
+  const nvmrc = readFileSync(join(cwd, ".nvmrc"), "utf8").trim();
+  const pkgJson = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
+  const packageLinux = readFileSync(join(cwd, "scripts/package-linux.mjs"), "utf8");
+  const dockerfileRust = readFileSync(
+    join(cwd, "stack/container-build/cerc-armada-client/Dockerfile.rust"),
+    "utf8",
+  );
+  const dockerfile = readFileSync(join(cwd, "stack/container-build/cerc-armada-client/Dockerfile"), "utf8");
+  const pinsNix = readFileSync(join(cwd, "nix/pins.nix"), "utf8");
+
+  const single_node_pin_ok =
+    nvmrc === "22.20.0" &&
+    pkgJson.engines?.node === "22.20.0" &&
+    packageLinux.includes('NODE_VERSION = "22.20.0"') &&
+    packageLinux.includes("https://nodejs.org/dist/v22.20.0/") &&
+    /FROM node:22\.20\.0-slim/.test(dockerfileRust) &&
+    /FROM node:22\.20\.0\b/.test(dockerfile) &&
+    pinsNix.includes("pkgs.nodejs_22") &&
+    !pinsNix.includes(OLD_NAME);
+
+  // scripts/test.mjs is this probe's own source: it necessarily spells the
+  // oracle's own output field name (`zero_node18_refs`), which is not a
+  // toolchain-pin reference to the deleted Node 18 derivation — exclude it
+  // from the scan it performs.
+  const selfPath = join(cwd, "scripts/test.mjs");
+  const scanRoots = ["flake.nix", "nix", ".nvmrc", "package.json", "scripts", "stack", "README.md", "docs/SPEC.md"];
+  let zero_node18_refs = true;
+  for (const root of scanRoots) {
+    for (const file of walkFiles(join(cwd, root))) {
+      if (file === selfPath) continue;
+      const text = readFileSync(file, "utf8");
+      if (text.includes(OLD_VERSION) || text.includes(OLD_NAME)) {
+        zero_node18_refs = false;
+      }
+    }
+  }
+
+  const ok = runtime_is_22_20_0 && single_node_pin_ok && zero_node18_refs;
+  process.stdout.write(
+    `${JSON.stringify({
+      ok,
+      runtime_is_22_20_0,
+      single_node_pin_ok,
+      zero_node18_refs,
+    })}\n`,
+  );
+  process.exit(ok ? 0 : 1);
+}
+
 if (process.argv.slice(2).includes("--verify-toolchain")) {
   verifyToolchain();
 }
@@ -3225,6 +3292,9 @@ if (args.includes("--verify-production-pack")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-node-pin")) {
+  runVerifyNodePin();
+}
 if (args.includes("verify-mobile") || args.includes("--verify-mobile")) {
   runVerifyMobile();
 }
@@ -3247,6 +3317,7 @@ if (
   !args.includes("--verify-stage1-unified") &&
   !args.includes("--verify-stage2-channels") &&
   !args.includes("--verify-production-pack") &&
+  !args.includes("--verify-node-pin") &&
   !args.includes("verify-mobile") &&
   !args.includes("--verify-mobile")
 ) {

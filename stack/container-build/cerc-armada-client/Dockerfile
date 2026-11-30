@@ -1,4 +1,4 @@
-FROM node:18.20.4
+FROM node:22.20.0
 
 # P1-09: build the armada-client workspace inside the container.
 WORKDIR /workspace

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P1-09: build the cerc-armada-client image (Node 18.20.4).
+# P1-09: build the cerc-armada-client image (Node 22.20.0).
 # S2-2: `--rust` builds the zero-Node production image instead
 # (`Dockerfile.rust`, image tag suffixed `-rust`).
 set -euo pipefail
