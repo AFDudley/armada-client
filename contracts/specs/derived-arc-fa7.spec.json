@@ -1,0 +1,123 @@
+{
+  "id": "derived-arc-fa7",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a channel-manager validates a channel-transition then the channel-manager reports a result.\nWhat holds now? Describe the current, observed state. The mobile Rust crate contains duplicate hand-rolled SHA-256, HMAC, HKDF, and zeroize routines outside the root Rust workspace, and no unified Rust MessageTransport seam or 21-path channel, adjudicator, and HubCustodian EIP-1271 verification matrix exists.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The Stage 2 channel and core unification check reports ok equal to true, hand_rolled_crypto_deleted equal to true, rust_core_unified_ok equal to true, message_transport_ok equal to true, hub_custodian_eip1271_ok equal to true, and adjudicator_21_paths_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: node scripts/test.mjs --verify-stage2-channels returning JSON stdout with ok=true, hand_rolled_crypto_deleted=true, rust_core_unified_ok=true, message_transport_ok=true, hub_custodian_eip1271_ok=true, and adjudicator_21_paths_ok=true (exit 0). Preserve ALL existing --verify-* flags (including --verify-rust-core, --verify-mpc-core, --verify-stage0-e2e, --verify-stage1-rust, --verify-stage1-unified, --verify-core-model) and default node scripts/test.mjs so npm run check passes. Hermetic gate rules: ZERO new npm deps and ZERO new crates.io registry dependencies (do NOT modify package-lock.json, flake.nix, nix/*, or .exophial/invariants.ir.json; Cargo.lock may ONLY record the workspace path dependency from armada-mobile-core to armada-crypto with zero new registry entries). Keep crates/core-model strictly #![no_std]+alloc and #![forbid(unsafe_code)], and keep packages/rust-core/.cargo/config.toml (AC-028 Android 16 KB ELF alignment flag) intact. Deliverables: (1) Single authoritative audited crypto core (atomic cutover + delete): add packages/rust-core to root Cargo.toml workspace members, add armada-crypto = { path = '../../crates/armada-crypto' } to packages/rust-core/Cargo.toml, export sha256/hmac_sha256/hkdf_extract_sha256/hkdf_expand_sha256/anti_phish_checksum from crates/armada-crypto using audited sha2/hmac/hkdf crates, and DELETE all hand-rolled SHA-256 (SHA256_INIT/SHA256_K/rotl), hand-rolled HMAC/HKDF, and hand-rolled volatile zeroize loops from packages/rust-core/src/{crypto.rs,zeroize.rs}, replacing them with thin wrappers over crates/armada-crypto and zeroize::Zeroizing (keep all existing public symbols and RFC 4231/5869/backup parity tests passing, remove packages/rust-core/Cargo.lock if superseded by root Cargo.lock). (2) Phase 2 MessageTransport trait + Waku/HTTP transport seam in crates/daemon/src/transport.rs: define a protocol-clean MessageTransport trait (send/subscribe over Armada content topics) with an in-memory multi-peer router and an HTTP/Waku-shaped peer transport adapter, wired into crates/daemon HTTP routes POST /transport/send and GET /transport/messages?topic=.... (3) HubCustodian EIP-1271 + 21-path channel/adjudicator/watchtower matrix in crates/daemon/src/channels.rs (and tests in crates/daemon/tests/adjudicator_matrix.rs): implement deterministic HubCustodian custodian-aware signature verification (EIP-1271 magic value 0x1626ba7e + group-key rotation epoch check) and depositFromNote + AllocationType::SHIELD (== 3) + concludeAndTransferAllAssets funding/settlement modeling wired to armada_client_core_model::step and armada_crypto::deposit_binding, exercising all 21 contract-layer channel/adjudicator/watchtower paths (happy-path direct shield-funded open -> yield accrual -> cooperative conclude/settle to SHIELD; stale challenge -> watchtower SubmitCheckpoint -> settle; current challenge -> no spurious checkpoint; timeout finalize; wrong binding/selector/allocation-type rejections; custodian group-key rotation valid vs stale-epoch EIP-1271 rejection; partial/full unshield; duplicate/replayed turn rejections; reorg rollback of pending challenge). (4) Add --verify-stage2-channels handler in scripts/test.mjs verifying: (a) static check confirming SHA256_K / hand-rolled rotl / write_volatile loop are absent from packages/rust-core/src/ (hand_rolled_crypto_deleted=true), (b) unified workspace cargo test passing across core-model, armada-crypto, armada-mobile-core, and armada-daemon (rust_core_unified_ok=true), (c) live daemon /transport/send + /transport/messages round-trip (message_transport_ok=true), (d) HubCustodian EIP-1271 valid + rotated-epoch rejection (hub_custodian_eip1271_ok=true), and (e) full 21-path adjudicator/channel/watchtower matrix passing (adjudicator_21_paths_ok=true).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) Cargo.toml, crates/armada-crypto/, packages/rust-core/, crates/daemon/, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed MessageTransport trait, HubCustodian EIP-1271 verifier, and 21-path adjudicator matrix types.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Eliminate hand-rolled crypto duplication by binding armada-mobile-core structurally to audited armada-crypto and preserving core-model state invariants.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse transport topics, custodian epochs, and channel payloads once at the daemon boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile unified Rust workspace cleanly offline with zero warnings and zero new crates.io dependencies.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run node scripts/test.mjs --verify-stage2-channels and confirm all existing --verify-* gates remain green.",
+  "restatement": "If a channel-manager X1 validates a channel-transition then the channel-manager X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a channel-manager X1 validates a channel-transition then the channel-manager X1 reports a result."
+    }
+  ],
+  "goal": "If a channel-manager X1 validates a channel-transition then the channel-manager X1 reports a result.",
+  "acceptance_criteria": [
+    "If a channel-manager X1 validates a channel-transition then the channel-manager X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a channel-manager X1 validates a channel-transition then the channel-manager X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a channel-manager X1 validates a channel-transition then the channel-manager X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a channel-manager X1 validates a channel-transition then the channel-manager X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "hand_rolled_crypto_deleted",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "rust_core_unified_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "message_transport_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "hub_custodian_eip1271_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "adjudicator_21_paths_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-stage2-channels"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "acceptance": "Add typed MessageTransport trait, HubCustodian EIP-1271 verifier, and 21-path adjudicator matrix types.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Eliminate hand-rolled crypto duplication by binding armada-mobile-core structurally to audited armada-crypto and preserving core-model state invariants.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse transport topics, custodian epochs, and channel payloads once at the daemon boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile unified Rust workspace cleanly offline with zero warnings and zero new crates.io dependencies.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run node scripts/test.mjs --verify-stage2-channels and confirm all existing --verify-* gates remain green.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-001",
+    "AC-008",
+    "AC-013",
+    "AC-028",
+    "AC-030"
+  ]
+}

@@ -385,3 +385,4 @@
 {"type":"comment","timestamp":"2026-11-30T00:18:45.099904Z","issue_id":"arc-12a","payload":{"body":"intake-status: complete"}}
 {"type":"comment","timestamp":"2026-11-30T00:18:45.796078Z","issue_id":"arc-12a","payload":{"body":"worker-tier: default","tier":"default","verdict_kind":"worker_tier"}}
 {"type":"comment","timestamp":"2026-11-30T00:18:45.799598Z","issue_id":"arc-fa7","payload":{"body":"worker-tier: default","tier":"default","verdict_kind":"worker_tier"}}
+{"type":"comment","timestamp":"2026-11-30T00:18:51.628528Z","issue_id":"arc-12a","payload":{"base_sha":"0f8434be00fd2595e1289cf75cb6b4ad35423837","body":"base-sha: 0f8434be00fd2595e1289cf75cb6b4ad35423837 cc84cdb70822d","claim_id":"cc84cdb70822d","verdict_kind":"base_sha"}}
