@@ -1,6 +1,6 @@
 /*
   armada-client commit-boundary gate image built with Nix + nix2container.
-  Pins Node 18.20.4 (SPEC D1), official agy CLI, omp, POSIX/FHS tools, the
+  Pins Node 22.20.0 (pkgs.nodejs_22, SPEC D1), official agy CLI, omp, POSIX/FHS tools, the
   Lean 4.35.0 + Aeneas (c5eb4a2) toolchains (nix/lean.nix, nix/pins.nix) used
   by lean/ (see lean-toolchain), and a vendored, offline Cargo registry
   (Stage 1 S1-1, cargoVendor/cargoConfigRoot below) so `cargo build`/`cargo
@@ -30,7 +30,7 @@ let
     pkgs.shadow
     pkgs.catatonit
     pkgs.python312
-    pins.node18
+    pins.nodejs
     pins.agy
     pins.omp
     pkgs.rustc
@@ -110,7 +110,7 @@ EOF
 
   nodeModules = pkgs.importNpmLock.buildNodeModules {
     npmRoot = gateSrc;
-    nodejs = pins.node18;
+    nodejs = pins.nodejs;
   };
 
   nodeModulesLayer = n2c.buildLayer {

@@ -1,5 +1,5 @@
 {
-  description = "armada-client: Nix-built commit-boundary gate image (Node 18.20.4 + agy + omp + Lean 4.35.0 + Aeneas)";
+  description = "armada-client: Nix-built commit-boundary gate image (Node 22.20.0 + agy + omp + Lean 4.35.0 + Aeneas)";
 
   inputs = {
     # Shared host pin across exophial/cp2080 so toolchain store paths share cache.
@@ -35,7 +35,7 @@
         exophial-gate = exophialGate;
         rustc = pkgs.rustc;
         cargo = pkgs.cargo;
-        inherit (pins) node18 agy omp aeneas;
+        inherit (pins) nodejs agy omp aeneas;
         inherit (lean) lean4350 leanDispatch;
       };
     };

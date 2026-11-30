@@ -1,34 +1,11 @@
 /*
   Local Nix derivations for armada-client's commit-boundary gate and agent tooling:
-  exact Node 18.20.4 linux-x64 tarball (SPEC D1 + .nvmrc), official agy CLI, omp,
+  pkgs.nodejs_22 (exact version 22.20.0, pinned nixpkgs ac62194c), official agy CLI, omp,
   and the Aeneas (c5eb4a2) verification-backend extractor used by `lean/`.
 */
 { pkgs }:
 {
-  node18 = pkgs.stdenv.mkDerivation {
-    pname = "nodejs";
-    version = "18.20.4";
-    src = pkgs.fetchurl {
-      url = "https://nodejs.org/dist/v18.20.4/node-v18.20.4-linux-x64.tar.xz";
-      hash = "sha256-WS6zXDUsfAyMSy7PnBnWFeeN5owgtmDrdL2F+Mg5UGM=";
-    };
-    nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-    buildInputs = [
-      pkgs.stdenv.cc.cc.lib
-      pkgs.zlib
-    ];
-    installPhase = ''
-      runHook preInstall
-      mkdir -p $out
-      cp -r --no-preserve=ownership . $out/
-      chmod -R u+w $out
-      substituteInPlace $out/lib/node_modules/npm/bin/npm-cli.js $out/lib/node_modules/npm/bin/npx-cli.js \
-        --replace-quiet '#!/usr/bin/env node' "#!$out/bin/node"
-      runHook postInstall
-    '';
-    passthru.python = pkgs.python312;
-    meta.mainProgram = "node";
-  };
+  nodejs = pkgs.nodejs_22;
 
   agy = pkgs.stdenv.mkDerivation {
     pname = "agy";
