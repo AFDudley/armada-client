@@ -1,5 +1,9 @@
 import * as assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   INVARIANT_IDS,
   type InvariantId,
@@ -80,5 +84,26 @@ describe("@armada-client/invariants", () => {
       validateStaticFeeSchedule({ transfer: "5.5", unshield: "5000" }),
       false,
     );
+  });
+
+  it("stamps invariants_gen.ts provenance against .exophial/invariants.ir.json", () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const repoRoot = resolve(testDir, "../../..");
+    const irRaw = readFileSync(
+      resolve(repoRoot, ".exophial/invariants.ir.json"),
+      "utf8",
+    );
+    const expectedSha = createHash("sha256")
+      .update(irRaw, "utf8")
+      .digest("hex");
+    const genHeader = readFileSync(
+      resolve(repoRoot, "packages/invariants/src/invariants_gen.ts"),
+      "utf8",
+    )
+      .split(/\r?\n/)
+      .slice(0, 10)
+      .join("\n");
+    assert.match(genHeader, /source_target=npm:@armada-client\/core/);
+    assert.match(genHeader, new RegExp(`provenance_sha256=${expectedSha}`));
   });
 });

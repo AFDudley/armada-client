@@ -1,0 +1,82 @@
+"""Native Antigravity run_workflow entrypoint for verified-report (Surface B).
+
+Uses top-level await with Antigravity workflow primitives (CONVERSATION_ID,
+WORKSPACES, args, trajectory, agent, phase, log) to project structured tool
+evidence (dropping PLANNER_RESPONSE raw prose), drive a stateful hidden
+Claim Drafter agent with Exophial.Harness.decideRetry counterexample retries,
+render [VERIFIED]/[UNDISCHARGED]/[INTENT] badges, and emit a signed
+VerificationReceipt.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+
+def _bootstrap_repo_src(anchor: Path, search_path: list[str]) -> None:
+    """Place enclosing ``src`` first when generated modules exist; else append."""
+    for parent in (anchor, *anchor.parents):
+        cand = parent / "src"
+        if (cand / "exophial" / "__init__.py").is_file():
+            cand_str = str(cand)
+            if (cand / "exophial" / "bus_event_types.py").is_file():
+                if cand_str not in search_path:
+                    search_path.insert(0, cand_str)
+            elif cand_str not in search_path:
+                search_path.append(cand_str)
+            break
+
+
+def _resolve_repo_root(raw_args: object, workspaces: object) -> Path:
+    if isinstance(raw_args, dict):
+        repo_val = raw_args.get("repo")
+        if isinstance(repo_val, str) and repo_val.strip():
+            return Path(repo_val).resolve()
+    if isinstance(workspaces, tuple | list) and workspaces:
+        first = workspaces[0]
+        if isinstance(first, str) and first.strip():
+            return Path(first).resolve()
+    return Path.cwd().resolve()
+
+
+_repo_root = _resolve_repo_root(args, WORKSPACES)
+_anchor = Path(__file__).resolve() if "__file__" in globals() else _repo_root
+_bootstrap_repo_src(_anchor, sys.path)
+
+from exophial import verified_report  # noqa: E402
+
+_conv_arg = args.get("conversation_id") if isinstance(args, dict) else None
+_conversation_id = (
+    _conv_arg.strip() if isinstance(_conv_arg, str) and _conv_arg.strip() else str(CONVERSATION_ID)
+)
+_turn_arg = args.get("turn_id") if isinstance(args, dict) else None
+_turn_id = (
+    _turn_arg.strip()
+    if isinstance(_turn_arg, str) and _turn_arg.strip()
+    else f"step-{globals().get('STEP_INDEX', 0)}"
+)
+_drafter_arg = args.get("drafter_conversation_id") if isinstance(args, dict) else None
+_drafter_conv_id = (
+    _drafter_arg.strip()
+    if isinstance(_drafter_arg, str) and _drafter_arg.strip()
+    else f"{_conversation_id}-drafter"
+)
+_allow_build = bool(args.get("allow_build", False)) if isinstance(args, dict) else False
+
+result = await verified_report.run_native_verified_report_workflow(
+    _repo_root,
+    _conversation_id,
+    _turn_id,
+    trajectory_fn=trajectory,
+    agent_fn=agent,
+    phase_fn=phase,
+    log_fn=log,
+    drafter_conversation_id=_drafter_conv_id,
+    allow_build=_allow_build,
+)
+payload = verified_report.native_workflow_result_to_dict(result)
+print(json.dumps(payload, sort_keys=True))
+if not result.ok:
+    raise verified_report.VerifiedReportError(result.error)

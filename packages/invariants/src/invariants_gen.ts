@@ -1,5 +1,7 @@
 // Generated from canonical InvariantIRRegistry (root=AC-000, count=31).
 // Do not hand-edit.
+// source_target=npm:@armada-client/core
+// provenance_sha256=787b86d33ce8d7e3cdf609aa63384c25b865f7a960fadc4ae549c2451baa2c2b
 
 export const INVARIANT_IDS = [
   "AC-000",
