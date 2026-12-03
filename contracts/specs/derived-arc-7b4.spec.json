@@ -1,0 +1,107 @@
+{
+  "id": "derived-arc-7b4",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry verifies a manifest.\nWhat holds now? Describe the current, observed state. packages/invariants/src/invariants_gen.ts lacks source_target=npm:@armada-client/core and provenance_sha256 matching .exophial/invariants.ir.json, .agents/plugins/exophial/ omits PostToolUse/PostInvocation/Stop hooks and mcp_config.json, scripts/gates/check_invariant_amendment.py and docs/the-gates.md are missing, and scripts/config-from-manifest.mjs omits --check-onboarding JSON output.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. Observe that scripts/config-from-manifest.mjs --check-onboarding exits 0 with JSON fields ok=true, invariants_provenance_ok=true, agy_plugin_present=true, and amendment_guard_wired=true.\nWhat constraints apply? State them in plain prose. Correct-by-Construction (Epic 6.3 check-onboarding parity): (1) Stamp packages/invariants/src/invariants_gen.ts header comments with exact 'source_target=npm:@armada-client/core' and 'provenance_sha256=<sha256 of .exophial/invariants.ir.json>' (zero hand-edited drift). (2) Reconcile .agents/plugins/exophial/ so hooks.json covers all 6 guard events (SessionStart, PreInvocation, PreToolUse covering write_file and edit_file, PostToolUse, PostInvocation, Stop), mcp_config.json is non-empty JSON, rules/AGENTS.md and skills/ are present. (3) Add scripts/gates/check_invariant_amendment.py (thin wrapper delegating strictly to 'exophial gate check-amendment --repo <root>') + scripts/gates/CLAUDE.md (required by claude-md-coverage hook for any new directory!) + docs/the-gates.md documenting invariant-amendment-guard. (4) Extend existing scripts/config-from-manifest.mjs to support '--check-onboarding' (Node ESM, zero external deps) printing JSON {ok, invariants_provenance_ok, agy_plugin_present, amendment_guard_wired} verifying: (a) invariants_gen.ts has source_target=npm:@armada-client/core and provenance_sha256 == sha256(.exophial/invariants.ir.json); (b) .agents/plugins/exophial/hooks.json has all 6 guard events + PreToolUse write_file/edit_file and mcp_config.json is non-empty; (c) scripts/gates/check_invariant_amendment.py exists, .pre-commit-config.yaml wires id: invariant-amendment-guard referencing scripts/gates/check_invariant_amendment.py, and docs/the-gates.md mentions invariant-amendment-guard. (5) Split commits cleanly for env_change_e2e: Commit 1 updates invariants_gen.ts, .agents/plugins/exophial/, scripts/gates/check_invariant_amendment.py, scripts/gates/CLAUDE.md, docs/the-gates.md, scripts/config-from-manifest.mjs, and unit test; Commit 2 (env-only: .pre-commit-config.yaml ONLY) adds the invariant-amendment-guard hook (stages: [pre-commit], pass_filenames: false, always_run: true). Use scripts/config-from-manifest.mjs with interpreter node and args ['--check-onboarding'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/invariants/src/invariants_gen.ts, .agents/plugins/exophial/, scripts/gates/, docs/the-gates.md, scripts/config-from-manifest.mjs, .pre-commit-config.yaml\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing registry, invariant, and manifest vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new TypeScript domain types required.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Stamp invariants_gen.ts provenance against .exophial/invariants.ir.json and wire invariant-amendment-guard.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate .agents/plugins/exophial/ manifests, provenance hash, and .pre-commit-config.yaml once at the scripts/config-from-manifest.mjs boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep npm run build and strict TypeScript type-checking green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/config-from-manifest.mjs --check-onboarding exits 0 with ok=true, invariants_provenance_ok=true, agy_plugin_present=true, and amendment_guard_wired=true and npm run check passes.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "invariants_provenance_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "agy_plugin_present",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "amendment_guard_wired",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 30,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--check-onboarding"
+        ],
+        "interpreter": "node",
+        "script": "scripts/config-from-manifest.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing registry, invariant, and manifest vocabulary."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "No new TypeScript domain types required."
+    },
+    {
+      "acceptance": "Stamp invariants_gen.ts provenance against .exophial/invariants.ir.json and wire invariant-amendment-guard.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate .agents/plugins/exophial/ manifests, provenance hash, and .pre-commit-config.yaml once at the scripts/config-from-manifest.mjs boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep npm run build and strict TypeScript type-checking green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/config-from-manifest.mjs --check-onboarding exits 0 with ok=true, invariants_provenance_ok=true, agy_plugin_present=true, and amendment_guard_wired=true and npm run check passes.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000"
+  ]
+}
