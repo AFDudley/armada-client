@@ -116,6 +116,19 @@ repos:
         language: system
         stages: [commit-msg]
 
+  # invariant-amendment-guard: verify .exophial/invariants.ir.json amendments
+  # conform to authorized amendment modes and pass the live diff guard
+  # (documented in docs/the-gates.md).
+  - repo: local
+    hooks:
+      - id: invariant-amendment-guard
+        name: Guard invariant IR amendments against unauthorized edits
+        entry: python3 scripts/gates/check_invariant_amendment.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+
   # === Base hooks ===
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
