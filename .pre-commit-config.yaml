@@ -3,6 +3,8 @@
 # Run: pre-commit install && pre-commit run --all-files
 # Never clobbered on re-run (template force=false).
 
+default_stages: [pre-commit]
+
 repos:
   # === Exophial-vendored gates ===
   # claude-md-coverage: a commit that INTRODUCES a source directory must add
