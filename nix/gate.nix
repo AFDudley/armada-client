@@ -40,6 +40,7 @@ let
     pkgs.sqlite
     pkgs.sqlite.dev
     pkgs.sqlite.out
+    pkgs.foundry
   ];
 
   nixLdLibs = pkgs.runCommand "armada-client-gate-nix-ld-libs" { } ''
