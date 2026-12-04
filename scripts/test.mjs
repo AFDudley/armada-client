@@ -15,7 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { extractTarGz } from "./tar-mini.mjs";
 
-const EXPECTED_COUNT = 32;
+const EXPECTED_COUNT = 35;
 const EXPECTED_ROOT_ID = "AC-000";
 const REQUIRED_DOCS = [
   "docs/SPEC.md",
@@ -287,9 +287,62 @@ function runVerifyConfig() {
       config_ok = false;
     }
 
-    const ok = config_ok && manifest_ok;
+    // metalex_manifest_ok (M1, AC-036 foundation): the fixturenet manifest
+    // (unrecognized chainId, no explicit `metalex`) projects with NO
+    // `metalex` section; a mainnet/Sepolia chainId with no explicit
+    // `metalex` projects the known `cyberAgreementRegistry` default and
+    // `parseConfig` accepts it; an explicit manifest `metalex` section
+    // round-trips its addresses unchanged through `parseConfig`; and
+    // `parseConfig` strictly refuses a `metalex` section missing the
+    // required `cyberAgreementRegistry` address.
+    const DEFAULT_CYBER_AGREEMENT_REGISTRY = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+    const fixturenetHasNoMetalex = config.metalex === undefined;
+
+    const mainnetManifest = { ...manifest, network: { ...manifest.network, chainId: 1 } };
+    const mainnetConfig = projectManifest(mainnetManifest, { host: true });
+    const mainnetDefaultOk =
+      mainnetConfig.metalex?.cyberAgreementRegistry === DEFAULT_CYBER_AGREEMENT_REGISTRY;
+    let mainnetDefaultParsesOk = true;
+    try {
+      parseConfig(mainnetConfig, join(cwd, "data"));
+    } catch {
+      mainnetDefaultParsesOk = false;
+    }
+
+    const explicitMetalexManifest = {
+      ...manifest,
+      metalex: {
+        cyberAgreementRegistry: "0x0000000000000000000000000000000000000011",
+        roundManager: "0x0000000000000000000000000000000000000012",
+      },
+    };
+    const explicitConfig = projectManifest(explicitMetalexManifest, { host: true });
+    let explicitMetalexOk = true;
+    try {
+      const parsed = parseConfig(explicitConfig, join(cwd, "data"));
+      explicitMetalexOk =
+        parsed.metalex?.roundManager !== undefined && parsed.metalex?.dealManager === undefined;
+    } catch {
+      explicitMetalexOk = false;
+    }
+
+    let malformedMetalexRejected = false;
+    try {
+      parseConfig({ ...config, metalex: { roundManager: "0x0000000000000000000000000000000000000012" } }, join(cwd, "data"));
+    } catch {
+      malformedMetalexRejected = true;
+    }
+
+    const metalex_manifest_ok =
+      fixturenetHasNoMetalex &&
+      mainnetDefaultOk &&
+      mainnetDefaultParsesOk &&
+      explicitMetalexOk &&
+      malformedMetalexRejected;
+
+    const ok = config_ok && manifest_ok && metalex_manifest_ok;
     process.stdout.write(
-      `${JSON.stringify({ ok, config_ok, manifest_ok })}\n`,
+      `${JSON.stringify({ ok, config_ok, manifest_ok, metalex_manifest_ok })}\n`,
     );
     process.exit(ok ? 0 : 1);
   })();
@@ -1839,16 +1892,53 @@ function checkTourOk(leanBuild) {
   );
 }
 
+// Execution gate (AC-036/AC-038): the MetaLeX engagement core's Lean-vs-Rust
+// differential conformance test (`crates/core-model/tests/
+// metalex_conformance.rs`, spawning the real `lake`-built
+// `metalexConformance` Lean executable) — confirms `engagement_step`'s Rust
+// behavior agrees byte-for-byte with the proved `engagementStep` Lean
+// definition across every generated trace, no mocks in the path.
+function checkMetalexConformanceOk(leanBuild) {
+  if (!leanBuild.ok) return false;
+  const r = spawnSync(
+    "cargo",
+    ["test", "--offline", "--test", "metalex_conformance"],
+    { cwd: join(process.cwd(), CORE_MODEL_CRATE_DIR), encoding: "utf8" },
+  );
+  const stdout = r.stdout ?? "";
+  return (
+    r.status === 0 &&
+    stdout.includes("lean_and_rust_metalex_cores_agree_on_every_generated_trace ... ok")
+  );
+}
+
 function runVerifyCoreModel() {
   const { lean_ok, build: leanBuild } = checkLeanOk();
-  const no_sorry_ok = checkNoSorryOk(leanBuild);
+  const zero_sorry = checkNoSorryOk(leanBuild);
   const boundary_ok = checkBoundaryOk();
-  const emitter_ok = checkEmitterOk();
+  const emitter_drift_ok = checkEmitterOk();
   const mutation_ok = checkMutationOk();
   const tour_ok = checkTourOk(leanBuild);
-  const ok = lean_ok && no_sorry_ok && boundary_ok && emitter_ok && mutation_ok && tour_ok;
+  const metalex_conformance_ok = checkMetalexConformanceOk(leanBuild);
+  const ok =
+    lean_ok &&
+    zero_sorry &&
+    boundary_ok &&
+    emitter_drift_ok &&
+    mutation_ok &&
+    tour_ok &&
+    metalex_conformance_ok;
   process.stdout.write(
-    `${JSON.stringify({ ok, lean_ok, no_sorry_ok, boundary_ok, emitter_ok, mutation_ok, tour_ok })}\n`,
+    `${JSON.stringify({
+      ok,
+      lean_ok,
+      zero_sorry,
+      boundary_ok,
+      emitter_drift_ok,
+      mutation_ok,
+      tour_ok,
+      metalex_conformance_ok,
+    })}\n`,
   );
   process.exit(ok ? 0 : 1);
 }

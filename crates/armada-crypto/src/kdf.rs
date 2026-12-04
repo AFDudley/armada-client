@@ -7,6 +7,13 @@
 //! root secret and wallet id a web/mobile client derives from the same
 //! signature, so a backup sealed by one side names the same wallet to the
 //! other.
+//!
+//! Also derives MetaLeX engagement keys (AC-037, M1): HKDF-Extract-then-
+//! Expand, salt `armada-metalex`, info `engagement/` || the engagement
+//! index as a big-endian `u32` — one engagement key per ephemeral/durable
+//! engagement index, never reused raw across the JS/Hermes heap (the
+//! `Zeroizing` buffer this module returns is the only place the derived
+//! bytes live before the caller consumes them).
 
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -21,6 +28,11 @@ const HMAC_SHA256_LEN: usize = 32;
 const ROOT_SECRET_SALT: &[u8] = b"armada-v1";
 const ROOT_SECRET_INFO: &[u8] = b"root";
 const WALLET_ID_INFO: &[u8] = b"armada-wallet-id:v1";
+
+/// MetaLeX engagement key length (AC-037): a 32-byte symmetric key.
+pub const METALEX_ENGAGEMENT_KEY_LEN: usize = 32;
+const METALEX_ENGAGEMENT_SALT: &[u8] = b"armada-metalex";
+const METALEX_ENGAGEMENT_INFO_PREFIX: &[u8] = b"engagement/";
 
 /// Thrown only on a malformed-length input — every other step here is
 /// infallible HKDF arithmetic.
@@ -76,6 +88,24 @@ pub fn derive_wallet_id(root_secret: &[u8; ROOT_SECRET_LEN]) -> [u8; WALLET_ID_L
     out
 }
 
+/// Derives a MetaLeX engagement key (AC-037) via HKDF-Extract-then-Expand:
+/// salt `armada-metalex`, info `engagement/` || `index` as a big-endian
+/// `u32`. `ikm` is the engagement's own root key material (never the bare
+/// wallet root secret reused directly — the caller derives a
+/// per-engagement `ikm` upstream). Zeroized on drop: an engagement key is
+/// key material, never left in a buffer the allocator can hand back out
+/// un-wiped.
+pub fn derive_engagement_key(ikm: &[u8], index: u32) -> Zeroizing<[u8; METALEX_ENGAGEMENT_KEY_LEN]> {
+    let mut info = [0u8; METALEX_ENGAGEMENT_INFO_PREFIX.len() + 4];
+    info[..METALEX_ENGAGEMENT_INFO_PREFIX.len()].copy_from_slice(METALEX_ENGAGEMENT_INFO_PREFIX);
+    info[METALEX_ENGAGEMENT_INFO_PREFIX.len()..].copy_from_slice(&index.to_be_bytes());
+    let hk = Hkdf::<Sha256>::new(Some(METALEX_ENGAGEMENT_SALT), ikm);
+    let mut okm = Zeroizing::new([0u8; METALEX_ENGAGEMENT_KEY_LEN]);
+    hk.expand(&info, &mut *okm)
+        .expect("HKDF-SHA-256 expand of 32 bytes never exceeds the 255*32-byte RFC 5869 limit");
+    okm
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +135,33 @@ mod tests {
     #[test]
     fn derive_root_secret_rejects_wrong_length_signature() {
         assert!(derive_root_secret(&[0u8; 64]).is_err());
+    }
+
+    // AC-037 known-answer test: ground truth computed independently via
+    // Python `hmac`/`hashlib` RFC 5869 HKDF-Extract-then-Expand (salt
+    // `armada-metalex`, info `engagement/` || big-endian `u32` index) over
+    // a fixed 32-byte IKM (every byte `0x22`) — not derived by running this
+    // implementation, so it is independent of it (`docs/the-gates.md` "the
+    // oracle must be independent of the implementation").
+    const METALEX_FIXED_IKM: [u8; 32] = [0x22; 32];
+
+    #[test]
+    fn derive_engagement_key_matches_independent_hkdf_vectors() {
+        let vectors: [(u32, &str); 3] = [
+            (0, "6a0fa46468340c4105bf8daf319a8f15c624883eab896918b3f6e1ace1f8573d"),
+            (1, "348be2dc5e833b84597d25cd0eb668e7468818f0a4f67ea0cae0b17fba0e2c66"),
+            (42, "9954994de7e7271daa217bf5f34676085ce105d251f780846d87f77c83e344a7"),
+        ];
+        for (index, expected_hex) in vectors {
+            let key = derive_engagement_key(&METALEX_FIXED_IKM, index);
+            assert_eq!(hex::encode(&*key), expected_hex, "index {index}");
+        }
+    }
+
+    #[test]
+    fn derive_engagement_key_differs_across_indices() {
+        let a = derive_engagement_key(&METALEX_FIXED_IKM, 7);
+        let b = derive_engagement_key(&METALEX_FIXED_IKM, 8);
+        assert_ne!(&*a, &*b);
     }
 }

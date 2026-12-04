@@ -1,6 +1,7 @@
 //! `crates/core-model` — the Stage 0 (S0-1) unified Lean -> Rust -> Lean pure
-//! core (docs/process.md Layer 2). `generated.rs` is emitted from
-//! `lean/ArmadaClient/Spec/{Types,Machine}.lean` by
+//! core (docs/process.md Layer 2), extended in Stage 3 (M1) with the MetaLeX
+//! engagement core (AC-036/AC-037/AC-038). `generated.rs` is emitted from
+//! `lean/ArmadaClient/Spec/{Types,Machine,MetaLeX}.lean` by
 //! `scripts/emit_core_model.py` — never hand-edit it; regenerate instead.
 //!
 //! `#![no_std]`/`#![forbid(unsafe_code)]` live here, in the crate root: an
@@ -283,5 +284,127 @@ mod tests {
         assert!(has_event(&|e| matches!(e, ClientEvent::ChallengeRegistered { .. })));
         assert!(has_event(&|e| matches!(e, ClientEvent::SettleShield)));
         assert!(has_event(&|e| matches!(e, ClientEvent::Unshield { .. })));
+    }
+
+    // -- MetaLeX engagement core (Stage 3, M1): AC-036 non-reuse/disjointness
+    // and AC-038 funding provenance, mirroring the proved
+    // `lean/ArmadaClient/Spec/MetaLeX.lean` `engagementStep` theorems. --------
+
+    #[test]
+    fn issue_ephemeral_from_fresh_rejects_zero_index() {
+        let (state, effect) = engagement_step(EngagementState::Fresh, EngagementEvent::IssueEphemeral { index: 0 });
+        assert_eq!(state, EngagementState::Fresh);
+        assert_eq!(effect, EngagementEffect::Refuse { reason: EngagementRejection::EphemeralIndexNotMonotonic });
+    }
+
+    #[test]
+    fn issue_ephemeral_reissue_must_strictly_increase() {
+        let issued = EngagementState::EphemeralIssued { index: 5 };
+        let (same_state, same_effect) = engagement_step(issued, EngagementEvent::IssueEphemeral { index: 5 });
+        assert_eq!(same_state, issued);
+        assert_eq!(same_effect, EngagementEffect::Refuse { reason: EngagementRejection::EphemeralIndexNotMonotonic });
+
+        let (lower_state, lower_effect) = engagement_step(issued, EngagementEvent::IssueEphemeral { index: 3 });
+        assert_eq!(lower_state, issued);
+        assert_eq!(lower_effect, EngagementEffect::Refuse { reason: EngagementRejection::EphemeralIndexNotMonotonic });
+
+        let (higher_state, higher_effect) = engagement_step(issued, EngagementEvent::IssueEphemeral { index: 6 });
+        assert_eq!(higher_state, EngagementState::EphemeralIssued { index: 6 });
+        assert_eq!(higher_effect, EngagementEffect::DeriveEphemeralKey { index: 6 });
+    }
+
+    #[test]
+    fn register_durable_from_fresh_binds_and_registering_same_persona_again_is_idempotent() {
+        let (bound, effect) = engagement_step(
+            EngagementState::Fresh,
+            EngagementEvent::RegisterDurable {
+                existing: PersonaRegistration::Unregistered,
+                kind: PersonaKind::Round,
+                id: 7,
+            },
+        );
+        assert_eq!(bound, EngagementState::DurableBound { kind: PersonaKind::Round, id: 7 });
+        assert_eq!(effect, EngagementEffect::BindDurablePersona { kind: PersonaKind::Round, id: 7 });
+
+        let (rebound, _) = engagement_step(
+            bound,
+            EngagementEvent::RegisterDurable {
+                existing: PersonaRegistration::RegisteredAs { kind: PersonaKind::Round },
+                kind: PersonaKind::Round,
+                id: 7,
+            },
+        );
+        assert_eq!(rebound, bound);
+    }
+
+    #[test]
+    fn register_durable_rejects_a_foreign_kind_or_id_disjointness() {
+        let bound = EngagementState::DurableBound { kind: PersonaKind::Round, id: 7 };
+
+        let (wrong_kind_state, wrong_kind_effect) = engagement_step(
+            bound,
+            EngagementEvent::RegisterDurable {
+                existing: PersonaRegistration::RegisteredAs { kind: PersonaKind::Round },
+                kind: PersonaKind::Deal,
+                id: 7,
+            },
+        );
+        assert_eq!(wrong_kind_state, bound);
+        assert_eq!(wrong_kind_effect, EngagementEffect::Refuse { reason: EngagementRejection::PersonaKindMismatch });
+
+        let (wrong_id_state, wrong_id_effect) = engagement_step(
+            bound,
+            EngagementEvent::RegisterDurable {
+                existing: PersonaRegistration::RegisteredAs { kind: PersonaKind::Round },
+                kind: PersonaKind::Round,
+                id: 8,
+            },
+        );
+        assert_eq!(wrong_id_state, bound);
+        assert_eq!(wrong_id_effect, EngagementEffect::Refuse { reason: EngagementRejection::PersonaKindMismatch });
+    }
+
+    #[test]
+    fn fund_inbound_accepts_every_legal_source_unchanged() {
+        for source in [FundingSource::PrivacyPool, FundingSource::Relayer, FundingSource::ArmadaNitroHub] {
+            let (state, effect) =
+                engagement_step(EngagementState::EphemeralIssued { index: 1 }, EngagementEvent::FundInbound { source });
+            assert_eq!(state, EngagementState::Funded { kind: EngagementKind::Ephemeral, source });
+            assert_eq!(effect, EngagementEffect::AcceptInboundFunding { source });
+        }
+    }
+
+    #[test]
+    fn return_outbound_succeeds_only_to_zero_zk() {
+        let funded = EngagementState::Funded { kind: EngagementKind::Durable, source: FundingSource::Relayer };
+
+        let (returned, effect) =
+            engagement_step(funded, EngagementEvent::ReturnOutbound { destination: WithdrawalDestination::ZeroZk });
+        assert_eq!(returned, EngagementState::Returned);
+        assert_eq!(effect, EngagementEffect::SubmitOutboundReturn);
+
+        let (unchanged, rejected) =
+            engagement_step(funded, EngagementEvent::ReturnOutbound { destination: WithdrawalDestination::External });
+        assert_eq!(unchanged, funded);
+        assert_eq!(rejected, EngagementEffect::Refuse { reason: EngagementRejection::OutboundNotZeroZk });
+    }
+
+    #[test]
+    fn returned_is_terminal_every_event_refused() {
+        let events = [
+            EngagementEvent::IssueEphemeral { index: 1 },
+            EngagementEvent::RegisterDurable {
+                existing: PersonaRegistration::Unregistered,
+                kind: PersonaKind::CyberAgreement,
+                id: 1,
+            },
+            EngagementEvent::FundInbound { source: FundingSource::PrivacyPool },
+            EngagementEvent::ReturnOutbound { destination: WithdrawalDestination::ZeroZk },
+        ];
+        for event in events {
+            let (state, effect) = engagement_step(EngagementState::Returned, event);
+            assert_eq!(state, EngagementState::Returned);
+            assert_eq!(effect, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement });
+        }
     }
 }

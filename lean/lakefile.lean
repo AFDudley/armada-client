@@ -10,3 +10,7 @@ lean_lib ArmadaClient where
 @[default_target]
 lean_exe conformance where
   root := `ArmadaClient.Conformance
+
+@[default_target]
+lean_exe metalexConformance where
+  root := `ArmadaClient.MetalexConformance

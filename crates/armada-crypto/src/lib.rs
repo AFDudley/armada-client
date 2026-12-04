@@ -40,5 +40,5 @@ pub use hub_custodian::{
     FrostGroup, GroupSignature, EIP1271_INVALID_VALUE, EIP1271_MAGIC_VALUE as HUB_CUSTODIAN_EIP1271_MAGIC_VALUE,
     OPERATION_TYPEHASH,
 };
-pub use kdf::{derive_root_secret, derive_wallet_id, KdfError};
+pub use kdf::{derive_engagement_key, derive_root_secret, derive_wallet_id, KdfError, METALEX_ENGAGEMENT_KEY_LEN};
 pub use primitives::{anti_phish_checksum, hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, sha256};

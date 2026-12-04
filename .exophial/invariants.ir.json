@@ -288,6 +288,33 @@
       "proof_ref": null,
       "module": "docs/SPEC.md",
       "stage": "phase-2"
+    },
+    {
+      "id": "AC-036",
+      "parent": "AC-000",
+      "ace": "A proved lean/ArmadaClient/Spec/MetaLeX.lean engagement core establishes EngagementKind.ephemeral key-index monotonic non-reuse and durable persona disjointness across every (EngagementState, EngagementEvent) transition, emitted deterministically to crates/core-model by scripts/emit_core_model.py.",
+      "rung": "proof",
+      "proof_ref": null,
+      "module": "docs/SPEC.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-037",
+      "parent": "AC-036",
+      "ace": "MetaLeX engagement keys are derived via HKDF-SHA-256 (salt armada-metalex, info engagement/ || uint32(index)) inside forbid(unsafe_code) crates/armada-crypto, returned in Zeroizing buffers with zero raw key material ever reaching the JS/Hermes heap.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/SPEC.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-038",
+      "parent": "AC-036",
+      "ace": "MetaLeX engagement funding accepts inbound transfers only from PrivacyPool, the relayer, or the armada-nitro HubCustodian, and accepts outbound returns only to the 0zk shielded address, both enforced by the proved lean/ArmadaClient/Spec/MetaLeX.lean engagement core and its Lean-vs-Rust differential conformance check.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/SPEC.md",
+      "stage": "phase-3"
     }
   ]
 }

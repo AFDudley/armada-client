@@ -1,7 +1,7 @@
-// Generated from canonical InvariantIRRegistry (root=AC-000, count=32).
+// Generated from canonical InvariantIRRegistry (root=AC-000, count=35).
 // Do not hand-edit.
 // source_target=npm:@armada-client/core
-// provenance_sha256=8a938cd937356fcb8f9424ee0a4fab6af7aeb12950f0c630b69fddd42a8c67ac
+// provenance_sha256=522396f961412d691a85788f287ae6bc9bb63d8ae939bb12c6487583f1482235
 
 export const INVARIANT_IDS = [
   "AC-000",
@@ -36,6 +36,9 @@ export const INVARIANT_IDS = [
   "AC-029",
   "AC-030",
   "AC-031",
+  "AC-036",
+  "AC-037",
+  "AC-038",
 ] as const;
 
 export type InvariantId = (typeof INVARIANT_IDS)[number];
@@ -338,6 +341,33 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
     parent: "AC-027",
     rung: "check",
     stage: "phase-2",
+    module: "docs/SPEC.md",
+    proofRef: null,
+  },
+  "AC-036": {
+    id: "AC-036",
+    ace: "A proved lean/ArmadaClient/Spec/MetaLeX.lean engagement core establishes EngagementKind.ephemeral key-index monotonic non-reuse and durable persona disjointness across every (EngagementState, EngagementEvent) transition, emitted deterministically to crates/core-model by scripts/emit_core_model.py.",
+    parent: "AC-000",
+    rung: "proof",
+    stage: "phase-3",
+    module: "docs/SPEC.md",
+    proofRef: null,
+  },
+  "AC-037": {
+    id: "AC-037",
+    ace: "MetaLeX engagement keys are derived via HKDF-SHA-256 (salt armada-metalex, info engagement/ || uint32(index)) inside forbid(unsafe_code) crates/armada-crypto, returned in Zeroizing buffers with zero raw key material ever reaching the JS/Hermes heap.",
+    parent: "AC-036",
+    rung: "construction",
+    stage: "phase-3",
+    module: "docs/SPEC.md",
+    proofRef: null,
+  },
+  "AC-038": {
+    id: "AC-038",
+    ace: "MetaLeX engagement funding accepts inbound transfers only from PrivacyPool, the relayer, or the armada-nitro HubCustodian, and accepts outbound returns only to the 0zk shielded address, both enforced by the proved lean/ArmadaClient/Spec/MetaLeX.lean engagement core and its Lean-vs-Rust differential conformance check.",
+    parent: "AC-036",
+    rung: "check",
+    stage: "phase-3",
     module: "docs/SPEC.md",
     proofRef: null,
   },

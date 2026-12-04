@@ -1,18 +1,22 @@
 // GENERATED FILE — do not hand-edit.
 //
-// Emitted from `lean/ArmadaClient/Spec/Types.lean` and
-// `lean/ArmadaClient/Spec/Machine.lean` by `scripts/emit_core_model.py`.
+// Emitted from `lean/ArmadaClient/Spec/Types.lean`,
+// `lean/ArmadaClient/Spec/Machine.lean`, and
+// `lean/ArmadaClient/Spec/MetaLeX.lean` by `scripts/emit_core_model.py`.
 // Regenerate with `python3 scripts/emit_core_model.py`; verify zero drift
 // with `python3 scripts/emit_core_model.py --check`.
 //
 // Stage 0 (S0-1) pure core: the shield -> HubCustodian yield -> watchtower
-// checkpoint -> SHIELD settle -> unshield state machine. The crate's
-// `#![no_std]`/`#![forbid(unsafe_code)]` attributes live in `src/lib.rs`
-// (the crate root) — an inner attribute only takes effect there, never in
-// a submodule, so this generated module declares no crate attributes of
-// its own (see `docs/process.md` Layer 2): no ambient IO, no clock, no
-// filesystem, no network, no randomness — every value this module's
-// functions produce is a pure function of its explicit arguments.
+// checkpoint -> SHIELD settle -> unshield state machine. Stage 3 (M1) adds
+// the MetaLeX engagement core: key-index monotonic non-reuse, durable
+// persona disjointness, and inbound/outbound funding provenance
+// (`EngagementState`/`EngagementEvent`/`EngagementEffect`/`engagement_step`).
+// The crate's `#![no_std]`/`#![forbid(unsafe_code)]` attributes live in
+// `src/lib.rs` (the crate root) — an inner attribute only takes effect
+// there, never in a submodule, so this generated module declares no crate
+// attributes of its own (see `docs/process.md` Layer 2): no ambient IO, no
+// clock, no filesystem, no network, no randomness — every value this
+// module's functions produce is a pure function of its explicit arguments.
 
 use alloc::vec::Vec;
 
@@ -62,6 +66,74 @@ pub enum ClientEffect {
 pub enum WatchtowerDecision {
     IgnoreCurrent,
     RespondCheckpoint { held_turn: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonaKind {
+    CyberAgreement,
+    Round,
+    Deal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngagementKind {
+    Ephemeral,
+    Durable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FundingSource {
+    PrivacyPool,
+    Relayer,
+    ArmadaNitroHub,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WithdrawalDestination {
+    ZeroZk,
+    External,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonaRegistration {
+    Unregistered,
+    RegisteredAs { kind: PersonaKind },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngagementRejection {
+    EphemeralIndexNotMonotonic,
+    EngagementKindMismatch,
+    PersonaKindMismatch,
+    OutboundNotZeroZk,
+    NoActiveEngagement,
+    EngagementAlreadyFunded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngagementState {
+    Fresh,
+    EphemeralIssued { index: u64 },
+    DurableBound { kind: PersonaKind, id: u64 },
+    Funded { kind: EngagementKind, source: FundingSource },
+    Returned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngagementEvent {
+    IssueEphemeral { index: u64 },
+    RegisterDurable { existing: PersonaRegistration, kind: PersonaKind, id: u64 },
+    FundInbound { source: FundingSource },
+    ReturnOutbound { destination: WithdrawalDestination },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngagementEffect {
+    DeriveEphemeralKey { index: u64 },
+    BindDurablePersona { kind: PersonaKind, id: u64 },
+    AcceptInboundFunding { source: FundingSource },
+    SubmitOutboundReturn,
+    Refuse { reason: EngagementRejection },
 }
 
 /// The Nitro watchtower's pure decision -- see `lean/ArmadaClient/Spec/Machine.lean` `watchtowerDecide`.
@@ -165,3 +237,34 @@ pub fn effect_is_reject(effect: &ClientEffect) -> bool {
     }
 }
 
+/// The MetaLeX engagement core's pure step function -- see `lean/ArmadaClient/Spec/MetaLeX.lean` `engagementStep`. Total: every `(EngagementState, EngagementEvent)` pair is matched explicitly, no wildcard arm — this is the Stage 3 (M1) AC-036 non-reuse/disjointness and AC-038 funding-provenance core.
+pub fn engagement_step(state: EngagementState, event: EngagementEvent) -> (EngagementState, EngagementEffect) {
+    match (state, event) {
+    (EngagementState::Fresh, EngagementEvent::IssueEphemeral { index, .. }) => { if index > 0u64 { (EngagementState::EphemeralIssued { index }, EngagementEffect::DeriveEphemeralKey { index }) } else { (EngagementState::Fresh, EngagementEffect::Refuse { reason: EngagementRejection::EphemeralIndexNotMonotonic }) } },
+    (EngagementState::Fresh, EngagementEvent::RegisterDurable { existing, kind, id, .. }) => { match existing {
+    PersonaRegistration::Unregistered => { (EngagementState::DurableBound { kind, id }, EngagementEffect::BindDurablePersona { kind, id }) },
+    PersonaRegistration::RegisteredAs { kind: existing_kind, .. } => { if existing_kind == kind { (EngagementState::DurableBound { kind, id }, EngagementEffect::BindDurablePersona { kind, id }) } else { (EngagementState::Fresh, EngagementEffect::Refuse { reason: EngagementRejection::PersonaKindMismatch }) } },
+} },
+    (EngagementState::Fresh, EngagementEvent::FundInbound { source: _, .. }) => { (EngagementState::Fresh, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+    (EngagementState::Fresh, EngagementEvent::ReturnOutbound { destination: _, .. }) => { (EngagementState::Fresh, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+    (EngagementState::EphemeralIssued { index: prev_index, .. }, EngagementEvent::IssueEphemeral { index, .. }) => { if index > prev_index { (EngagementState::EphemeralIssued { index }, EngagementEffect::DeriveEphemeralKey { index }) } else { (EngagementState::EphemeralIssued { index: prev_index }, EngagementEffect::Refuse { reason: EngagementRejection::EphemeralIndexNotMonotonic }) } },
+    (EngagementState::EphemeralIssued { index: prev_index, .. }, EngagementEvent::RegisterDurable { existing: _, .. }) => { (EngagementState::EphemeralIssued { index: prev_index }, EngagementEffect::Refuse { reason: EngagementRejection::EngagementKindMismatch }) },
+    (EngagementState::EphemeralIssued { index: _, .. }, EngagementEvent::FundInbound { source, .. }) => { (EngagementState::Funded { kind: EngagementKind::Ephemeral, source }, EngagementEffect::AcceptInboundFunding { source }) },
+    (EngagementState::EphemeralIssued { index: prev_index, .. }, EngagementEvent::ReturnOutbound { destination: _, .. }) => { (EngagementState::EphemeralIssued { index: prev_index }, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+    (EngagementState::DurableBound { kind, id, .. }, EngagementEvent::IssueEphemeral { index: _, .. }) => { (EngagementState::DurableBound { kind, id }, EngagementEffect::Refuse { reason: EngagementRejection::EngagementKindMismatch }) },
+    (EngagementState::DurableBound { kind, id, .. }, EngagementEvent::RegisterDurable { existing: _existing, kind: kind_arg, id: id_arg, .. }) => { if kind_arg == kind { if id_arg == id { (EngagementState::DurableBound { kind, id }, EngagementEffect::BindDurablePersona { kind, id }) } else { (EngagementState::DurableBound { kind, id }, EngagementEffect::Refuse { reason: EngagementRejection::PersonaKindMismatch }) } } else { (EngagementState::DurableBound { kind, id }, EngagementEffect::Refuse { reason: EngagementRejection::PersonaKindMismatch }) } },
+    (EngagementState::DurableBound { kind: _kind, id: _id, .. }, EngagementEvent::FundInbound { source, .. }) => { (EngagementState::Funded { kind: EngagementKind::Durable, source }, EngagementEffect::AcceptInboundFunding { source }) },
+    (EngagementState::DurableBound { kind, id, .. }, EngagementEvent::ReturnOutbound { destination: _, .. }) => { (EngagementState::DurableBound { kind, id }, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+    (EngagementState::Funded { kind: ekind, source, .. }, EngagementEvent::IssueEphemeral { index: _, .. }) => { (EngagementState::Funded { kind: ekind, source }, EngagementEffect::Refuse { reason: EngagementRejection::EngagementAlreadyFunded }) },
+    (EngagementState::Funded { kind: ekind, source, .. }, EngagementEvent::RegisterDurable { existing: _, .. }) => { (EngagementState::Funded { kind: ekind, source }, EngagementEffect::Refuse { reason: EngagementRejection::EngagementAlreadyFunded }) },
+    (EngagementState::Funded { kind: ekind, source, .. }, EngagementEvent::FundInbound { source: _, .. }) => { (EngagementState::Funded { kind: ekind, source }, EngagementEffect::Refuse { reason: EngagementRejection::EngagementAlreadyFunded }) },
+    (EngagementState::Funded { kind: ekind, source, .. }, EngagementEvent::ReturnOutbound { destination, .. }) => { match destination {
+    WithdrawalDestination::ZeroZk => { (EngagementState::Returned, EngagementEffect::SubmitOutboundReturn) },
+    WithdrawalDestination::External => { (EngagementState::Funded { kind: ekind, source }, EngagementEffect::Refuse { reason: EngagementRejection::OutboundNotZeroZk }) },
+} },
+    (EngagementState::Returned, EngagementEvent::IssueEphemeral { index: _, .. }) => { (EngagementState::Returned, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+    (EngagementState::Returned, EngagementEvent::RegisterDurable { existing: _, .. }) => { (EngagementState::Returned, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+    (EngagementState::Returned, EngagementEvent::FundInbound { source: _, .. }) => { (EngagementState::Returned, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+    (EngagementState::Returned, EngagementEvent::ReturnOutbound { destination: _, .. }) => { (EngagementState::Returned, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+}
+}

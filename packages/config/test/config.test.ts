@@ -126,6 +126,32 @@ describe("@armada-client/config parseConfig", () => {
       (e: unknown): boolean => e instanceof ConfigError && e.path === "relayer.fees.transfer",
     );
   });
+
+  it("metalex section parses with checksummed addresses; cyberAgreementRegistry is required (M1, AC-036)", () => {
+    const withMetalex = {
+      ...validBase,
+      metalex: {
+        cyberAgreementRegistry: "0xa9e808b8ecbb60bb19abf026b5b863215bc4c134",
+        roundManager: "0x0000000000000000000000000000000000000011",
+      },
+    };
+    const parsed = parseConfig(withMetalex, "/base");
+    assert.equal(parsed.metalex?.cyberAgreementRegistry, getAddress("0xa9e808b8ecbb60bb19abf026b5b863215bc4c134"));
+    assert.equal(parsed.metalex?.roundManager, getAddress("0x0000000000000000000000000000000000000011"));
+    assert.equal(parsed.metalex?.dealManager, undefined);
+
+    const withoutMetalex = parseConfig(validBase, "/base");
+    assert.equal(withoutMetalex.metalex, undefined);
+
+    const missingRequired = {
+      ...validBase,
+      metalex: { roundManager: "0x0000000000000000000000000000000000000011" },
+    };
+    assert.throws(
+      () => parseConfig(missingRequired, "/base"),
+      (e: unknown): boolean => e instanceof ConfigError && e.path === "metalex.cyberAgreementRegistry",
+    );
+  });
 });
 
 describe("@armada-client/config readSecretFile", () => {

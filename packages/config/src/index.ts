@@ -29,6 +29,19 @@ export interface ArmadaNitro {
   readonly hubCustodian?: Address;
 }
 
+/** MetaLeX cyber-agreement/round/deal contract addresses (M1). Optional at
+ * the `ClientConfig` level (not every deployment configures MetaLeX yet);
+ * once present, `cyberAgreementRegistry` is required — it is the one
+ * contract `scripts/config-from-manifest.mjs::projectManifest` can always
+ * resolve, either from the manifest or from the known Ethereum
+ * mainnet/Sepolia default — while `roundManager`/`dealManager` stay
+ * optional (not yet deployed on every network). */
+export interface MetaLeX {
+  readonly cyberAgreementRegistry: Address;
+  readonly roundManager?: Address;
+  readonly dealManager?: Address;
+}
+
 export interface Wallet {
   readonly rootSecretFile: string;
 }
@@ -50,6 +63,7 @@ export interface ClientConfig {
   readonly dataDir: string;
   readonly wallet?: Wallet;
   readonly relayer?: Relayer;
+  readonly metalex?: MetaLeX;
 }
 
 /** Thrown on any config parse/validate failure; `path` names the failing field. */
@@ -124,6 +138,7 @@ function toBool(value: unknown, p: string): boolean {
 const NETWORK_KEYS = ["name", "chainId", "rpcUrl"];
 const ARMADA_KEYS = ["pool", "usdc", "deployBlock", "artifactsBaseUrl"];
 const ARMADA_NITRO_KEYS = ["adjudicator", "consensusApp", "hubCustodian"];
+const METALEX_KEYS = ["cyberAgreementRegistry", "roundManager", "dealManager"];
 const WALLET_KEYS = ["rootSecretFile"];
 const RELAYER_KEYS = [
   "enabled",
@@ -184,6 +199,20 @@ function parseArmadaNitro(json: unknown, p: string): ArmadaNitro {
     adjudicator: toAddress(obj.adjudicator, p + ".adjudicator"),
     consensusApp: toAddress(obj.consensusApp, p + ".consensusApp"),
     ...(obj.hubCustodian !== undefined ? { hubCustodian: toAddress(obj.hubCustodian, p + ".hubCustodian") } : {}),
+  };
+}
+
+function parseMetaLeX(json: unknown, p: string): MetaLeX {
+  if (!isObject(json)) throw new ConfigError(p, "must be a JSON object");
+  unknownKeys(json, p, METALEX_KEYS);
+  const obj = json as Record<string, unknown>;
+  if (obj.cyberAgreementRegistry === undefined) {
+    throw new ConfigError(p + ".cyberAgreementRegistry", "missing required key");
+  }
+  return {
+    cyberAgreementRegistry: toAddress(obj.cyberAgreementRegistry, p + ".cyberAgreementRegistry"),
+    ...(obj.roundManager !== undefined ? { roundManager: toAddress(obj.roundManager, p + ".roundManager") } : {}),
+    ...(obj.dealManager !== undefined ? { dealManager: toAddress(obj.dealManager, p + ".dealManager") } : {}),
   };
 }
 
@@ -272,6 +301,7 @@ export function parseConfig(json: unknown, baseDir: string): ClientConfig {
     dataDir: true,
     wallet: true,
     relayer: true,
+    metalex: true,
   };
   for (const k of Object.keys(obj)) {
     if (!allowedTop[k]) {
@@ -296,6 +326,7 @@ export function parseConfig(json: unknown, baseDir: string): ClientConfig {
     dataDir,
     ...(obj.wallet !== undefined ? { wallet: parseWallet(obj.wallet, baseDir) } : {}),
     ...(obj.relayer !== undefined ? { relayer: parseRelayer(obj.relayer, baseDir) } : {}),
+    ...(obj.metalex !== undefined ? { metalex: parseMetaLeX(obj.metalex, "metalex") } : {}),
   };
 }
 

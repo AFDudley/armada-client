@@ -2,13 +2,14 @@
 """Deterministic Lean -> Rust emitter for `crates/core-model`.
 
 Reads the closed algebraic types in `lean/ArmadaClient/Spec/Types.lean` and
-the pure `step`/`watchtowerDecide` functions in
-`lean/ArmadaClient/Spec/Machine.lean`, and emits
-`crates/core-model/src/generated.rs`: a `#![no_std] + alloc`,
+`lean/ArmadaClient/Spec/MetaLeX.lean`, the pure `step`/`watchtowerDecide`
+functions in `lean/ArmadaClient/Spec/Machine.lean`, and the pure
+`engagementStep` function in `lean/ArmadaClient/Spec/MetaLeX.lean`, and
+emits `crates/core-model/src/generated.rs`: a `#![no_std] + alloc`,
 `#![forbid(unsafe_code)]` Rust translation with exhaustive `match`.
 
-This is a tiny, special-purpose transpiler for exactly the Lean subset the
-two source files use (closed `inductive` ADTs; a `def` body built from
+This is a tiny, special-purpose transpiler for exactly the Lean subset these
+source files use (closed `inductive` ADTs; a `def` body built from
 `if/then/else`, `match ... with`, tuple literals, and constructor
 application) -- not a general Lean compiler. It is deterministic: the same
 Lean source always produces byte-identical Rust, which is what `--check`
@@ -30,13 +31,21 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TYPES_LEAN = REPO_ROOT / "lean/ArmadaClient/Spec/Types.lean"
 MACHINE_LEAN = REPO_ROOT / "lean/ArmadaClient/Spec/Machine.lean"
+METALEX_LEAN = REPO_ROOT / "lean/ArmadaClient/Spec/MetaLeX.lean"
 GENERATED_RS = REPO_ROOT / "crates/core-model/src/generated.rs"
 
 # Lean `abbrev NAME := Nat`-style unit aliases that collapse to a Rust
 # primitive at the boundary (see docs/process.md Layer 2, "units are
 # types": the Lean side keeps each quantity's own name all the way to the
 # ADT definition; only the emitted Rust representation is the bare `u64`).
-PRIMITIVE_ALIASES = {"Amount": "u64", "ChannelId": "u64", "TurnNum": "u64", "Nat": "u64"}
+PRIMITIVE_ALIASES = {
+    "Amount": "u64",
+    "ChannelId": "u64",
+    "TurnNum": "u64",
+    "EngagementIndex": "u64",
+    "PersonaId": "u64",
+    "Nat": "u64",
+}
 
 
 def strip_comments(text: str) -> str:
@@ -358,8 +367,11 @@ def parse_def_body(full_text: str, def_name: str) -> Node:
     if not m:
         raise ValueError(f"emitter: def {def_name} not found")
     rest = full_text[m.end():]
-    # The body runs until the next top-level `def`/`end` at column 0, or EOF.
-    end_m = re.search(r"\n(def\s|end\s|end$)", rest)
+    # The body runs until the next top-level `def`/`theorem`/`end` at column
+    # 0, or EOF — `theorem` is needed because `lean/ArmadaClient/Spec/
+    # MetaLeX.lean` (unlike `Machine.lean`) states its proofs in the same
+    # file right after `engagementStep`, not in a separate `Theorems.lean`.
+    end_m = re.search(r"\n(def\s|theorem\s|end\s|end$)", rest)
     body_text = rest[: end_m.start()] if end_m else rest
     toks = tokenize(body_text)
     return Parser(toks).parse_expr()
@@ -487,19 +499,23 @@ class Codegen:
 
 HEADER = '''// GENERATED FILE — do not hand-edit.
 //
-// Emitted from `lean/ArmadaClient/Spec/Types.lean` and
-// `lean/ArmadaClient/Spec/Machine.lean` by `scripts/emit_core_model.py`.
+// Emitted from `lean/ArmadaClient/Spec/Types.lean`,
+// `lean/ArmadaClient/Spec/Machine.lean`, and
+// `lean/ArmadaClient/Spec/MetaLeX.lean` by `scripts/emit_core_model.py`.
 // Regenerate with `python3 scripts/emit_core_model.py`; verify zero drift
 // with `python3 scripts/emit_core_model.py --check`.
 //
 // Stage 0 (S0-1) pure core: the shield -> HubCustodian yield -> watchtower
-// checkpoint -> SHIELD settle -> unshield state machine. The crate's
-// `#![no_std]`/`#![forbid(unsafe_code)]` attributes live in `src/lib.rs`
-// (the crate root) — an inner attribute only takes effect there, never in
-// a submodule, so this generated module declares no crate attributes of
-// its own (see `docs/process.md` Layer 2): no ambient IO, no clock, no
-// filesystem, no network, no randomness — every value this module's
-// functions produce is a pure function of its explicit arguments.
+// checkpoint -> SHIELD settle -> unshield state machine. Stage 3 (M1) adds
+// the MetaLeX engagement core: key-index monotonic non-reuse, durable
+// persona disjointness, and inbound/outbound funding provenance
+// (`EngagementState`/`EngagementEvent`/`EngagementEffect`/`engagement_step`).
+// The crate's `#![no_std]`/`#![forbid(unsafe_code)]` attributes live in
+// `src/lib.rs` (the crate root) — an inner attribute only takes effect
+// there, never in a submodule, so this generated module declares no crate
+// attributes of its own (see `docs/process.md` Layer 2): no ambient IO, no
+// clock, no filesystem, no network, no randomness — every value this
+// module's functions produce is a pure function of its explicit arguments.
 
 use alloc::vec::Vec;
 
@@ -559,7 +575,7 @@ pub fn effect_is_reject(effect: &ClientEffect) -> bool {
 '''
 
 
-def emit(adts: list[Adt], watchtower_body: Node, step_body: Node) -> str:
+def emit(adts: list[Adt], watchtower_body: Node, step_body: Node, metalex_step_body: Node) -> str:
     adt_map = {a.name: a for a in adts}
     cg = Codegen(adt_map)
     out = [HEADER]
@@ -581,16 +597,31 @@ def emit(adts: list[Adt], watchtower_body: Node, step_body: Node) -> str:
     out.append(f"    {cg.expr(step_body)}")
     out.append("}")
     out.append(TOUR_FOOTER)
+    out.append(
+        "/// The MetaLeX engagement core's pure step function -- see "
+        "`lean/ArmadaClient/Spec/MetaLeX.lean` `engagementStep`. Total: every "
+        "`(EngagementState, EngagementEvent)` pair is matched explicitly, no "
+        "wildcard arm — this is the Stage 3 (M1) AC-036 non-reuse/disjointness "
+        "and AC-038 funding-provenance core."
+    )
+    out.append(
+        "pub fn engagement_step(state: EngagementState, event: EngagementEvent) "
+        "-> (EngagementState, EngagementEffect) {"
+    )
+    out.append(f"    {cg.expr(metalex_step_body)}")
+    out.append("}")
     return "\n".join(out) + "\n"
 
 
 def generate() -> str:
     types_text = strip_comments(TYPES_LEAN.read_text())
     machine_text = strip_comments(MACHINE_LEAN.read_text())
-    adts = parse_adts(types_text)
+    metalex_text = strip_comments(METALEX_LEAN.read_text())
+    adts = parse_adts(types_text) + parse_adts(metalex_text)
     watchtower_body = parse_def_body(machine_text, "watchtowerDecide")
     step_body = parse_def_body(machine_text, "step")
-    return emit(adts, watchtower_body, step_body)
+    metalex_step_body = parse_def_body(metalex_text, "engagementStep")
+    return emit(adts, watchtower_body, step_body, metalex_step_body)
 
 
 def main(argv: list[str]) -> int:

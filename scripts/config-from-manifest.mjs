@@ -30,6 +30,16 @@ const REQUIRED_GUARD_EVENTS = [
 const AMENDMENT_GUARD_ID = "invariant-amendment-guard";
 const AMENDMENT_GUARD_SCRIPT = "scripts/gates/check_invariant_amendment.py";
 
+// M1 (AC-036..AC-038 foundation): optional MetaLeX contract addresses. Only
+// `cyberAgreementRegistry` has a known cross-network default — the same
+// CREATE2 address on Ethereum mainnet and Sepolia; `roundManager`/
+// `dealManager` have no such default (not yet deployed on every network) and
+// are carried through only when the deployment manifest states them.
+const ETHEREUM_MAINNET_CHAIN_ID = 1;
+const ETHEREUM_SEPOLIA_CHAIN_ID = 11155111;
+const METALEX_CYBER_AGREEMENT_REGISTRY_DEFAULT =
+  "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+
 /**
  * Project a manifest into a ClientConfig. Only `network`, `armada` and
  * `armadaNitro` are carried over; manifest-only `assets` and `testAccounts`
@@ -87,7 +97,33 @@ export function projectManifest(
     relayer.fees = { transfer: fees.transfer, unshield: fees.unshield };
   }
   config.relayer = relayer;
+
+  const metalex = projectMetaLeX(manifest, net.chainId);
+  if (metalex) config.metalex = metalex;
+
   return config;
+}
+
+/**
+ * Project the manifest's optional `metalex` section (or, absent that, the
+ * known Ethereum mainnet/Sepolia `cyberAgreementRegistry` default) into a
+ * `MetaLeX` config section. Returns `null` when neither the manifest nor a
+ * recognized network names any MetaLeX address — `config.metalex` itself
+ * stays absent rather than carrying an empty object (mirrors `hubCustodian`:
+ * "only carry it when present").
+ */
+function projectMetaLeX(manifest, chainId) {
+  const manifestMetalex = manifest.metalex;
+  if (manifestMetalex && manifestMetalex.cyberAgreementRegistry) {
+    const metalex = { cyberAgreementRegistry: manifestMetalex.cyberAgreementRegistry };
+    if (manifestMetalex.roundManager) metalex.roundManager = manifestMetalex.roundManager;
+    if (manifestMetalex.dealManager) metalex.dealManager = manifestMetalex.dealManager;
+    return metalex;
+  }
+  if (chainId === ETHEREUM_MAINNET_CHAIN_ID || chainId === ETHEREUM_SEPOLIA_CHAIN_ID) {
+    return { cyberAgreementRegistry: METALEX_CYBER_AGREEMENT_REGISTRY_DEFAULT };
+  }
+  return null;
 }
 
 function readOptionalUtf8(filePath) {
