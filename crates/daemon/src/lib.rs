@@ -2,10 +2,14 @@
 //! (docs/process.md Layer 3): a native Linux daemon serving
 //! `armada-core-model::step` over plain HTTP/1.1, persisted to SQLite via
 //! `rusqlite::Connection` (`store.rs`), plus `routes.rs`'s audited
-//! `armada-crypto` backup/`depositBinding` JSON routes. `#![forbid(unsafe_code)]`
-//! lives here, in the crate root, matching `crates/core-model`'s own
-//! convention (an inner attribute only takes effect at the crate root,
-//! never in a submodule).
+//! `armada-crypto` backup/`depositBinding` JSON routes, `watcher.rs`'s
+//! `/v2/quick-sync/:chainId`, and an optional `--static-dir` SPA shell
+//! (`server.rs::serve_static`). `run` below spawns one `std::thread` per
+//! accepted connection against a shared `Arc<Mutex<AppState>>` (requirement
+//! 2) so a slow client never head-of-line blocks a concurrent one — see
+//! `run`'s own doc comment. `#![forbid(unsafe_code)]` lives here, in the
+//! crate root, matching `crates/core-model`'s own convention (an inner
+//! attribute only takes effect at the crate root, never in a submodule).
 #![forbid(unsafe_code)]
 
 pub mod channels;
@@ -28,6 +32,7 @@ pub use core_model;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// Parsed `armada-daemon` CLI flags — see `main.rs` for the raw `--flag`
 /// grammar. Kept as its own type so `run` never re-parses a `&[String]`.
@@ -45,22 +50,29 @@ pub struct Config {
     /// `/hub-custodian/*` routes act against. Required together with
     /// `evm_rpc_url` for those routes to be live.
     pub hub_custodian: Option<String>,
+    /// Optional directory to serve as a static SPA (requirement 3):
+    /// backward-compatible default `None` (every non-API `GET`/`HEAD`
+    /// stays `404` — see `server.rs::handle`'s catch-all).
+    pub static_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct CliError(pub String);
 
 /// Parse `armada-daemon`'s CLI flags: `--listen <host:port>`, `--db <path>`,
-/// the optional `--enable-relayer` (AC-009: absent means disabled), and
-/// the optional `--evm-rpc-url <url>` / `--hub-custodian <address>` pair
+/// the optional `--enable-relayer` (AC-009: absent means disabled), the
+/// optional `--evm-rpc-url <url>` / `--hub-custodian <address>` pair
 /// (pebble arc-a67: absent means the `/hub-custodian/*` routes answer
-/// `404`, backward-compatible with every existing CLI invocation).
+/// `404`), and the optional `--static-dir <path>` (requirement 3: absent
+/// means every non-API `GET`/`HEAD` stays `404`) — every new flag here is
+/// backward-compatible with every existing CLI invocation.
 pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut listen: Option<String> = None;
     let mut db: Option<PathBuf> = None;
     let mut enable_relayer = false;
     let mut evm_rpc_url: Option<String> = None;
     let mut hub_custodian: Option<String> = None;
+    let mut static_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -89,6 +101,11 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 hub_custodian = Some(value.clone());
                 i += 2;
             }
+            "--static-dir" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--static-dir requires a value".to_string()))?;
+                static_dir = Some(PathBuf::from(value));
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -99,13 +116,22 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         enable_relayer,
         evm_rpc_url,
         hub_custodian,
+        static_dir,
     })
 }
 
 /// Bind, print `BOUND_ADDR=http://<ip>:<port>` (so a caller that passed
 /// port `0` can discover the actual bound port), then serve requests
-/// forever, one connection at a time — see `server.rs` for why that is the
-/// right amount of concurrency for Stage 0.
+/// forever. Requirement 2: one `std::thread` per accepted connection
+/// against a shared `Arc<Mutex<AppState>>`, so a connection that reads its
+/// request slowly (a flaky mobile client, a deliberately slow browser
+/// request) never blocks a concurrent connection from being accepted and
+/// answered — each thread's only serialized section is the brief
+/// `server::handle` call itself (in-memory dispatch + a short-lived SQLite
+/// connection per route, same as the prior single-threaded loop), never
+/// the socket read/write around it. Each stream gets a generous
+/// read/write timeout so one truly wedged client's own thread eventually
+/// unwinds instead of leaking forever.
 pub fn run(config: Config) -> std::io::Result<()> {
     let mut state = server::AppState::open(config.db, config.enable_relayer)
         .map_err(|e| std::io::Error::other(e.0))?;
@@ -119,6 +145,9 @@ pub fn run(config: Config) -> std::io::Result<()> {
         state.set_hub_custodian(server::HubCustodianConfig { client, custodian });
     }
 
+    if let Some(dir) = &config.static_dir {
+        state.set_static_dir(dir.clone());
+    }
 
     let listener = TcpListener::bind(&config.listen)?;
     let local_addr = listener.local_addr()?;
@@ -126,17 +155,36 @@ pub fn run(config: Config) -> std::io::Result<()> {
     use std::io::Write as _;
     std::io::stdout().flush()?;
 
+    let shared_state = Arc::new(Mutex::new(state));
+    let socket_timeout = Some(std::time::Duration::from_secs(30));
+
     for incoming in listener.incoming() {
         let stream = match incoming {
             Ok(stream) => stream,
             Err(_) => continue,
         };
-        let request = match http::read_request(&stream) {
-            Ok(request) => request,
-            Err(_) => continue,
-        };
-        let response = server::handle(&mut state, &request);
-        let _ = http::write_response(&stream, &response);
+        let _ = stream.set_read_timeout(socket_timeout);
+        let _ = stream.set_write_timeout(socket_timeout);
+        let state = Arc::clone(&shared_state);
+        std::thread::spawn(move || {
+            let request = match http::read_request(&stream) {
+                Ok(request) => request,
+                Err(_) => return,
+            };
+            let response = {
+                let mut guard = match state.lock() {
+                    Ok(guard) => guard,
+                    // A prior connection's thread panicked mid-`handle` —
+                    // the lock is poisoned but `AppState` itself is still
+                    // whatever it was left as; serving the next request
+                    // off it is strictly better than this (and every
+                    // future) connection hanging forever.
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                server::handle(&mut guard, &request)
+            };
+            let _ = http::write_response(&stream, &response);
+        });
     }
     Ok(())
 }

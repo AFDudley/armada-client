@@ -2054,13 +2054,11 @@ function buildStage0Web(cwd) {
   return r.status === 0 && existsSync(join(cwd, "apps/web/dist/api.js"));
 }
 
-// Spawn the real `armada-daemon` binary on `127.0.0.1:0` against `dbPath`,
-// resolving once it prints `BOUND_ADDR=http://<ip>:<port>` on stdout (the
-// daemon's own announcement of the OS-assigned port — see `lib.rs::run`).
-function spawnStage0Daemon(cwd, dbPath, enableRelayer) {
+// Spawn the real `armada-daemon` binary with an arbitrary argv, resolving
+// once it prints `BOUND_ADDR=http://<ip>:<port>` on stdout (the daemon's
+// own announcement of the OS-assigned port — see `lib.rs::run`).
+function spawnStage0DaemonArgs(cwd, args) {
   return new Promise((resolve, reject) => {
-    const args = ["--listen", "127.0.0.1:0", "--db", dbPath];
-    if (enableRelayer) args.push("--enable-relayer");
     const child = spawn(join(cwd, STAGE0_DAEMON_BIN), args, {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
@@ -2097,6 +2095,14 @@ function spawnStage0Daemon(cwd, dbPath, enableRelayer) {
       reject(new Error(`armada-daemon exited before binding (code ${code})`));
     });
   });
+}
+
+// `armada-daemon` on `127.0.0.1:0` against `dbPath`, optionally with
+// `--enable-relayer` — the common case every pre-existing oracle uses.
+function spawnStage0Daemon(cwd, dbPath, enableRelayer) {
+  const args = ["--listen", "127.0.0.1:0", "--db", dbPath];
+  if (enableRelayer) args.push("--enable-relayer");
+  return spawnStage0DaemonArgs(cwd, args);
 }
 
 function stopStage0Daemon(child) {
@@ -2524,6 +2530,210 @@ function runVerifyStage1Rust() {
     );
     process.exit(ok ? 0 : 1);
   })();
+}
+
+// pebble arc-d3e: `/v2/quick-sync/:chainId`, concurrent HTTP handling, and
+// `--static-dir` SPA serving — all driven against the real compiled
+// `armada-daemon` binary over live HTTP/raw-TCP, never a mocked server.
+function runVerifyInterfaceQuicksync() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    const daemon_cargo_test_ok =
+      spawnSync("cargo", ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml")], {
+        encoding: "utf8",
+        env: cargoRuntimeEnv(),
+      }).status === 0;
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    let quick_sync_schema_ok = false;
+    let quick_sync_filters_ok = false;
+    let cors_preflight_ok = false;
+    let concurrent_requests_ok = false;
+    let static_dir_spa_ok = false;
+    let static_dir_traversal_ok = false;
+    let observedSchemaVersion = 0;
+
+    if (daemon_built_ok) {
+      const workDir = mkdtempSync(join(tmpdir(), "interface-quicksync-"));
+      const staticDir = join(workDir, "static");
+      let daemon = null;
+      try {
+        const { mkdirSync, writeFileSync } = await import("node:fs");
+        mkdirSync(staticDir, { recursive: true });
+        writeFileSync(join(staticDir, "index.html"), "<html>armada shell</html>");
+        writeFileSync(join(staticDir, "app.js"), "console.log('armada');\n");
+
+        daemon = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "quicksync.sqlite3"),
+          "--static-dir",
+          staticDir,
+        ]);
+        const baseUrl = daemon.baseUrl;
+
+        await postJson(baseUrl, "/watcher/ingest-block", {
+          block_hash: "0xg",
+          parent_hash: "0x0",
+          block_number: 0,
+          events: [],
+        });
+        await postJson(baseUrl, "/watcher/ingest-block", {
+          block_hash: "0xa",
+          parent_hash: "0xg",
+          block_number: 1,
+          events: [
+            { contract: "ArmadaPool", event_name: "Shield", chain_id: 31337, log_index: 0, data: { commitment: "0x01" } },
+            { contract: "ArmadaPool", event_name: "Transact", chain_id: 31337, log_index: 1, data: { merkleRoot: "0x02" } },
+            { contract: "ArmadaPool", event_name: "Nullifier", chain_id: 31337, log_index: 2, data: { nullifier: "0x03" } },
+            { contract: "ArmadaPool", event_name: "Unshield", chain_id: 31337, log_index: 3, data: { to: "0x04" } },
+            // A different chainId — must never leak into 31337's response.
+            { contract: "ArmadaPool", event_name: "Shield", chain_id: 999, log_index: 0, data: { commitment: "0xff" } },
+          ],
+        });
+
+        const qsRes = await fetch(`${baseUrl}/v2/quick-sync/31337?fromBlock=0&toBlock=10`);
+        const qsBody = await qsRes.json();
+        observedSchemaVersion = qsBody?.schemaVersion ?? 0;
+        quick_sync_schema_ok = qsRes.status === 200 && qsBody.schemaVersion === 1 && qsBody.syncedThroughBlock === 1;
+        quick_sync_filters_ok =
+          Array.isArray(qsBody.shields) &&
+          qsBody.shields.length === 1 &&
+          qsBody.shields[0].commitment === "0x01" &&
+          Array.isArray(qsBody.transacts) &&
+          qsBody.transacts.length === 1 &&
+          qsBody.transacts[0].merkleRoot === "0x02" &&
+          Array.isArray(qsBody.nullifiers) &&
+          qsBody.nullifiers.length === 1 &&
+          qsBody.nullifiers[0].nullifier === "0x03" &&
+          Array.isArray(qsBody.unshields) &&
+          qsBody.unshields.length === 1 &&
+          qsBody.unshields[0].to === "0x04";
+
+        const preflight = await fetch(`${baseUrl}/v2/quick-sync/31337`, { method: "OPTIONS" });
+        cors_preflight_ok =
+          preflight.status === 204 &&
+          preflight.headers.get("access-control-allow-origin") === "*" &&
+          (preflight.headers.get("access-control-allow-headers") || "").includes("Authorization");
+
+        concurrent_requests_ok = await checkConcurrentRequestsDoNotBlock(baseUrl);
+
+        const appRes = await fetch(`${baseUrl}/app.js`);
+        const spaRes = await fetch(`${baseUrl}/wallet/settings`);
+        static_dir_spa_ok =
+          appRes.status === 200 &&
+          (appRes.headers.get("content-type") || "").includes("javascript") &&
+          spaRes.status === 200 &&
+          (spaRes.headers.get("content-type") || "").includes("text/html") &&
+          (await spaRes.text()) === "<html>armada shell</html>";
+
+        // `fetch`'s own `URL` parser normalizes `..` out of the path
+        // before the request ever leaves this process (RFC 3986), so a
+        // `fetch("…/../Cargo.toml")` would silently test `/Cargo.toml`
+        // instead — the traversal guard needs the literal, un-normalized
+        // request line a raw socket sends, same as the daemon actually
+        // parses in `src/http.rs::read_request`.
+        const traversalStatus = await rawHttpStatus(baseUrl, "GET /../Cargo.toml HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+        static_dir_traversal_ok = traversalStatus === 403 || traversalStatus === 404;
+      } catch {
+        // Leave whichever flags are still `false` — a judge never fails
+        // open, so a mid-sequence failure reports the honest partial
+        // verdict rather than `true` for whatever ran before it crashed.
+      } finally {
+        if (daemon) await stopStage0Daemon(daemon.child);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const ok =
+      daemon_cargo_test_ok &&
+      daemon_built_ok &&
+      quick_sync_schema_ok &&
+      quick_sync_filters_ok &&
+      cors_preflight_ok &&
+      concurrent_requests_ok &&
+      static_dir_spa_ok &&
+      static_dir_traversal_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        schemaVersion: observedSchemaVersion,
+        quick_sync_schema_ok,
+        quick_sync_filters_ok,
+        cors_preflight_ok,
+        concurrent_requests_ok,
+        static_dir_spa_ok,
+        static_dir_traversal_ok,
+        daemon_cargo_test_ok,
+        daemon_built_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
+// Raw-TCP concurrency proof (requirement 2): a connection that sends its
+// request line, waits, then finishes its headers must never block a
+// concurrent fast connection from being accepted/answered — the same
+// proof `crates/daemon/tests/quicksync_and_concurrency.rs`'s
+// `concurrent_requests_do_not_head_of_line_block` makes against the real
+// binary from the Rust side; this is the Node-side equivalent against the
+// SAME live `armada-daemon` instance the rest of this oracle drives.
+async function checkConcurrentRequestsDoNotBlock(baseUrl) {
+  const net = await import("node:net");
+  const url = new URL(baseUrl);
+  const host = url.hostname;
+  const port = Number(url.port);
+
+  function rawRequest(onConnect) {
+    return new Promise((resolve, reject) => {
+      const sock = net.connect({ host, port }, () => onConnect(sock));
+      let buf = "";
+      sock.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+      });
+      sock.on("end", () => resolve(buf));
+      sock.on("error", reject);
+    });
+  }
+
+  const slow = rawRequest((sock) => {
+    sock.write("GET /health HTTP/1.1\r\n");
+    setTimeout(() => sock.write("\r\n"), 400);
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  const start = Date.now();
+  const fast = await rawRequest((sock) => {
+    sock.write("GET /health HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+  });
+  const elapsedMs = Date.now() - start;
+
+  const slowResponse = await slow;
+  return fast.startsWith("HTTP/1.1 200") && slowResponse.startsWith("HTTP/1.1 200") && elapsedMs < 300;
+}
+
+// Sends one literal, un-normalized raw HTTP/1.1 request line over a fresh
+// socket and returns the status code — see the traversal check's own
+// comment above for why this cannot go through `fetch`.
+async function rawHttpStatus(baseUrl, requestLine) {
+  const net = await import("node:net");
+  const url = new URL(baseUrl);
+  const response = await new Promise((resolve, reject) => {
+    const sock = net.connect({ host: url.hostname, port: Number(url.port) }, () => sock.write(requestLine));
+    let buf = "";
+    sock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+    });
+    sock.on("end", () => resolve(buf));
+    sock.on("error", reject);
+  });
+  const statusLine = response.split("\r\n", 1)[0] ?? "";
+  return Number(statusLine.split(" ")[1]) || 0;
 }
 
 // Stage 1 (S1-2) unified oracle (docs/process.md Layer 3): the executable
@@ -4343,6 +4553,12 @@ if (args.includes("--verify-hub-custodian-contracts")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-interface-quicksync")) {
+  runVerifyInterfaceQuicksync().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -4367,7 +4583,8 @@ if (
   !args.includes("--verify-mobile") &&
   !args.includes("--verify-ios-app-wiring") &&
   !args.includes("--verify-hub-custodian-evm") &&
-  !args.includes("--verify-hub-custodian-contracts")
+  !args.includes("--verify-hub-custodian-contracts") &&
+  !args.includes("--verify-interface-quicksync")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

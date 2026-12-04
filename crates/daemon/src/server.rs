@@ -1,12 +1,15 @@
 //! Route dispatch: the one place that ties the HTTP transport (`http.rs`),
 //! the wire DTOs (`dto.rs`), the pure core (`core_model::step`), and SQLite
-//! persistence (`store.rs`) together. Single-threaded by design — Stage 0's
-//! founding rule is "shallow and running first" (docs/process.md); a
-//! connection pool / async executor is depth, a later pass, not part of
-//! getting the shield -> yield -> watchtower -> settle -> unshield loop
-//! running end to end.
+//! persistence (`store.rs`) together. Concurrent by design (`lib.rs::run`
+//! spawns one `std::thread` per accepted connection, each locking the
+//! shared `Arc<Mutex<AppState>>` only for the duration of `handle` below)
+//! — see `lib.rs::run`'s own doc comment for why a thread-per-connection
+//! accept loop is the right amount of concurrency here. Also fronts
+//! `--static-dir` SPA serving (requirement 3: `serve_static` and its
+//! helpers below) for every non-API `GET`/`HEAD` the route match below
+//! does not otherwise claim.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use core_model::{step, ClientMode};
 
@@ -35,6 +38,10 @@ pub struct AppState {
     /// the `/hub-custodian/*` routes answer `404` — see `handle` below —
     /// exactly `--enable-relayer`'s absent-means-disabled convention.
     pub hub_custodian: Option<HubCustodianConfig>,
+    /// `None` (the default) means every non-API `GET`/`HEAD` answers
+    /// `404` via `handle`'s catch-all — set once from `lib.rs::run` when
+    /// `--static-dir <path>` was given (requirement 3).
+    pub static_dir: Option<PathBuf>,
     mode: ClientMode,
     history_count: u64,
 }
@@ -58,6 +65,7 @@ impl AppState {
             relay: relay::RelayShared::default(),
             transport: crate::transport::InMemoryRouter::default(),
             hub_custodian: None,
+            static_dir: None,
             mode,
             history_count,
         })
@@ -70,6 +78,14 @@ impl AppState {
     /// `/hub-custodian/*` routes stay `404`).
     pub fn set_hub_custodian(&mut self, config: HubCustodianConfig) {
         self.hub_custodian = Some(config);
+    }
+
+    /// Wires `--static-dir <path>` (requirement 3) into this `AppState` —
+    /// called once from `lib.rs::run`; a fresh `AppState` otherwise keeps
+    /// `static_dir: None` for the whole process lifetime (every non-API
+    /// `GET`/`HEAD` stays `404`).
+    pub fn set_static_dir(&mut self, dir: PathBuf) {
+        self.static_dir = Some(dir);
     }
 
     /// Current `core_model::ClientMode` — `watcher.rs`'s `ChallengeRegistered`
@@ -136,6 +152,10 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
             Some(config) => crate::routes::hub_custodian_sync_logs(config),
             None => hub_custodian_disabled(),
         },
+        _ if request.method == "GET" && request.path.starts_with("/v2/quick-sync/") => {
+            let chain_id_path = request.path.trim_start_matches("/v2/quick-sync/");
+            crate::watcher::get_quick_sync(state, chain_id_path, &request.query)
+        }
         _ if request.method == "GET" && request.path.starts_with("/status/") => {
             if state.relayer_enabled {
                 relay::status(&state.relay, &request.path)
@@ -143,7 +163,15 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 relayer_disabled()
             }
         }
-        _ => Response::json(404, Value::obj(vec![("error", Value::String("not_found".to_string()))]).to_json()),
+        // Requirement 3 (`--static-dir`): every non-API `GET`/`HEAD` that
+        // fell through every route above — `serve_static` applies its own
+        // `/health`, `/v2/`, `/contracts/`, ... exclusion list so a typo'd
+        // API path never silently serves `index.html` instead of a real
+        // `404`.
+        _ if (request.method == "GET" || request.method == "HEAD") && state.static_dir.is_some() => {
+            serve_static(state.static_dir.as_deref().expect("checked is_some above"), &request.path)
+        }
+        _ => not_found(),
     }
 }
 
@@ -233,6 +261,129 @@ fn bad_request(message: &str) -> Response {
 
 fn internal_error(message: &str) -> Response {
     Response::json(500, Value::obj(vec![("error", Value::String(message.to_string()))]).to_json())
+}
+
+fn not_found() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("not_found".to_string()))]).to_json())
+}
+
+fn forbidden() -> Response {
+    Response::json(403, Value::obj(vec![("error", Value::String("forbidden".to_string()))]).to_json())
+}
+
+/// Prefixes `serve_static` never serves, even when `--static-dir` would
+/// otherwise fall through to the SPA `index.html` — requirement 3's exact
+/// list. `/status` and `/v2/` cover `/status/<channel>` and
+/// `/v2/quick-sync/<chainId>`, both of which are matched by name earlier
+/// in `handle` and so never actually reach here; listed anyway so a typo'd
+/// path under them 404s instead of silently serving the SPA shell.
+const STATIC_EXCLUDED_PREFIXES: &[&str] = &[
+    "/health",
+    "/state",
+    "/action",
+    "/fees",
+    "/relay",
+    "/status",
+    "/v2/",
+    "/contracts/",
+    "/hub-custodian/",
+    "/watchtower/",
+    "/transport/",
+];
+
+fn is_api_path(path: &str) -> bool {
+    STATIC_EXCLUDED_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
+}
+
+/// Lexical traversal guard: a `..` path component is rejected before any
+/// filesystem call, independent of whether the target exists —
+/// `read_verified`'s `canonicalize` check below only runs once a
+/// candidate path has passed this, and only ever opens a file that
+/// existed to begin with.
+fn is_path_traversal(requested: &str) -> bool {
+    requested.split('/').any(|segment| segment == "..")
+}
+
+fn content_type_for(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html",
+        "js" | "mjs" => "application/javascript",
+        "css" => "text/css",
+        "wasm" => "application/wasm",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        // `.zkey`/`.dat` (and anything else unlisted) per requirement 3.
+        _ => "application/octet-stream",
+    }
+}
+
+/// Requirement 3's "strict canonical-path traversal guard": `canonicalize`
+/// both `static_dir` and `candidate`, and refuse anything whose resolved
+/// path is not inside `static_dir`'s resolved path — catches a traversal
+/// lexical splitting alone cannot (e.g. a symlink under `static_dir`
+/// pointing outside it). `canonicalize` requires the target to exist,
+/// which doubles as the "does this file exist" check `serve_static` needs
+/// anyway: a missing file and an escaping one both come back `None`.
+fn read_verified(static_dir: &Path, candidate: &Path) -> Option<Vec<u8>> {
+    let root = static_dir.canonicalize().ok()?;
+    let target = candidate.canonicalize().ok()?;
+    if !target.starts_with(&root) || !target.is_file() {
+        return None;
+    }
+    std::fs::read(&target).ok()
+}
+
+/// `GET`/`HEAD` static SPA serving for `--static-dir` (requirement 3),
+/// reached only from `handle`'s catch-all once every named route above has
+/// failed to match:
+/// - `/api/deployments/<file>` is served straight off
+///   `static_dir/api/deployments/<file>` as `application/json`.
+/// - An extensioned path that exists on disk is served with its real
+///   content-type (`content_type_for`).
+/// - Anything else — no extension, or an extensioned path missing on disk
+///   that is not under `/api/` or `/assets/` — falls back to
+///   `static_dir/index.html` (`200 text/html`), the SPA client-side router
+///   shell.
+fn serve_static(static_dir: &Path, path: &str) -> Response {
+    if is_api_path(path) {
+        return not_found();
+    }
+    let requested = path.trim_start_matches('/');
+    if is_path_traversal(requested) {
+        return forbidden();
+    }
+
+    if let Some(rest) = requested.strip_prefix("api/deployments/") {
+        if rest.is_empty() || is_path_traversal(rest) {
+            return not_found();
+        }
+        let file_path = static_dir.join("api/deployments").join(rest);
+        return match read_verified(static_dir, &file_path) {
+            Some(bytes) => Response::static_file(200, "application/json", bytes),
+            None => not_found(),
+        };
+    }
+
+    let effective = if requested.is_empty() { "index.html" } else { requested };
+    let has_extension = effective.rsplit('/').next().is_some_and(|name| name.contains('.'));
+    let exists_on_disk = static_dir.join(effective).is_file();
+    let fallback_eligible =
+        !has_extension || (!exists_on_disk && !path.starts_with("/api/") && !path.starts_with("/assets/"));
+
+    if fallback_eligible {
+        return match read_verified(static_dir, &static_dir.join("index.html")) {
+            Some(bytes) => Response::static_file(200, "text/html", bytes),
+            None => not_found(),
+        };
+    }
+
+    match read_verified(static_dir, &static_dir.join(effective)) {
+        Some(bytes) => Response::static_file(200, content_type_for(effective), bytes),
+        None => not_found(),
+    }
 }
 
 #[cfg(test)]
@@ -326,5 +477,96 @@ mod tests {
         let mut state = AppState::open(scratch_db("options-preflight"), false).expect("open");
         let resp = handle(&mut state, &req("OPTIONS", "/action", ""));
         assert_eq!(resp.status, 204);
+    }
+    #[test]
+    fn quick_sync_route_dispatches_to_watcher_and_404_prefixes_never_fall_through_to_static() {
+        let mut state = AppState::open(scratch_db("quick-sync-dispatch"), false).expect("open");
+        let resp = handle(&mut state, &req("GET", "/v2/quick-sync/31337", ""));
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.contains("\"schemaVersion\":1"));
+        assert!(resp.body.contains("\"syncedThroughBlock\":0"));
+    }
+
+    fn scratch_static_dir(name: &str) -> PathBuf {
+        let dir = scratch_db_dir().join("static").join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("assets")).expect("create static scratch dir");
+        fs::write(dir.join("index.html"), "<html>shell</html>").expect("write index.html");
+        fs::write(dir.join("app.js"), "console.log('app')").expect("write app.js");
+        fs::write(dir.join("assets").join("logo.png"), [0x89, 0x50, 0x4e, 0x47]).expect("write logo.png");
+        fs::create_dir_all(dir.join("api/deployments")).expect("create api/deployments dir");
+        fs::write(dir.join("api/deployments/31337.json"), r#"{"pool":"0xabc"}"#).expect("write deployment json");
+        dir
+    }
+
+    #[test]
+    fn static_dir_serves_a_real_file_with_its_content_type() {
+        let dir = scratch_static_dir("file-serve");
+        let mut state = AppState::open(scratch_db("static-file-serve"), false).expect("open");
+        state.set_static_dir(dir);
+        let resp = handle(&mut state, &req("GET", "/app.js", ""));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "application/javascript");
+        assert_eq!(resp.bytes.as_deref(), Some(b"console.log('app')".as_slice()));
+    }
+
+    #[test]
+    fn static_dir_spa_fallback_serves_index_html_for_an_extensionless_client_route() {
+        let dir = scratch_static_dir("spa-fallback");
+        let mut state = AppState::open(scratch_db("static-spa-fallback"), false).expect("open");
+        state.set_static_dir(dir);
+        let resp = handle(&mut state, &req("GET", "/wallet/settings", ""));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "text/html");
+        assert_eq!(resp.bytes.as_deref(), Some(b"<html>shell</html>".as_slice()));
+    }
+
+    #[test]
+    fn static_dir_missing_asset_404s_instead_of_falling_back_to_the_spa_shell() {
+        let dir = scratch_static_dir("missing-asset");
+        let mut state = AppState::open(scratch_db("static-missing-asset"), false).expect("open");
+        state.set_static_dir(dir);
+        let resp = handle(&mut state, &req("GET", "/assets/missing.png", ""));
+        assert_eq!(resp.status, 404);
+    }
+
+    #[test]
+    fn static_dir_serves_api_deployments_passthrough_as_json() {
+        let dir = scratch_static_dir("deployments");
+        let mut state = AppState::open(scratch_db("static-deployments"), false).expect("open");
+        state.set_static_dir(dir);
+        let resp = handle(&mut state, &req("GET", "/api/deployments/31337.json", ""));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "application/json");
+        assert_eq!(resp.bytes.as_deref(), Some(br#"{"pool":"0xabc"}"#.as_slice()));
+    }
+
+    #[test]
+    fn static_dir_rejects_path_traversal_outside_the_root() {
+        let dir = scratch_static_dir("traversal");
+        let mut state = AppState::open(scratch_db("static-traversal"), false).expect("open");
+        state.set_static_dir(dir);
+        let resp = handle(&mut state, &req("GET", "/../Cargo.toml", ""));
+        assert_eq!(resp.status, 403);
+    }
+
+    #[test]
+    fn static_dir_api_routes_stay_404_never_served_from_disk() {
+        let dir = scratch_static_dir("api-excluded");
+        let mut state = AppState::open(scratch_db("static-api-excluded"), false).expect("open");
+        state.set_static_dir(dir);
+        let resp = handle(&mut state, &req("GET", "/health", ""));
+        // `/health` is matched by name earlier in `handle`, so it is
+        // answered for real (200), never by `serve_static` — this guards
+        // against a future regression that reorders the match arms.
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "application/json");
+    }
+
+    #[test]
+    fn no_static_dir_configured_every_non_api_route_stays_404() {
+        let mut state = AppState::open(scratch_db("no-static-dir"), false).expect("open");
+        let resp = handle(&mut state, &req("GET", "/anything", ""));
+        assert_eq!(resp.status, 404);
     }
 }

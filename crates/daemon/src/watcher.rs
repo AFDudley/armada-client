@@ -1,12 +1,16 @@
 //! Chain-event watcher / Nitro watchtower persistence (Stage 1, section 1 of
-//! the S1-2 wire contract). Owns three new SQLite tables alongside
-//! `store.rs`'s existing `state`/`history` schema: `block_progress` (one row
-//! per canonical block, reorg handled by delete-by-height +
-//! `ON DELETE CASCADE`), `indexed_event` (every classified chain event), and
-//! `watchtower_response` (every `SubmitCheckpoint` effect the watchtower's
-//! own `core_model::step` replay emitted). Every call here opens its own
-//! short-lived `rusqlite::Connection` via `store::open` (now `pub(crate)`),
-//! exactly like `store.rs` itself.
+//! the S1-2 wire contract). Owns `block_progress` (one row per canonical
+//! block, reorg handled by delete-by-height + `ON DELETE CASCADE`),
+//! `indexed_event` (every classified chain event), and `watchtower_response`
+//! (every `SubmitCheckpoint` effect the watchtower's own `core_model::step`
+//! replay emitted) alongside `store.rs`'s existing `state`/`history` schema.
+//! Also owns the `/v2/quick-sync/:chainId` read path (requirement 1):
+//! `pool_event` (one row per `(chain_id, block_number, log_index)` —
+//! `Shield`/`Transact`/`Nullifier`/`Unshield`, classified the same way
+//! `ingest_block` classifies `ChallengeRegistered`) and `chain_sync` (one
+//! row per `chain_id` tracking `synced_through_block`). Every call here
+//! opens its own short-lived `rusqlite::Connection` via `store::open` (now
+//! `pub(crate)`), exactly like `store.rs` itself.
 
 use core_model::{step, ClientEffect, ClientEvent};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
@@ -38,9 +42,21 @@ CREATE TABLE IF NOT EXISTS watchtower_response (
   channel_id INTEGER NOT NULL,
   held_turn INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pool_event (
+  chain_id INTEGER NOT NULL,
+  block_number INTEGER NOT NULL,
+  log_index INTEGER NOT NULL,
+  event_type TEXT NOT NULL,
+  data_json TEXT NOT NULL,
+  PRIMARY KEY (chain_id, block_number, log_index)
+);
+CREATE TABLE IF NOT EXISTS chain_sync (
+  chain_id INTEGER PRIMARY KEY,
+  synced_through_block INTEGER NOT NULL
+);
 ";
 
-/// Idempotent: create the watcher's three tables if absent. Safe to call on
+/// Idempotent: create the watcher's tables if absent. Safe to call on
 /// every daemon startup, alongside `store::init`.
 pub fn init(db_path: &std::path::Path) -> Result<(), store::StoreError> {
     let conn = store::open(db_path)?;
@@ -64,12 +80,57 @@ struct RawEvent {
     channel_id: Option<u64>,
     #[serde(default)]
     challenge_turn: Option<u64>,
+    /// Required for a `Shield`/`Transact`/`Nullifier`/`Unshield` pool
+    /// event (requirement 1) — which chain the deployed pool this event
+    /// came from lives on.
+    #[serde(default)]
+    chain_id: Option<u64>,
+    /// Required alongside `chain_id` — the pool event's position within
+    /// its block, completing `pool_event`'s `(chain_id, block_number,
+    /// log_index)` primary key.
+    #[serde(default)]
+    log_index: Option<u64>,
     #[serde(default)]
     data: serde_json::Value,
 }
 
+/// `@armada/sdk` `QuickSyncResponse`'s four pool event kinds (requirement
+/// 1) — a typed alphabet, not a bare `event_name` string, so an unknown
+/// `event_name` on a non-`ChallengeRegistered` event still falls through
+/// to `ChainEvent::Generic` (logged for `/v1/logs`, not quick-sync) rather
+/// than being silently coerced into one of these four.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PoolEventKind {
+    Shield,
+    Transact,
+    Nullifier,
+    Unshield,
+}
+
+impl PoolEventKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            PoolEventKind::Shield => "Shield",
+            PoolEventKind::Transact => "Transact",
+            PoolEventKind::Nullifier => "Nullifier",
+            PoolEventKind::Unshield => "Unshield",
+        }
+    }
+
+    fn parse(event_name: &str) -> Option<PoolEventKind> {
+        match event_name {
+            "Shield" => Some(PoolEventKind::Shield),
+            "Transact" => Some(PoolEventKind::Transact),
+            "Nullifier" => Some(PoolEventKind::Nullifier),
+            "Unshield" => Some(PoolEventKind::Unshield),
+            _ => None,
+        }
+    }
+}
+
 enum ChainEvent {
     ChallengeRegistered { channel_id: u64, challenge_turn: u64 },
+    Pool { contract: String, chain_id: u64, log_index: u64, kind: PoolEventKind, data_json: String },
     Generic { contract: String, event_name: String, data_json: String },
 }
 
@@ -79,6 +140,11 @@ fn classify_event(raw: RawEvent) -> Result<ChainEvent, String> {
         let challenge_turn =
             raw.challenge_turn.ok_or_else(|| "ChallengeRegistered missing 'challenge_turn'".to_string())?;
         Ok(ChainEvent::ChallengeRegistered { channel_id, challenge_turn })
+    } else if let Some(kind) = PoolEventKind::parse(&raw.event_name) {
+        let chain_id = raw.chain_id.ok_or_else(|| format!("{} missing 'chain_id'", raw.event_name))?;
+        let log_index = raw.log_index.ok_or_else(|| format!("{} missing 'log_index'", raw.event_name))?;
+        let data_json = if raw.data.is_null() { "{}".to_string() } else { raw.data.to_string() };
+        Ok(ChainEvent::Pool { contract: raw.contract, chain_id, log_index, kind, data_json })
     } else {
         let data_json = if raw.data.is_null() { "{}".to_string() } else { raw.data.to_string() };
         Ok(ChainEvent::Generic { contract: raw.contract, event_name: raw.event_name, data_json })
@@ -183,8 +249,22 @@ pub fn ingest_block(state: &mut AppState, body: &[u8]) -> Response {
             // Canonical extend — fall through to the insert below.
         } else if request.block_number <= tip_number {
             // Reorg: delete-by-height, cascades to indexed_event/watchtower_response.
+            // `pool_event` carries no `block_hash` FK to cascade through
+            // (it is keyed by `(chain_id, block_number, log_index)`, a
+            // different dimension than this watcher's single canonical
+            // chain of Ethereum blocks), so it is deleted by height here
+            // explicitly — a deliberate simplification: in a deployment
+            // watching more than one `chain_id` whose block numbers
+            // coincide, a reorg on one chain also discards pool events at
+            // the same height on every other watched chain, to be
+            // re-ingested on the next `ingest-block` call for that chain.
             if let Err(e) =
                 tx.execute("DELETE FROM block_progress WHERE block_number >= ?1", params![request.block_number])
+            {
+                return internal_error(&e.to_string());
+            }
+            if let Err(e) =
+                tx.execute("DELETE FROM pool_event WHERE block_number >= ?1", params![request.block_number])
             {
                 return internal_error(&e.to_string());
             }
@@ -228,6 +308,9 @@ pub fn ingest_block(state: &mut AppState, body: &[u8]) -> Response {
                 "ChallengeRegistered".to_string(),
                 serde_json::json!({ "channel_id": channel_id, "challenge_turn": challenge_turn }).to_string(),
             ),
+            ChainEvent::Pool { contract, kind, data_json, .. } => {
+                (contract.clone(), kind.as_str().to_string(), data_json.clone())
+            }
             ChainEvent::Generic { contract, event_name, data_json } => {
                 (contract.clone(), event_name.clone(), data_json.clone())
             }
@@ -237,6 +320,30 @@ pub fn ingest_block(state: &mut AppState, body: &[u8]) -> Response {
             params![request.block_hash, request.block_number, contract, event_name, data_json],
         ) {
             return internal_error(&e.to_string());
+        }
+
+        // Requirement 1: a pool event also lands in `pool_event`
+        // (`/v2/quick-sync/:chainId`'s own read path, keyed by
+        // `(chain_id, block_number, log_index)` rather than `block_hash`)
+        // and bumps `chain_sync.synced_through_block` for that chain —
+        // `INSERT OR REPLACE`/`ON CONFLICT` so re-ingesting the same
+        // `(chain_id, block_number, log_index)` (a watcher restart
+        // replaying from an earlier checkpoint) is idempotent rather than
+        // a primary-key violation.
+        if let ChainEvent::Pool { chain_id, log_index, kind, data_json, .. } = event {
+            if let Err(e) = tx.execute(
+                "INSERT OR REPLACE INTO pool_event (chain_id, block_number, log_index, event_type, data_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![*chain_id as i64, request.block_number, *log_index as i64, kind.as_str(), data_json],
+            ) {
+                return internal_error(&e.to_string());
+            }
+            if let Err(e) = tx.execute(
+                "INSERT INTO chain_sync (chain_id, synced_through_block) VALUES (?1, ?2) \
+                 ON CONFLICT(chain_id) DO UPDATE SET synced_through_block = MAX(synced_through_block, excluded.synced_through_block)",
+                params![*chain_id as i64, request.block_number],
+            ) {
+                return internal_error(&e.to_string());
+            }
         }
     }
 
@@ -278,6 +385,115 @@ pub fn ingest_block(state: &mut AppState, body: &[u8]) -> Response {
             "block_hash": request.block_hash,
             "block_number": request.block_number,
             "watchtower_responses": watchtower_responses,
+        }),
+    )
+}
+
+/// `GET /v2/quick-sync/:chainId?fromBlock=&toBlock=` (requirement 1):
+/// serves `@armada/sdk`'s `QuickSyncResponse` (`schemaVersion: 1`) off
+/// `pool_event`/`chain_sync` — every `Shield`/`Transact`/`Nullifier`/
+/// `Unshield` row for `chainId` with `fromBlock <= blockNumber <= toBlock`
+/// (`fromBlock` default `0`, `toBlock` default `u64::MAX`), split by
+/// `event_type` into the response's four arrays and ordered
+/// deterministically by `(blockNumber, logIndex)` — the same ordering
+/// `get_logs` uses for `indexed_event`. A `chainId` nothing has been
+/// ingested for yet is a valid, empty response (`syncedThroughBlock: 0`),
+/// never a `404` — only a non-numeric `:chainId` path segment is a `400`.
+pub fn get_quick_sync(state: &AppState, chain_id_path: &str, query: &str) -> Response {
+    let chain_id: u64 = match chain_id_path.parse() {
+        Ok(v) => v,
+        Err(_) => return bad_request(&format!("invalid chainId '{chain_id_path}'")),
+    };
+    let params_map = parse_query(query);
+    // `i64`, not `u64::MAX`, mirrors `get_logs`'s own default-range
+    // convention below — SQLite's `INTEGER` is a signed 64-bit value, so a
+    // `u64` bound above `i64::MAX` fails to bind as a parameter at all
+    // (`rusqlite`'s `ToSql` for `u64` errors on overflow) rather than
+    // silently truncating.
+    let from_block: i64 = params_map.get("fromBlock").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let to_block: i64 = params_map.get("toBlock").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
+    let chain_id = chain_id as i64;
+
+    let conn = match store::open(&state.db_path) {
+        Ok(c) => c,
+        Err(e) => return internal_error(&e.to_string()),
+    };
+
+    let synced_through_block: i64 = match conn
+        .query_row(
+            "SELECT synced_through_block FROM chain_sync WHERE chain_id = ?1",
+            params![chain_id],
+            |r| r.get(0),
+        )
+        .optional()
+    {
+        Ok(v) => v.unwrap_or(0),
+        Err(e) => return internal_error(&e.to_string()),
+    };
+
+    let sql = "SELECT block_number, log_index, event_type, data_json FROM pool_event \
+         WHERE chain_id = ?1 AND block_number >= ?2 AND block_number <= ?3 \
+         ORDER BY block_number ASC, log_index ASC";
+    let mut stmt = match conn.prepare(sql) {
+        Ok(s) => s,
+        Err(e) => return internal_error(&e.to_string()),
+    };
+    let rows = stmt.query_map(params![chain_id, from_block, to_block], |r| {
+        let block_number: i64 = r.get(0)?;
+        let log_index: i64 = r.get(1)?;
+        let event_type: String = r.get(2)?;
+        let data_json: String = r.get(3)?;
+        Ok((block_number, log_index, event_type, data_json))
+    });
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => return internal_error(&e.to_string()),
+    };
+
+    let mut shields = Vec::new();
+    let mut transacts = Vec::new();
+    let mut nullifiers = Vec::new();
+    let mut unshields = Vec::new();
+
+    for row in rows {
+        let (block_number, log_index, event_type, data_json) = match row {
+            Ok(r) => r,
+            Err(e) => return internal_error(&e.to_string()),
+        };
+        let data: serde_json::Value = match serde_json::from_str(&data_json) {
+            Ok(v) => v,
+            Err(e) => return internal_error(&e.to_string()),
+        };
+        let data = match data {
+            serde_json::Value::Object(mut map) => {
+                map.insert("blockNumber".to_string(), serde_json::json!(block_number));
+                map.insert("logIndex".to_string(), serde_json::json!(log_index));
+                serde_json::Value::Object(map)
+            }
+            other => serde_json::json!({ "blockNumber": block_number, "logIndex": log_index, "data": other }),
+        };
+        match event_type.as_str() {
+            "Shield" => shields.push(data),
+            "Transact" => transacts.push(data),
+            "Nullifier" => nullifiers.push(data),
+            "Unshield" => unshields.push(data),
+            // `pool_event.event_type` is only ever written by `ingest_block`
+            // from a `PoolEventKind`, so this is unreachable in practice —
+            // dropped rather than widening the response with a 5th,
+            // unnamed bucket `@armada/sdk`'s schema does not define.
+            _ => {}
+        }
+    }
+
+    json_response(
+        200,
+        &serde_json::json!({
+            "schemaVersion": 1,
+            "syncedThroughBlock": synced_through_block,
+            "shields": shields,
+            "transacts": transacts,
+            "nullifiers": nullifiers,
+            "unshields": unshields,
         }),
     )
 }
@@ -556,5 +772,103 @@ mod tests {
         assert!(responses_after.body.contains("\"responses\":[]"));
         let logs_after = handle(&mut state, &req("GET", "/v1/logs", ""));
         assert!(!logs_after.body.contains("ChallengeRegistered"));
+    }
+
+    #[test]
+    fn quick_sync_is_empty_but_valid_for_a_chain_with_no_pool_events() {
+        let mut state = AppState::open(scratch_db("quick-sync-empty"), false).expect("open");
+        let resp = handle(&mut state, &req("GET", "/v2/quick-sync/31337", ""));
+        assert_eq!(resp.status, 200);
+        let body: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
+        assert_eq!(body["schemaVersion"], 1);
+        assert_eq!(body["syncedThroughBlock"], 0);
+        assert_eq!(body["shields"].as_array().expect("array").len(), 0);
+        assert_eq!(body["transacts"].as_array().expect("array").len(), 0);
+        assert_eq!(body["nullifiers"].as_array().expect("array").len(), 0);
+        assert_eq!(body["unshields"].as_array().expect("array").len(), 0);
+    }
+
+    #[test]
+    fn quick_sync_rejects_a_non_numeric_chain_id_with_400() {
+        let mut state = AppState::open(scratch_db("quick-sync-bad-chain-id"), false).expect("open");
+        let resp = handle(&mut state, &req("GET", "/v2/quick-sync/not-a-number", ""));
+        assert_eq!(resp.status, 400);
+    }
+
+    #[test]
+    fn quick_sync_filters_by_chain_id_splits_event_types_and_tracks_synced_through_block() {
+        let mut state = AppState::open(scratch_db("quick-sync-filter-split"), false).expect("open");
+        let genesis = serde_json::json!({"block_hash":"0xg","parent_hash":"0x0","block_number":0,"events":[]});
+        assert_eq!(ingest(&mut state, &genesis).status, 200);
+
+        // Block 1: one of each pool event kind for chain_id 31337, plus a
+        // Shield for chain_id 1 (must never appear in 31337's response).
+        let block1 = serde_json::json!({
+            "block_hash": "0xa", "parent_hash": "0xg", "block_number": 1,
+            "events": [
+                {"contract":"ArmadaPool","event_name":"Shield","chain_id":31337,"log_index":0,"data":{"commitment":"0xaa"}},
+                {"contract":"ArmadaPool","event_name":"Transact","chain_id":31337,"log_index":1,"data":{"merkleRoot":"0xbb"}},
+                {"contract":"ArmadaPool","event_name":"Nullifier","chain_id":31337,"log_index":2,"data":{"nullifier":"0xcc"}},
+                {"contract":"ArmadaPool","event_name":"Unshield","chain_id":31337,"log_index":3,"data":{"to":"0xdd"}},
+                {"contract":"ArmadaPool","event_name":"Shield","chain_id":1,"log_index":0,"data":{"commitment":"0xff"}},
+            ],
+        });
+        assert_eq!(ingest(&mut state, &block1).status, 200);
+
+        let resp = handle(&mut state, &req("GET", "/v2/quick-sync/31337", ""));
+        assert_eq!(resp.status, 200);
+        let body: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
+        assert_eq!(body["schemaVersion"], 1);
+        assert_eq!(body["syncedThroughBlock"], 1);
+        assert_eq!(body["shields"].as_array().expect("array").len(), 1);
+        assert_eq!(body["shields"][0]["commitment"], "0xaa");
+        assert_eq!(body["shields"][0]["blockNumber"], 1);
+        assert_eq!(body["shields"][0]["logIndex"], 0);
+        assert_eq!(body["transacts"].as_array().expect("array").len(), 1);
+        assert_eq!(body["transacts"][0]["merkleRoot"], "0xbb");
+        assert_eq!(body["nullifiers"].as_array().expect("array").len(), 1);
+        assert_eq!(body["nullifiers"][0]["nullifier"], "0xcc");
+        assert_eq!(body["unshields"].as_array().expect("array").len(), 1);
+        assert_eq!(body["unshields"][0]["to"], "0xdd");
+
+        // chain_id 1's lone Shield must not leak into chain_id 31337's response.
+        let resp_chain1 = handle(&mut state, &req("GET", "/v2/quick-sync/1", ""));
+        let body_chain1: serde_json::Value = serde_json::from_str(&resp_chain1.body).expect("valid json");
+        assert_eq!(body_chain1["shields"].as_array().expect("array").len(), 1);
+        assert_eq!(body_chain1["shields"][0]["commitment"], "0xff");
+    }
+
+    #[test]
+    fn quick_sync_filters_by_from_and_to_block_and_orders_by_block_then_log_index() {
+        let mut state = AppState::open(scratch_db("quick-sync-range"), false).expect("open");
+        let genesis = serde_json::json!({"block_hash":"0xg","parent_hash":"0x0","block_number":0,"events":[]});
+        assert_eq!(ingest(&mut state, &genesis).status, 200);
+
+        let block1 = serde_json::json!({
+            "block_hash": "0xa", "parent_hash": "0xg", "block_number": 1,
+            "events": [{"contract":"ArmadaPool","event_name":"Shield","chain_id":7,"log_index":1,"data":{"commitment":"0x01"}},
+                       {"contract":"ArmadaPool","event_name":"Shield","chain_id":7,"log_index":0,"data":{"commitment":"0x00"}}],
+        });
+        assert_eq!(ingest(&mut state, &block1).status, 200);
+        let block2 = serde_json::json!({
+            "block_hash": "0xb", "parent_hash": "0xa", "block_number": 2,
+            "events": [{"contract":"ArmadaPool","event_name":"Shield","chain_id":7,"log_index":0,"data":{"commitment":"0x02"}}],
+        });
+        assert_eq!(ingest(&mut state, &block2).status, 200);
+
+        // Full range: block 1's two Shields ordered by log_index (0 then 1),
+        // then block 2's.
+        let full = handle(&mut state, &req("GET", "/v2/quick-sync/7", ""));
+        let full_body: serde_json::Value = serde_json::from_str(&full.body).expect("valid json");
+        let commitments: Vec<&str> =
+            full_body["shields"].as_array().expect("array").iter().map(|s| s["commitment"].as_str().unwrap()).collect();
+        assert_eq!(commitments, vec!["0x00", "0x01", "0x02"]);
+
+        // fromBlock=2 excludes block 1 entirely.
+        let ranged = handle(&mut state, &req("GET", "/v2/quick-sync/7?fromBlock=2&toBlock=2", ""));
+        let ranged_body: serde_json::Value = serde_json::from_str(&ranged.body).expect("valid json");
+        let ranged_commitments: Vec<&str> =
+            ranged_body["shields"].as_array().expect("array").iter().map(|s| s["commitment"].as_str().unwrap()).collect();
+        assert_eq!(ranged_commitments, vec!["0x02"]);
     }
 }
