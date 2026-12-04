@@ -1,7 +1,7 @@
-// Generated from canonical InvariantIRRegistry (root=AC-000, count=31).
+// Generated from canonical InvariantIRRegistry (root=AC-000, count=32).
 // Do not hand-edit.
 // source_target=npm:@armada-client/core
-// provenance_sha256=787b86d33ce8d7e3cdf609aa63384c25b865f7a960fadc4ae549c2451baa2c2b
+// provenance_sha256=8a938cd937356fcb8f9424ee0a4fab6af7aeb12950f0c630b69fddd42a8c67ac
 
 export const INVARIANT_IDS = [
   "AC-000",
@@ -35,6 +35,7 @@ export const INVARIANT_IDS = [
   "AC-028",
   "AC-029",
   "AC-030",
+  "AC-031",
 ] as const;
 
 export type InvariantId = (typeof INVARIANT_IDS)[number];
@@ -329,6 +330,15 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
     rung: "construction",
     stage: "phase-2",
     module: "docs/process.md",
+    proofRef: null,
+  },
+  "AC-031": {
+    id: "AC-031",
+    ace: "HubCustodian verification executes real frost-secp256k1-evm 3.0.0 threshold signatures, operationHash domain binding, delegate ECDSA EIP-1271 isValidSignature with revocationDelay, and group-key rotation against compiled HubCustodian.sol bytecode on a live EVM with zero synthetic custodian stubs.",
+    parent: "AC-027",
+    rung: "check",
+    stage: "phase-2",
+    module: "docs/SPEC.md",
     proofRef: null,
   },
 };

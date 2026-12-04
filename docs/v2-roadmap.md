@@ -19,16 +19,16 @@ In v1, Lean proofs (`lean/ArmadaClient/Spec/`) and deterministic Lean → Rust c
 
 ---
 
-## 2. v2 Invariants (First-Class Gate Anchors, `AC-031`..`AC-034`)
+## 2. v2 Invariants (First-Class Gate Anchors, `AC-032`..`AC-035`)
 
 Before any v2 implementation pebble is dispatched, these invariants are registered in `.exophial/invariants.ir.json` and emitted to `packages/invariants/src/invariants_gen.ts` (Wave **V2-0**):
 
 | ID | Parent | Rung | Invariant (ACE) | Structural Enforcement |
 |---|---|---|---|---|
-| **AC-031** | `AC-000` | `proof` | Every pure client state machine and policy/quorum rule executed in browser (`apps/web`) and mobile (`apps/consumer`, `apps/institutional`) — onboarding, shield/yield/unshield workflow, DKG rounds, local spend policy, `quorum_change` epoch eviction, and attestation policy verdict — is formally specified and proved in `lean/ArmadaClient/Spec/`. | `lake build` zero-`sorry` Lean 4.35.0 proofs in commit-boundary gate |
-| **AC-032** | `AC-031` | `construction` | Browser and mobile TypeScript state-machine and policy modules are deterministically emitted from `lean/ArmadaClient/Spec/` by the Lean → TS emitter with `--check` drift verification in the commit-boundary gate; zero hand-written parallel TypeScript reducers or policy evaluators coexist. | Emitter `--check` + atomic deletion of hand-written TS reducers |
-| **AC-033** | `AC-013`, `AC-021` | `construction` | All secret-bearing cryptography, spend-intent digest computation, MPC threshold signing, and enclave key wrapping on mobile execute in compiled native `packages/rust-core` + `packages/enclave-module` over FFI, and in browser via `crates/web-wasm` / `crates/daemon`; zero JavaScript/Hermes fallback crypto or raw secret bytes exist on the JS heap. | Static import/symbol gate + native XCFramework/JNI/WASM build graph |
-| **AC-034** | `AC-032`, `AC-033` | `check` | End-to-end verification executes the emitted TS state machines and native Rust/enclave bindings live across browser (Playwright against `apps/web` + `crates/web-wasm` + `crates/daemon`) and mobile (live Maestro E2E on iOS Simulator `.app` and Android 16 KB `arm64-v8a`) with zero mocks in the path. | Live Playwright + Maestro E2E gates |
+| **AC-032** | `AC-000` | `proof` | Every pure client state machine and policy/quorum rule executed in browser (`apps/web`) and mobile (`apps/consumer`, `apps/institutional`) — onboarding, shield/yield/unshield workflow, DKG rounds, local spend policy, `quorum_change` epoch eviction, and attestation policy verdict — is formally specified and proved in `lean/ArmadaClient/Spec/`. | `lake build` zero-`sorry` Lean 4.35.0 proofs in commit-boundary gate |
+| **AC-033** | `AC-032` | `construction` | Browser and mobile TypeScript state-machine and policy modules are deterministically emitted from `lean/ArmadaClient/Spec/` by the Lean → TS emitter with `--check` drift verification in the commit-boundary gate; zero hand-written parallel TypeScript reducers or policy evaluators coexist. | Emitter `--check` + atomic deletion of hand-written TS reducers |
+| **AC-034** | `AC-013`, `AC-021` | `construction` | All secret-bearing cryptography, spend-intent digest computation, MPC threshold signing, and enclave key wrapping on mobile execute in compiled native `packages/rust-core` + `packages/enclave-module` over FFI, and in browser via `crates/web-wasm` / `crates/daemon`; zero JavaScript/Hermes fallback crypto or raw secret bytes exist on the JS heap. | Static import/symbol gate + native XCFramework/JNI/WASM build graph |
+| **AC-035** | `AC-033`, `AC-034` | `check` | End-to-end verification executes the emitted TS state machines and native Rust/enclave bindings live across browser (Playwright against `apps/web` + `crates/web-wasm` + `crates/daemon`) and mobile (live Maestro E2E on iOS Simulator `.app` and Android 16 KB `arm64-v8a`) with zero mocks in the path. | Live Playwright + Maestro E2E gates |
 
 ---
 
@@ -36,8 +36,8 @@ Before any v2 implementation pebble is dispatched, these invariants are register
 
 | Wave | Scope | Depends On | Atomic Cutover / Deletion |
 |---|---|---|---|
-| **V2-0** | Register `AC-031`..`AC-034` in `.exophial/invariants.ir.json` + regenerate `packages/invariants/src/invariants_gen.ts`. | v1 complete | — |
-| **V2-1** | Extend `lean/ArmadaClient/Spec/` with formal ADTs, transition functions, and zero-`sorry` proofs for onboarding, consumer workflow, DKG rounds, spend-policy evaluation, attestation verdict, and `quorum_change` epoch eviction (`AC-031`). | V2-0 | — |
-| **V2-2** | Add deterministic Lean → TS emitter backend (alongside `scripts/emit_core_model.py`, with `--check` enforced in `npm run check`) emitting typed TS modules for `packages/ui` and `packages/custody`; wire `apps/consumer`, `apps/institutional`, and `apps/web` to emitted modules (`AC-032`). | V2-1 | Delete hand-written `workflow.ts`, `onboarding.ts`, `dkg.ts`, and hand-written TS policy/epoch/attestation evaluators in the same commit. |
-| **V2-3** | Bind `packages/rust-core` into `packages/enclave-module` (iOS XCFramework + Android 16 KB `arm64-v8a` JNI) and `crates/web-wasm` into `apps/web` (`AC-033`). | V2-2 | Delete `apps/consumer/src/App.tsx` JS `ethers.Wallet` signer shim and TypeScript SHA-256 digest re-implementation in `mpc-quorum.ts` in the same commit. |
-| **V2-4** | Live E2E acceptance across browser (Playwright) and iOS/Android mobile (live Maestro `.app` + APK) proving `AC-034` with zero mocks. | V2-3 | — |
+| **V2-0** | Register `AC-032`..`AC-035` in `.exophial/invariants.ir.json` + regenerate `packages/invariants/src/invariants_gen.ts`. | v1 complete | — |
+| **V2-1** | Extend `lean/ArmadaClient/Spec/` with formal ADTs, transition functions, and zero-`sorry` proofs for onboarding, consumer workflow, DKG rounds, spend-policy evaluation, attestation verdict, and `quorum_change` epoch eviction (`AC-032`). | V2-0 | — |
+| **V2-2** | Add deterministic Lean → TS emitter backend (alongside `scripts/emit_core_model.py`, with `--check` enforced in `npm run check`) emitting typed TS modules for `packages/ui` and `packages/custody`; wire `apps/consumer`, `apps/institutional`, and `apps/web` to emitted modules (`AC-033`). | V2-1 | Delete hand-written `workflow.ts`, `onboarding.ts`, `dkg.ts`, and hand-written TS policy/epoch/attestation evaluators in the same commit. |
+| **V2-3** | Bind `packages/rust-core` into `packages/enclave-module` (iOS XCFramework + Android 16 KB `arm64-v8a` JNI) and `crates/web-wasm` into `apps/web` (`AC-034`). | V2-2 | Delete `apps/consumer/src/App.tsx` JS `ethers.Wallet` signer shim and TypeScript SHA-256 digest re-implementation in `mpc-quorum.ts` in the same commit. |
+| **V2-4** | Live E2E acceptance across browser (Playwright) and iOS/Android mobile (live Maestro `.app` + APK) proving `AC-035` with zero mocks. | V2-3 | — |

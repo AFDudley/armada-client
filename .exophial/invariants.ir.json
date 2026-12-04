@@ -279,6 +279,15 @@
       "proof_ref": null,
       "module": "docs/process.md",
       "stage": "phase-2"
+    },
+    {
+      "id": "AC-031",
+      "parent": "AC-027",
+      "ace": "HubCustodian verification executes real frost-secp256k1-evm 3.0.0 threshold signatures, operationHash domain binding, delegate ECDSA EIP-1271 isValidSignature with revocationDelay, and group-key rotation against compiled HubCustodian.sol bytecode on a live EVM with zero synthetic custodian stubs.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/SPEC.md",
+      "stage": "phase-2"
     }
   ]
 }

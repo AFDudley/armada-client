@@ -82,6 +82,7 @@ dependencies = [
  "hmac",
  "k256",
  "pbkdf2",
+ "postcard",
  "rand_chacha",
  "rand_core 0.6.4",
  "ruint",

@@ -15,18 +15,19 @@ import {
 } from "../src/index.js";
 
 describe("@armada-client/invariants", () => {
-  it("verifies the canonical single-root AC-000..AC-030 registry", () => {
+  it("verifies the canonical single-root AC-000..AC-031 registry", () => {
     const result = verifyInvariantRegistry();
     assert.equal(result.ok, true);
     assert.equal(result.rootId, "AC-000");
     assert.equal(result.count, INVARIANT_IDS.length);
-    assert.equal(result.count, 31);
+    assert.equal(result.count, 32);
     assert.equal(lookupInvariantById("AC-000").parent, null);
     assert.equal(lookupInvariantById("AC-001").parent, "AC-000");
     assert.equal(lookupInvariantById("AC-007").parent, "AC-000");
     assert.equal(lookupInvariantById("AC-011").parent, "AC-007");
     assert.equal(lookupInvariantById("AC-012").parent, "AC-004");
     assert.equal(lookupInvariantById("AC-030").parent, "AC-006");
+    assert.equal(lookupInvariantById("AC-031").parent, "AC-027");
 
     const expectedParents: ReadonlyArray<readonly [InvariantId, InvariantId]> =
       [
@@ -48,6 +49,7 @@ describe("@armada-client/invariants", () => {
         ["AC-028", "AC-001"],
         ["AC-029", "AC-025"],
         ["AC-030", "AC-006"],
+        ["AC-031", "AC-027"],
       ];
 
     for (const [id, parent] of expectedParents) {
