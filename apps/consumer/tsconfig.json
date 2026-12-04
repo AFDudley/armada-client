@@ -11,6 +11,7 @@
     { "path": "../../packages/core" },
     { "path": "../../packages/ui" },
     { "path": "../../packages/custody" },
-    { "path": "../../packages/enclave-module" }
+    { "path": "../../packages/enclave-module" },
+    { "path": "../../packages/contracts" }
   ]
 }

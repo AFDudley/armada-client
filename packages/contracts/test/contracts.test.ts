@@ -1,6 +1,10 @@
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Interface } from "ethers";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { Contract, Interface, JsonRpcProvider } from "ethers";
 import {
   SHIELD_ALLOCATION_TYPE,
   DEPOSIT_FROM_NOTE_SELECTOR,
@@ -9,6 +13,22 @@ import {
   encodeDepositFromNote,
   depositFromNoteToTransact,
   adjudicatorAbi,
+  hubCustodianBytecode,
+  HUB_CUSTODIAN_OPERATION_TYPEHASH,
+  HUB_CUSTODIAN_EXECUTE_SELECTOR,
+  HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR,
+  HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR,
+  HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR,
+  HUB_CUSTODIAN_OPERATION_HASH_SELECTOR,
+  EIP1271_MAGIC_VALUE,
+  hubCustodianOperationHash,
+  encodeHubCustodianExecute,
+  decodeHubCustodianExecute,
+  encodeAuthorizeDelegate,
+  encodeRevokeDelegate,
+  encodeRotateGroupKey,
+  encodeIsValidSignature,
+  encodeDepositBinding,
 } from "../src/index.js";
 
 // Ground-truth values come from `cast` (Foundry), not from running this code.
@@ -117,4 +137,234 @@ describe("contracts", () => {
     const bad = ("0x" + "12" + "0".repeat(62)) as `0x${string}`;
     assert.throws(() => depositFromNoteToTransact(bad));
   });
+});
+
+// --- HubCustodian (pebble arc-016): pure encoders + a live anvil parity test ---
+
+interface SpawnedAnvil {
+  readonly child: ChildProcess;
+  readonly rpcUrl: string;
+}
+
+function resolveAnvilPath(): string {
+  const pathVar = process.env.PATH || "";
+  for (const dir of pathVar.split(":")) {
+    if (!dir) continue;
+    const candidate = join(dir, "anvil");
+    if (existsSync(candidate)) return candidate;
+  }
+  const nixStore = "/nix/store";
+  if (existsSync(nixStore)) {
+    for (const entry of readdirSync(nixStore)) {
+      if (entry.includes("foundry")) {
+        const candidate = join(nixStore, entry, "bin/anvil");
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  throw new Error("could not resolve 'anvil' on $PATH or under /nix/store/*-foundry-*/bin/anvil");
+}
+
+function spawnAnvil(): Promise<SpawnedAnvil> {
+  const { promise, resolve, reject } = Promise.withResolvers<SpawnedAnvil>();
+  const anvilPath = resolveAnvilPath();
+  const child = spawn(anvilPath, ["--port", "0"], { stdio: ["ignore", "pipe", "ignore"] });
+  let buf = "";
+  let settled = false;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    child.kill("SIGKILL");
+    reject(new Error("anvil did not print 'Listening on 127.0.0.1:<port>' within 15s"));
+  }, 15000);
+  child.stdout?.on("data", (chunk: Buffer) => {
+    if (settled) return;
+    buf += chunk.toString("utf8");
+    const m = buf.match(/Listening on 127\.0\.0\.1:(\d+)/);
+    if (m) {
+      settled = true;
+      clearTimeout(timer);
+      resolve({ child, rpcUrl: `http://127.0.0.1:${m[1]}` });
+    }
+  });
+  child.once("error", (err) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    reject(err);
+  });
+  child.once("exit", (code) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    reject(new Error(`anvil exited before binding (code ${code})`));
+  });
+  return promise;
+}
+
+function stopAnvil(child: ChildProcess): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  if (child.exitCode !== null) {
+    resolve();
+    return promise;
+  }
+  const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
+  child.once("exit", () => {
+    clearTimeout(timer);
+    resolve();
+  });
+  child.kill("SIGTERM");
+  return promise;
+}
+
+function castCall(rpcUrl: string, address: string, sig: string, callArgs: readonly string[]): string {
+  const r = spawnSync("cast", ["call", "--rpc-url", rpcUrl, address, sig, ...callArgs], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`cast call ${sig} failed: ${r.stderr}`);
+  return r.stdout.trim().split(/\s+/)[0];
+}
+
+// secp256k1 generator point (a valid on-curve public key) — `HubCustodian`'s
+// constructor only requires an on-curve `(groupKeyX_, groupKeyY_)`, never a
+// real FROST group key, for this pure parity test.
+const SECP256K1_GX = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
+const SECP256K1_GY = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
+const REVOCATION_DELAY = 3600n;
+
+const HUB_CUSTODIAN_ARTIFACT_PATH = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "abi",
+  "HubCustodian.artifact.json"
+);
+
+describe("HubCustodian (pebble arc-016)", () => {
+  it("every pinned selector matches the real compiled artifact's methodIdentifiers (abi/HubCustodian.artifact.json)", () => {
+    const artifact = JSON.parse(readFileSync(HUB_CUSTODIAN_ARTIFACT_PATH, "utf8")) as {
+      methodIdentifiers: Record<string, string>;
+    };
+    const ids = artifact.methodIdentifiers;
+    assert.equal(HUB_CUSTODIAN_EXECUTE_SELECTOR, `0x${ids["execute(address,uint256,bytes,(uint256,uint256,uint256))"]}`);
+    assert.equal(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR, `0x${ids["authorizeDelegate(address)"]}`);
+    assert.equal(HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR, `0x${ids["revokeDelegate(address)"]}`);
+    assert.equal(HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR, `0x${ids["rotateGroupKey(uint256,uint256)"]}`);
+    assert.equal(HUB_CUSTODIAN_OPERATION_HASH_SELECTOR, `0x${ids["operationHash(uint256,address,uint256,bytes)"]}`);
+    assert.equal(EIP1271_MAGIC_VALUE, `0x${ids["isValidSignature(bytes32,bytes)"]}`);
+  });
+
+  it("HUB_CUSTODIAN_OPERATION_TYPEHASH is keccak256 of the Operation EIP-712-style signature", () => {
+    assert.equal(HUB_CUSTODIAN_OPERATION_TYPEHASH, "0x67d6fea9aa6e08ef21a16c07fc62d9091a7edfc87040bbe188db4c4828683e3f");
+  });
+
+  it("hubCustodianOperationHash matches the cast/anvil ground-truth vectors pinned in crates/armada-crypto/src/hub_custodian.rs", () => {
+    assert.equal(
+      hubCustodianOperationHash(
+        31337n,
+        "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        0n,
+        "0x1111111111111111111111111111111111111111",
+        0n,
+        "0x"
+      ),
+      "0xef640883f3cedda60771b7fbe6af63af815058f3c0f590752fca982aed2f8f33"
+    );
+    assert.equal(
+      hubCustodianOperationHash(
+        31337n,
+        "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+        5n,
+        "0x2222222222222222222222222222222222222222",
+        777n,
+        "0xdeadbeef1234"
+      ),
+      "0x7d4023be185f3288fb001b6ccaf0b39b61aabf690123b1ade8c783ec8479973e"
+    );
+  });
+
+  it("encodeHubCustodianExecute / decodeHubCustodianExecute round-trip, and decoding a malformed selector throws", () => {
+    const target = "0x1111111111111111111111111111111111111111" as const;
+    const data = "0xdeadbeef" as const;
+    const signature = { commitmentX: 1n, commitmentY: 2n, z: 3n };
+    const calldata = encodeHubCustodianExecute(target, 500n, data, signature);
+    assert.ok(calldata.startsWith(HUB_CUSTODIAN_EXECUTE_SELECTOR));
+    const decoded = decodeHubCustodianExecute(calldata);
+    assert.equal(decoded.target.toLowerCase(), target.toLowerCase());
+    assert.equal(decoded.value, 500n);
+    assert.equal(decoded.data, data);
+    assert.deepEqual(decoded.signature, signature);
+
+    assert.throws(() => decodeHubCustodianExecute(`0x12${"00".repeat(100)}` as `0x${string}`));
+  });
+
+  it("encodeAuthorizeDelegate / encodeRevokeDelegate / encodeRotateGroupKey / encodeIsValidSignature each start with their real selector", () => {
+    const addr = "0x3333333333333333333333333333333333333333" as const;
+    assert.ok(encodeAuthorizeDelegate(addr).startsWith(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR));
+    assert.ok(encodeRevokeDelegate(addr).startsWith(HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR));
+    assert.ok(encodeRotateGroupKey(1n, 2n).startsWith(HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR));
+    assert.ok(encodeIsValidSignature(`0x${"11".repeat(32)}`, "0xaa").startsWith(EIP1271_MAGIC_VALUE));
+  });
+
+  it("encodeDepositBinding matches the same cast ground-truth vector as ../src/encoders.ts's depositBinding", () => {
+    assert.equal(
+      encodeDepositBinding(`0x${"0".repeat(63)}1`, 0n),
+      depositBinding(`0x${"0".repeat(63)}1`, 0n)
+    );
+    assert.equal(
+      encodeDepositBinding(`0x${"0".repeat(63)}1`, 0n),
+      "0xada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d"
+    );
+  });
+
+  it(
+    "deploys the real HubCustodian.sol from hubCustodianBytecode on a live anvil and matches on-chain operationHash()/OPERATION_TYPEHASH() byte-for-byte",
+    { timeout: 60_000 },
+    async () => {
+      const anvil = await spawnAnvil();
+      try {
+        const provider = new JsonRpcProvider(anvil.rpcUrl);
+        const signer = await provider.getSigner(0);
+        const constructorArgs = Interface.from(["constructor(uint256,uint256,uint256)"]).encodeDeploy([
+          SECP256K1_GX,
+          SECP256K1_GY,
+          REVOCATION_DELAY,
+        ]);
+        const deployTx = await signer.sendTransaction({ data: (hubCustodianBytecode + constructorArgs.slice(2)) as `0x${string}` });
+        const receipt = await deployTx.wait();
+        if (!receipt?.contractAddress) throw new Error("HubCustodian deployment did not report a contractAddress");
+        const custodianAddress = receipt.contractAddress;
+
+        const onChain = new Contract(
+          custodianAddress,
+          [
+            "function operationHash(uint256 nonce, address target, uint256 value, bytes data) view returns (bytes32)",
+            "function OPERATION_TYPEHASH() view returns (bytes32)",
+          ],
+          provider
+        );
+
+        const nonce = 0n;
+        const target = "0x4444444444444444444444444444444444444444";
+        const value = 123n;
+        const data = "0xabcdef" as const;
+
+        const onChainOperationHash = (await onChain.operationHash(nonce, target, value, data)) as string;
+        const onChainTypehash = (await onChain.OPERATION_TYPEHASH()) as string;
+        const castOperationHash = castCall(anvil.rpcUrl, custodianAddress, "operationHash(uint256,address,uint256,bytes)(bytes32)", [
+          String(nonce),
+          target,
+          String(value),
+          data,
+        ]);
+        const castTypehash = castCall(anvil.rpcUrl, custodianAddress, "OPERATION_TYPEHASH()(bytes32)", []);
+
+        const tsOperationHash = hubCustodianOperationHash(31337n, custodianAddress as `0x${string}`, nonce, target, value, data);
+
+        assert.equal(onChainOperationHash, tsOperationHash);
+        assert.equal(castOperationHash, tsOperationHash);
+        assert.equal(onChainTypehash, HUB_CUSTODIAN_OPERATION_TYPEHASH);
+        assert.equal(castTypehash, HUB_CUSTODIAN_OPERATION_TYPEHASH);
+      } finally {
+        await stopAnvil(anvil.child);
+      }
+    }
+  );
 });

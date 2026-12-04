@@ -20,19 +20,37 @@ dependency, `app.json` sets `expo.android.allowBackup = false` (AC-018).
   around `@armada-client/ui`'s pure `transitionWorkflow`; the only place
   that calls `@armada-client/custody` to sign, folding the signing outcome
   back through the reducer as a typed `*-confirmed`/`*-failed` event.
+- `spend-requests.ts` — `buildConsumerSpendRequest(state, ctx)` (pebble
+  arc-016): the real, non-placeholder `SpendSignRequest` builder for the
+  shield/yield/unshield flows, replacing `App.tsx`'s deleted dummy
+  `buildSpendRequest` stub (`{ to: "0x...0001", data: "0x" }`). Shielding
+  targets `DEFAULT_CONSUMER_CONTRACTS.pool`, yielding targets `.hubCustodian`
+  with real `encodeAuthorizeDelegate` calldata (`packages/contracts/src/
+  hub-custodian.ts`), unshielding targets `.adjudicator` — every flow
+  returns real non-0x ABI-encoded calldata, never the dummy placeholder.
+  Also exports `describeHubCustodianOperation(ctx)` (the Yield flow's
+  `hubCustodianOperationHash` + calldata pair). Hermes-safe: imports only
+  `../../../packages/contracts/dist/hub-custodian.js` (never `dist/
+  index.js`/`encoders.js`, both `node:fs`-backed through `abi.ts`), the
+  frozen custody/ui types, and `ethers`.
 - `App.tsx` — the Expo screen shell (pebble arc-583), wired directly to
   `transitionOnboarding`, `dispatchWorkflowEvent`, `INITIAL_WORKFLOW_STATE`,
-  and `usdcMicros`. Renders every onboarding and shield/yield/unshield
-  label `e2e/maestro/consumer-shield-yield-unshield.yaml` drives. NOT
-  re-exported from `src/index.ts`, so the `node:test` suite never loads
-  `react-native`. Its demo wallet custody is a Hermes-safe inline
-  `CustodyProvider` built directly over an `ethers.Wallet` (`App.tsx`'s own
-  `buildCustodyProvider`) — NOT `LocalEnclaveCustody`/
-  `@armada-client/enclave-module`'s in-memory KEK driver, both of which
-  transitively import `node:crypto` and crash Metro/Hermes bundling on
-  iOS. Only `CustodyProvider`/`SpendSignRequest`'s frozen *types* come from
-  `packages/custody`. This stays the same signing surface the native
-  `ENAVEnclaveModule` Secure Enclave bridge will eventually back.
+  `usdcMicros`, and `buildConsumerSpendRequest`. Renders every onboarding
+  and shield/yield/unshield label
+  `e2e/maestro/consumer-shield-yield-unshield.yaml` drives. Stores the
+  wallet's real EVM address as `delegateAddress` on wallet creation and
+  passes it to `buildConsumerSpendRequest` for every
+  `onConfirmShield`/`onConfirmYield`/`onConfirmUnshield` call — never the
+  deleted dummy stub. NOT re-exported from `src/index.ts`, so the
+  `node:test` suite never loads `react-native`. Its demo wallet custody is
+  a Hermes-safe inline `CustodyProvider` built directly over an
+  `ethers.Wallet` (`App.tsx`'s own `buildCustodyProvider`) — NOT
+  `LocalEnclaveCustody`/`@armada-client/enclave-module`'s in-memory KEK
+  driver, both of which transitively import `node:crypto` and crash
+  Metro/Hermes bundling on iOS. Only `CustodyProvider`/`SpendSignRequest`'s
+  frozen *types* come from `packages/custody`. This stays the same signing
+  surface the native `ENAVEnclaveModule` Secure Enclave bridge will
+  eventually back.
 
 `index.js` (Expo entrypoint, resolved via `package.json`'s `main`),
 `babel.config.cjs`, and `metro.config.cjs` (CommonJS — Metro/Babel `require`
@@ -45,7 +63,9 @@ This package imports `packages/core` and `packages/ui` via their relative
 `dist/index.js` paths (the repo's convention — see those packages'
 `CLAUDE.md`), `packages/custody` via its relative `dist/types.js` path
 (types only, so no `node:crypto`-importing custody module ever bundles
-into this Hermes app), and never `packages/enclave-module` (`App.tsx`'s
+into this Hermes app), `packages/contracts` via its relative
+`dist/hub-custodian.js` path (`spend-requests.ts` only — the pure,
+`node:fs`-free subpath), and never `packages/enclave-module` (`App.tsx`'s
 demo custody is the Hermes-safe inline provider above). Never by workspace
 package-name resolution.
 
@@ -55,4 +75,8 @@ package-name resolution.
 --verify-ios-app-wiring` additionally type-checks `App.tsx`, resolves this
 app's Expo entrypoint and config (enclave plugin included) via
 `@expo/config`, and scans `App.tsx` for every Maestro label, as part of
-that oracle's `consumer_expo_ok`.
+that oracle's `consumer_expo_ok`. `node scripts/test.mjs
+--verify-hub-custodian-contracts` additionally verifies
+`buildConsumerSpendRequest`'s real calldata for all three flows, that the
+dummy stub stays deleted, and Hermes-safety (zero `node:*`/Buffer) across
+every file in this directory's `src/`.

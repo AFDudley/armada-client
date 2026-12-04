@@ -3096,6 +3096,318 @@ function runVerifyIosAppWiring() {
   })();
 }
 
+// Pebble arc-016: real Hermes-safe `HubCustodian` encoders
+// (`packages/contracts/src/hub-custodian.ts`) and the consumer app's real
+// shield/yield/unshield spend-request builder
+// (`apps/consumer/src/spend-requests.ts`), replacing the deleted dummy
+// `buildSpendRequest` stub in `apps/consumer/src/App.tsx` that always
+// returned `{ to: "0x...0001", data: "0x" }`.
+//
+// `node scripts/test.mjs --verify-hub-custodian-contracts` builds
+// `packages/contracts` and `apps/consumer`, then checks: ABI/typehash
+// parity against the real compiled `HubCustodian.artifact.json` AND the
+// external `cast sig`/`cast keccak` CLI (two independent ground truths);
+// a live `anvil` on-chain `operationHash()`/`OPERATION_TYPEHASH()` parity
+// check (real deployed bytecode, cross-checked via `cast call` too); the
+// consumer app's real spend-request builder output for all three flows;
+// the dummy stub's deletion; and Hermes-safety (zero `node:*`/`Buffer`) in
+// `hub-custodian.ts` and every `apps/consumer/src/*` file. No mocks
+// anywhere in this path.
+
+function checkHubCustodianHermesSafe(cwd) {
+  const nodeImportRe = /(?:from\s+|require\()\s*["']node:[a-z0-9/_-]+["']/i;
+  const bufferRe = /\bBuffer\b/;
+
+  const hubCustodianPath = join(cwd, "packages/contracts/src/hub-custodian.ts");
+  if (!existsSync(hubCustodianPath)) return false;
+  const hubText = readFileSync(hubCustodianPath, "utf8");
+  if (nodeImportRe.test(hubText) || bufferRe.test(hubText)) return false;
+
+  const consumerSrcDir = join(cwd, "apps/consumer/src");
+  if (!existsSync(consumerSrcDir)) return false;
+  for (const f of readdirSync(consumerSrcDir)) {
+    if (!f.endsWith(".ts") && !f.endsWith(".tsx")) continue;
+    const text = readFileSync(join(consumerSrcDir, f), "utf8");
+    if (nodeImportRe.test(text) || bufferRe.test(text)) return false;
+  }
+  return true;
+}
+
+/** `consumer_dummy_stub_deleted_ok`: the deleted stub's placeholder address/empty-data never reappear, and `App.tsx` actually calls the real builder. */
+function checkConsumerDummyStubDeleted(cwd) {
+  const appTsxPath = join(cwd, "apps/consumer/src/App.tsx");
+  if (!existsSync(appTsxPath)) return false;
+  const text = readFileSync(appTsxPath, "utf8");
+  const noPlaceholderAddress = !text.includes("0x0000000000000000000000000000000000000001");
+  const noEmptyData = !text.includes('data: "0x"') && !text.includes("data: '0x'");
+  const usesBuilder = /\bbuildConsumerSpendRequest\b/.test(text);
+  return noPlaceholderAddress && noEmptyData && usesBuilder;
+}
+
+function castSigSelector(sig) {
+  const r = spawnSync("cast", ["sig", sig], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`cast sig "${sig}" failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function castKeccakUtf8(str) {
+  const r = spawnSync("cast", ["keccak", str], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`cast keccak failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+/**
+ * `hub_custodian_abi_parity_ok`: every pinned selector and
+ * `HUB_CUSTODIAN_OPERATION_TYPEHASH` matches BOTH the real compiled
+ * `HubCustodian.artifact.json`'s `methodIdentifiers` AND the external
+ * `cast sig`/`cast keccak` CLI (independent of this repo's own build), and
+ * `encodeHubCustodianExecute`/`decodeHubCustodianExecute` round-trip.
+ */
+async function checkHubCustodianAbiParity(cwd) {
+  ensureContractsBuilt(cwd);
+  const hubCustodianDist = join(cwd, "packages/contracts/dist/hub-custodian.js");
+  if (!existsSync(hubCustodianDist)) return false;
+  let mod;
+  try {
+    mod = await import("../packages/contracts/dist/hub-custodian.js");
+  } catch {
+    return false;
+  }
+  const {
+    HUB_CUSTODIAN_OPERATION_TYPEHASH,
+    HUB_CUSTODIAN_EXECUTE_SELECTOR,
+    HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR,
+    HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR,
+    HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR,
+    HUB_CUSTODIAN_OPERATION_HASH_SELECTOR,
+    EIP1271_MAGIC_VALUE,
+    encodeHubCustodianExecute,
+    decodeHubCustodianExecute,
+  } = mod;
+
+  const artifactPath = join(cwd, "packages/contracts/abi/HubCustodian.artifact.json");
+  if (!existsSync(artifactPath)) return false;
+  const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+  const ids = artifact.methodIdentifiers ?? {};
+
+  let artifactOk, castOk, roundtripOk;
+  try {
+    artifactOk =
+      HUB_CUSTODIAN_EXECUTE_SELECTOR === `0x${ids["execute(address,uint256,bytes,(uint256,uint256,uint256))"]}` &&
+      HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR === `0x${ids["authorizeDelegate(address)"]}` &&
+      HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR === `0x${ids["revokeDelegate(address)"]}` &&
+      HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR === `0x${ids["rotateGroupKey(uint256,uint256)"]}` &&
+      HUB_CUSTODIAN_OPERATION_HASH_SELECTOR === `0x${ids["operationHash(uint256,address,uint256,bytes)"]}` &&
+      EIP1271_MAGIC_VALUE === `0x${ids["isValidSignature(bytes32,bytes)"]}`;
+  } catch {
+    artifactOk = false;
+  }
+
+  try {
+    castOk =
+      HUB_CUSTODIAN_EXECUTE_SELECTOR === castSigSelector("execute(address,uint256,bytes,(uint256,uint256,uint256))") &&
+      HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR === castSigSelector("authorizeDelegate(address)") &&
+      HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR === castSigSelector("revokeDelegate(address)") &&
+      HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR === castSigSelector("rotateGroupKey(uint256,uint256)") &&
+      HUB_CUSTODIAN_OPERATION_HASH_SELECTOR === castSigSelector("operationHash(uint256,address,uint256,bytes)") &&
+      EIP1271_MAGIC_VALUE === castSigSelector("isValidSignature(bytes32,bytes)") &&
+      HUB_CUSTODIAN_OPERATION_TYPEHASH ===
+        castKeccakUtf8(
+          "HubCustodian.Operation(uint256 chainId,address custodian,uint256 nonce,address target,uint256 value,bytes32 dataHash)"
+        );
+  } catch {
+    castOk = false;
+  }
+
+  try {
+    const target = "0x1111111111111111111111111111111111111111";
+    const data = "0xdeadbeef";
+    const signature = { commitmentX: 1n, commitmentY: 2n, z: 3n };
+    const calldata = encodeHubCustodianExecute(target, 500n, data, signature);
+    const decoded = decodeHubCustodianExecute(calldata);
+    roundtripOk =
+      calldata.startsWith(HUB_CUSTODIAN_EXECUTE_SELECTOR) &&
+      decoded.target.toLowerCase() === target.toLowerCase() &&
+      decoded.value === 500n &&
+      decoded.data === data &&
+      decoded.signature.commitmentX === 1n &&
+      decoded.signature.commitmentY === 2n &&
+      decoded.signature.z === 3n;
+  } catch {
+    roundtripOk = false;
+  }
+
+  return artifactOk && castOk && roundtripOk;
+}
+
+// secp256k1 generator point — a valid on-curve public key, all
+// `HubCustodian`'s constructor requires for this parity deployment (never
+// a real FROST group key).
+const HUB_CUSTODIAN_SECP256K1_GX = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
+const HUB_CUSTODIAN_SECP256K1_GY = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
+
+/**
+ * `anvil_operation_hash_parity_ok`: deploys the real `HubCustodian.sol`
+ * from `hubCustodianBytecode` on a live `anvil`, calls the real on-chain
+ * `operationHash(...)`/`OPERATION_TYPEHASH()`, and asserts byte-for-byte
+ * equality with TS `hubCustodianOperationHash`/`HUB_CUSTODIAN_OPERATION_TYPEHASH`
+ * — cross-checked independently via `cast call` too.
+ */
+async function checkAnvilOperationHashParity(cwd) {
+  ensureContractsBuilt(cwd);
+  let mod;
+  try {
+    mod = await import("../packages/contracts/dist/index.js");
+  } catch {
+    return false;
+  }
+  const { hubCustodianBytecode, hubCustodianOperationHash, HUB_CUSTODIAN_OPERATION_TYPEHASH } = mod;
+  const { JsonRpcProvider, Contract, Interface } = await import("ethers");
+
+  let anvil = null;
+  try {
+    anvil = await spawnAnvil();
+    const provider = new JsonRpcProvider(anvil.rpcUrl);
+    const signer = await provider.getSigner(0);
+    const constructorArgs = Interface.from(["constructor(uint256,uint256,uint256)"]).encodeDeploy([
+      HUB_CUSTODIAN_SECP256K1_GX,
+      HUB_CUSTODIAN_SECP256K1_GY,
+      3600n,
+    ]);
+    const deployTx = await signer.sendTransaction({ data: hubCustodianBytecode + constructorArgs.slice(2) });
+    const receipt = await deployTx.wait();
+    const custodianAddress = receipt?.contractAddress;
+    if (!custodianAddress) return false;
+
+    const onChain = new Contract(
+      custodianAddress,
+      [
+        "function operationHash(uint256 nonce, address target, uint256 value, bytes data) view returns (bytes32)",
+        "function OPERATION_TYPEHASH() view returns (bytes32)",
+      ],
+      provider
+    );
+    const nonce = 0n;
+    const target = "0x4444444444444444444444444444444444444444";
+    const value = 123n;
+    const data = "0xabcdef";
+
+    const onChainOperationHash = await onChain.operationHash(nonce, target, value, data);
+    const onChainTypehash = await onChain.OPERATION_TYPEHASH();
+    const castOperationHash = castCall(anvil.rpcUrl, custodianAddress, "operationHash(uint256,address,uint256,bytes)(bytes32)", [
+      String(nonce),
+      target,
+      String(value),
+      data,
+    ]);
+    const castTypehash = castCall(anvil.rpcUrl, custodianAddress, "OPERATION_TYPEHASH()(bytes32)", []);
+    const tsOperationHash = hubCustodianOperationHash(31337n, custodianAddress, nonce, target, value, data);
+
+    return (
+      onChainOperationHash === tsOperationHash &&
+      castOperationHash === tsOperationHash &&
+      onChainTypehash === HUB_CUSTODIAN_OPERATION_TYPEHASH &&
+      castTypehash === HUB_CUSTODIAN_OPERATION_TYPEHASH
+    );
+  } catch (e) {
+    process.stderr.write(`[verify-hub-custodian-contracts] ${String(e)}\n`);
+    return false;
+  } finally {
+    if (anvil) await stopAnvil(anvil.child);
+  }
+}
+
+/**
+ * `consumer_spend_builder_ok`: `apps/consumer/dist/index.js`'s real
+ * `buildConsumerSpendRequest` returns a valid non-0x ABI-encoded
+ * `SpendSignRequest` for shielding, yielding (matching the real
+ * `HubCustodian` `authorizeDelegate` selector and targeting the
+ * `hubCustodian` address), and unshielding.
+ */
+async function checkConsumerSpendBuilder(cwd) {
+  const built = runPipedTscBuild(cwd, "apps/consumer");
+  if (!built) return false;
+  const consumerDist = join(cwd, "apps/consumer/dist/index.js");
+  if (!existsSync(consumerDist)) return false;
+  let consumerMod, hubCustodianMod;
+  try {
+    consumerMod = await import("../apps/consumer/dist/index.js");
+    hubCustodianMod = await import("../packages/contracts/dist/hub-custodian.js");
+  } catch {
+    return false;
+  }
+  const { buildConsumerSpendRequest, DEFAULT_CONSUMER_CONTRACTS } = consumerMod;
+  const { HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR } = hubCustodianMod;
+  if (typeof buildConsumerSpendRequest !== "function" || !DEFAULT_CONSUMER_CONTRACTS) return false;
+
+  const isNonPlaceholder = (req) =>
+    req &&
+    typeof req.to === "string" &&
+    typeof req.data === "string" &&
+    req.to !== "0x0000000000000000000000000000000000000001" &&
+    req.data !== "0x" &&
+    /^0x[0-9a-fA-F]+$/.test(req.data);
+
+  const delegateAddress = "0x5555555555555555555555555555555555555555";
+  try {
+    const shieldReq = buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { delegateAddress });
+    const yieldReq = buildConsumerSpendRequest({ kind: "yielding", amount: 1_000_000n }, { delegateAddress });
+    const unshieldReq = buildConsumerSpendRequest({ kind: "unshielding", amount: 1_000_000n }, { delegateAddress });
+
+    const addressesDistinct =
+      shieldReq.to !== yieldReq.to && yieldReq.to !== unshieldReq.to && shieldReq.to !== unshieldReq.to;
+    const yieldOk =
+      yieldReq.to.toLowerCase() === DEFAULT_CONSUMER_CONTRACTS.hubCustodian.toLowerCase() &&
+      yieldReq.data.startsWith(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR);
+
+    return (
+      isNonPlaceholder(shieldReq) &&
+      isNonPlaceholder(yieldReq) &&
+      isNonPlaceholder(unshieldReq) &&
+      addressesDistinct &&
+      yieldOk
+    );
+  } catch {
+    return false;
+  }
+}
+
+function runVerifyHubCustodianContracts() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    const contracts_built_ok = (() => {
+      ensureContractsBuilt(cwd);
+      return existsSync(join(cwd, "packages/contracts/dist/hub-custodian.js"));
+    })();
+
+    const hub_custodian_abi_parity_ok = contracts_built_ok && (await checkHubCustodianAbiParity(cwd));
+    const anvil_operation_hash_parity_ok = contracts_built_ok && (await checkAnvilOperationHashParity(cwd));
+    const consumer_spend_builder_ok = await checkConsumerSpendBuilder(cwd);
+    const consumer_dummy_stub_deleted_ok = checkConsumerDummyStubDeleted(cwd);
+    const hermes_safe_ok = checkHubCustodianHermesSafe(cwd);
+
+    const ok =
+      hub_custodian_abi_parity_ok &&
+      anvil_operation_hash_parity_ok &&
+      consumer_spend_builder_ok &&
+      consumer_dummy_stub_deleted_ok &&
+      hermes_safe_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        hub_custodian_abi_parity_ok,
+        anvil_operation_hash_parity_ok,
+        consumer_spend_builder_ok,
+        consumer_dummy_stub_deleted_ok,
+        hermes_safe_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 // Pebble arc-a67: real on-chain `HubCustodian.sol` EVM oracle. Spawns a
 // real `anvil` (resolved off `$PATH` with a `/nix/store/*-foundry-*/bin/
 // anvil` fallback, exactly like `crates/daemon/tests/support/mod.rs`'s
@@ -3935,6 +4247,12 @@ if (args.includes("--verify-hub-custodian-evm")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-hub-custodian-contracts")) {
+  runVerifyHubCustodianContracts().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -3958,7 +4276,8 @@ if (
   !args.includes("verify-mobile") &&
   !args.includes("--verify-mobile") &&
   !args.includes("--verify-ios-app-wiring") &&
-  !args.includes("--verify-hub-custodian-evm")
+  !args.includes("--verify-hub-custodian-evm") &&
+  !args.includes("--verify-hub-custodian-contracts")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

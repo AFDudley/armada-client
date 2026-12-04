@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./hub-custodian": {
+      "types": "./dist/hub-custodian.d.ts",
+      "default": "./dist/hub-custodian.js"
     }
   }
 }

@@ -28,14 +28,10 @@ import type { CustodyProvider, SpendSignRequest, SpendSigner, SignedTxResult } f
 import { INITIAL_WORKFLOW_STATE, usdcMicros, type WorkflowState } from "../../../packages/ui/dist/index.js";
 import { dispatchWorkflowEvent } from "./screen-controller.js";
 import { INITIAL_ONBOARDING_STATE, transitionOnboarding, type OnboardingState } from "./onboarding.js";
+import { buildConsumerSpendRequest } from "./spend-requests.js";
 
 /** Which shield/yield/unshield panel (if any) is open on the "ready" home screen. */
 type ActivePanel = "none" | "shield" | "yield" | "unshield";
-
-/** A dummy on-chain destination for this UI shell's demo spend requests. */
-function buildSpendRequest(): SpendSignRequest {
-  return { to: "0x0000000000000000000000000000000000000001", data: "0x" };
-}
 
 /**
  * 32 random bytes without any Node builtin: `globalThis.crypto.getRandomValues`
@@ -125,6 +121,7 @@ async function createWalletCustody(): Promise<CustodyProvider> {
 export default function App() {
   const [onboarding, setOnboarding] = useState<OnboardingState>(INITIAL_ONBOARDING_STATE);
   const [custody, setCustody] = useState<CustodyProvider | undefined>(undefined);
+  const [delegateAddress, setDelegateAddress] = useState<`0x${string}` | undefined>(undefined);
   const [workflow, setWorkflow] = useState<WorkflowState>(INITIAL_WORKFLOW_STATE);
   const [panel, setPanel] = useState<ActivePanel>("none");
   const [amountText, setAmountText] = useState("");
@@ -134,6 +131,7 @@ export default function App() {
     const provider = await createWalletCustody();
     const walletId = await provider.getEvmAddress();
     setCustody(provider);
+    setDelegateAddress(walletId as `0x${string}`);
     setOnboarding((state) => transitionOnboarding(state, { type: "wallet-created", walletId }));
   }
 
@@ -147,21 +145,27 @@ export default function App() {
   }
 
   async function onConfirmShield(): Promise<void> {
-    if (!custody) return;
+    if (!custody || !delegateAddress) return;
     const amount = usdcMicros(BigInt(Math.round(Number.parseFloat(amountText || "0") * 1_000_000)));
-    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-shield", amount }, buildSpendRequest);
+    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-shield", amount }, (state) =>
+      buildConsumerSpendRequest(state, { delegateAddress })
+    );
     setWorkflow(next);
   }
 
   async function onConfirmYield(): Promise<void> {
-    if (!custody) return;
-    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-yield" }, buildSpendRequest);
+    if (!custody || !delegateAddress) return;
+    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-yield" }, (state) =>
+      buildConsumerSpendRequest(state, { delegateAddress })
+    );
     setWorkflow(next);
   }
 
   async function onConfirmUnshield(): Promise<void> {
-    if (!custody) return;
-    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-unshield" }, buildSpendRequest);
+    if (!custody || !delegateAddress) return;
+    const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-unshield" }, (state) =>
+      buildConsumerSpendRequest(state, { delegateAddress })
+    );
     setWorkflow(next);
   }
 

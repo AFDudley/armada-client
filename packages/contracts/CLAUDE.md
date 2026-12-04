@@ -11,6 +11,29 @@ Strict-TS ESM package over the exported armada-nitro ABIs (see `abi/SOURCE.json`
   - `encodeDepositFromNote(channelId, expectedHeld, transaction)` — `depositFromNote` calldata.
   - `depositFromNoteToTransact(calldata)` — decodes `depositFromNote` and re-encodes the
     embedded `Transaction[]` as pool `transact` calldata; throws on invalid selector/calldata.
+- `hub-custodian.ts` — pure, Hermes-safe `HubCustodian.sol` encoders (ZERO
+  `node:*` imports, ZERO Node binary-buffer usage; only `ethers`'s
+  `AbiCoder`/`Interface`/`keccak256`/`toUtf8Bytes`, with its own inline ABI
+  fragments rather than `abi.ts`'s `node:fs`-backed loader), so a Hermes
+  bundle (`apps/consumer/src/spend-requests.ts`) can import it directly:
+  - `HUB_CUSTODIAN_OPERATION_TYPEHASH`, the pinned selector constants
+    (`HUB_CUSTODIAN_EXECUTE_SELECTOR`, `..._AUTHORIZE_DELEGATE_SELECTOR`,
+    `..._REVOKE_DELEGATE_SELECTOR`, `..._ROTATE_GROUP_KEY_SELECTOR`,
+    `..._OPERATION_HASH_SELECTOR`), and `EIP1271_MAGIC_VALUE`.
+  - `hubCustodianOperationHash(chainId, custodian, nonce, target, value, data)` —
+    matches `HubCustodian.sol` and `crates/armada-crypto/src/hub_custodian.rs`
+    byte-for-byte.
+  - `encodeHubCustodianExecute`/`decodeHubCustodianExecute`,
+    `encodeAuthorizeDelegate`, `encodeRevokeDelegate`, `encodeRotateGroupKey`,
+    `encodeIsValidSignature`, and the pure `encodeDepositBinding(channelId,
+    expectedHeld)` (the same formula as `encoders.ts`'s `depositBinding`,
+    duplicated here because that file reaches `node:fs` through `abi.ts`).
+- `abi.ts` also exports `hubCustodianBytecode` (HubCustodian creation
+  bytecode, from `abi/HubCustodian.artifact.json`'s `bytecode.object`).
 
 `node scripts/test.mjs --verify-contracts` runs the cast ground-truth checks and prints
-`{ ok, binding_ok, selector_ok, roundtrip_ok }`.
+`{ ok, binding_ok, selector_ok, roundtrip_ok }`. `node scripts/test.mjs
+--verify-hub-custodian-contracts` builds this package and `apps/consumer`,
+deploys the real `HubCustodian.sol` on a live `anvil`, and prints `{ ok,
+hub_custodian_abi_parity_ok, anvil_operation_hash_parity_ok,
+consumer_spend_builder_ok, consumer_dummy_stub_deleted_ok, hermes_safe_ok }`.
