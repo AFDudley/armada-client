@@ -1,0 +1,96 @@
+{
+  "id": "derived-arc-d3e",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon persists a nullifier then the daemon exports a manifest.\nWhat holds now? Describe the current, observed state. Concurrent HTTP requests to armada-daemon wait sequentially behind slow requests, GET /v2/quick-sync/:chainId returns 404, browser preflight responses omit CORS headers, and static SPA files are not served.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The quick-sync verification output reports ok equal to true with schemaVersion equal to 1 and filtered shield, transact, nullifier, and unshield arrays; concurrent requests complete without blocking; OPTIONS preflight returns 204 with CORS headers; and static SPA routes serve index.html while rejecting path traversal.\nWhat constraints apply? State them in plain prose. Use scripts/test.mjs with interpreter node and args [\"--verify-interface-quicksync\"] as the behavior oracle. Add @armada/sdk quick-sync endpoint, concurrent HTTP request handling, CORS headers, and optional static SPA serving to crates/daemon (src/lib.rs, src/server.rs, src/watcher.rs, src/main.rs). Zero new Cargo crates (offline Nix cargoVendor), preserve #![forbid(unsafe_code)], keep 100% compatibility with existing --verify-daemon, --verify-relay, --verify-stage1-rust, and cargo test.\n\nExact requirements:\n1. GET /v2/quick-sync/:chainId?fromBlock=<u64>&toBlock=<u64> (serving @armada/sdk QuickSyncResponse schemaVersion 1):\n   - Parse :chainId as u64 (400 if invalid), optional query params fromBlock (default 0) and toBlock (default u64::MAX).\n   - Persist and query pool events in SQLite (crates/daemon/src/watcher.rs) supporting Shield, Transact, Nullifier, and Unshield events keyed by (chain_id, block_number, log_index), plus synced_through_block per chain_id, keeping existing watcher_checkpoints / watched_events tables intact.\n   - Return HTTP 200 JSON matching @armada/sdk QuickSyncResponse (schemaVersion: 1, syncedThroughBlock: u64, shields: [...], transacts: [...], nullifiers: [...], unshields: [...]), filtered by chain_id and fromBlock <= blockNumber <= toBlock, ordered deterministically by (blockNumber, logIndex).\n   - Add CORS headers (Access-Control-Allow-Origin: *, Access-Control-Allow-Methods: GET, POST, OPTIONS, Access-Control-Allow-Headers: Content-Type, Authorization) on API responses and return 204 for OPTIONS preflight so armada-interface dev server (localhost:5176) can call armada-daemon directly.\n2. Concurrent HTTP accept loop in crates/daemon/src/lib.rs:\n   - Wrap DaemonServer / AppState in Arc<Mutex<...>> and spawn a std::thread::spawn per incoming TcpStream (with read/write socket timeouts) so concurrent browser requests never head-of-line block each other. Keep graceful shutdown via AtomicBool working cleanly.\n3. Optional --static-dir <path> CLI flag (src/main.rs & DaemonConfig in src/lib.rs):\n   - Serve static files from static_dir for GET/HEAD requests that do not match API routes (/health, /state, /action, /fees, /relay, /status, /v2/, /contracts/, /hub-custodian/, /watchtower/, /transport/).\n   - Strict canonical-path traversal guard: canonicalize both static_dir and target path, reject anything outside static_dir with 403/404.\n   - Serve accurate Content-Type for .html, .js, .mjs, .css, .wasm, .json, .svg, .png, .ico, .woff2, .zkey, .dat (application/octet-stream fallback).\n   - SPA fallback: if a non-API GET path has no file extension (or does not exist on disk and does not start with /api/ or /assets/), serve index.html with 200 text/html.\n   - If /api/deployments/* is requested and static_dir/api/deployments/<file> exists, serve it with application/json.\n4. Oracle & tests:\n   - Add Rust tests in crates/daemon covering: /v2/quick-sync/:chainId empty & populated SQLite rows + block range filtering, CORS OPTIONS preflight, concurrent multi-client HTTP requests, and --static-dir file serving + SPA fallback + path traversal rejection.\n   - Add --verify-interface-quicksync to scripts/test.mjs (and exclude --verify-interface-quicksync in the final default-runner if-condition of scripts/test.mjs) running cargo test --manifest-path crates/daemon/Cargo.toml and exercising a live armada-daemon instance with --static-dir and /v2/quick-sync/:chainId.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/lib.rs, crates/daemon/src/server.rs, crates/daemon/src/watcher.rs, crates/daemon/src/main.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: http-wire-adapter-only\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: typed-quicksync-response-and-daemon-config\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: http-wire-adapter-only\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: daemon-quicksync-concurrency-static\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: http-wire-adapter-only\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: verify-interface-quicksync-passes",
+  "restatement": "If a daemon X1 persists a nullifier then the daemon X1 exports a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 persists a nullifier then the daemon X1 exports a manifest."
+    }
+  ],
+  "goal": "If a daemon X1 persists a nullifier then the daemon X1 exports a manifest.",
+  "acceptance_criteria": [
+    "If a daemon X1 persists a nullifier then the daemon X1 exports a manifest. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 persists a nullifier then the daemon X1 exports a manifest. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 persists a nullifier then the daemon X1 exports a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 persists a nullifier then the daemon X1 exports a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "schemaVersion",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 1
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-interface-quicksync"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "http-wire-adapter-only"
+    },
+    {
+      "acceptance": "typed-quicksync-response-and-daemon-config",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "http-wire-adapter-only"
+    },
+    {
+      "acceptance": "daemon-quicksync-concurrency-static",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_5",
+      "reason": "http-wire-adapter-only"
+    },
+    {
+      "acceptance": "verify-interface-quicksync-passes",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-001",
+    "AC-007"
+  ]
+}
