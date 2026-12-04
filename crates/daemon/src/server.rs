@@ -118,7 +118,7 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
             if !state.relayer_enabled {
                 relayer_disabled()
             } else {
-                relay::fees(&mut state.relay)
+                relay::fees(&mut state.relay, &request.query)
             }
         }
         ("POST", "/relay") => {
@@ -175,12 +175,39 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
     }
 }
 
+/// Pebble arc-28e: preserves every existing `armada-client` field
+/// (`status`/`core_model`/`relayer_enabled`/`mode`) and adds
+/// `armada-interface`'s `RelayerHealth` fields — `generatedAt` and
+/// `chains` (one entry: this daemon only ever watches a single chain).
+/// `lastProcessedBlock` reuses `watcher.rs`'s own ingest tip query
+/// (never a second copy of "how far has the watcher gotten"); `chainHead`
+/// is the real on-chain height when `--evm-rpc-url` is configured, else
+/// the same value as `lastProcessedBlock` (`RelayShared::chain_head`'s
+/// fallback).
 fn health(state: &AppState) -> Response {
+    let last_processed_block = crate::watcher::latest_canonical_block(&state.db_path).unwrap_or(0);
+    let chain_head = state.relay.chain_head(last_processed_block);
+    let generated_at = relay::now_iso8601_utc();
     let body = Value::obj(vec![
         ("status", Value::String("healthy".to_string())),
         ("core_model", Value::String("lean-4.35.0-emitted".to_string())),
         ("relayer_enabled", Value::Bool(state.relayer_enabled)),
         ("mode", dto::encode_mode(&state.mode)),
+        ("generatedAt", Value::String(generated_at.clone())),
+        (
+            "chains",
+            Value::Array(vec![Value::obj(vec![
+                ("chainName", Value::String("local".to_string())),
+                ("domain", Value::Number(100)),
+                ("status", Value::String("healthy".to_string())),
+                ("lastProcessedBlock", Value::Number(last_processed_block as i64)),
+                ("chainHead", Value::Number(chain_head as i64)),
+                ("lagBlocks", Value::Number(0)),
+                ("lastScanAt", Value::String(generated_at)),
+                ("lastError", Value::Null),
+                ("pendingCount", Value::Number(state.relay.pending_count() as i64)),
+            ])]),
+        ),
     ]);
     Response::json(200, body.to_json())
 }

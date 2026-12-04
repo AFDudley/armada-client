@@ -618,6 +618,21 @@ pub(crate) fn parse_query(query: &str) -> std::collections::HashMap<String, Stri
     out
 }
 
+/// Latest canonical block height this daemon has ingested via
+/// `POST /watcher/ingest-block` — `0` for a fresh database, exactly
+/// `get_logs`'s own tip query above. `server.rs::health`'s
+/// `chains[0].lastProcessedBlock` reuses this so there is one query for
+/// "how far has the watcher gotten," not two.
+pub(crate) fn latest_canonical_block(db_path: &std::path::Path) -> Result<u64, store::StoreError> {
+    let conn = store::open(db_path)?;
+    let tip: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(block_number), 0) FROM block_progress WHERE canonical = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(tip as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

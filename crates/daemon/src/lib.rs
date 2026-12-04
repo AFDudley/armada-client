@@ -42,9 +42,12 @@ pub struct Config {
     pub enable_relayer: bool,
     /// Optional real Ethereum JSON-RPC endpoint (e.g. a local `anvil`)
     /// backing `crate::hub_custodian_rpc::HubCustodianRpcClient` for the
-    /// `/hub-custodian/*` routes. Backward-compatible default: `None`
-    /// (those routes answer `404` — see `server.rs::handle`), exactly
-    /// like `--enable-relayer`'s absent-means-disabled convention.
+    /// `/hub-custodian/*` routes AND (pebble arc-28e) the relayer's own
+    /// real `eth_sendTransaction`/`eth_getTransactionReceipt` broadcast.
+    /// Backward-compatible default: `None` (those routes answer `404`,
+    /// the relayer uses synthetic tx hashes — see `server.rs::handle`),
+    /// exactly like `--enable-relayer`'s absent-means-disabled
+    /// convention.
     pub evm_rpc_url: Option<String>,
     /// Optional deployed `HubCustodian` contract address the
     /// `/hub-custodian/*` routes act against. Required together with
@@ -54,6 +57,25 @@ pub struct Config {
     /// backward-compatible default `None` (every non-API `GET`/`HEAD`
     /// stays `404` — see `server.rs::handle`'s catch-all).
     pub static_dir: Option<PathBuf>,
+    /// Pebble arc-28e: the relayer's configured chain id. `None` falls
+    /// back to `relay::CHAIN_ID` (31337), the historical hardcoded value.
+    pub chain_id: Option<u64>,
+    /// Pebble arc-28e: override for the relayer's allowed pool target.
+    /// `None` falls back to `relay::POOL`.
+    pub pool: Option<String>,
+    /// Pebble arc-28e: override for the relayer's allowed adjudicator
+    /// target. `None` falls back to `relay::ADJUDICATOR`.
+    pub adjudicator: Option<String>,
+    /// Pebble arc-28e: override for `/fees`'
+    /// `broadcasterShieldedAddress`/`broadcasterRailgunAddress`/
+    /// `broadcaster_railgun_address`. `None` falls back to
+    /// `relay::DEFAULT_BROADCASTER_ADDRESS`.
+    pub broadcaster_address: Option<String>,
+    /// Pebble arc-28e: the EVM sender address for the relayer's real
+    /// `eth_sendTransaction` calls when `evm_rpc_url` is configured.
+    /// `None` means fetch `eth_accounts()[0]` from the RPC ONCE at
+    /// startup (`run` below) instead.
+    pub relayer_sender: Option<String>,
 }
 
 #[derive(Debug)]
@@ -63,9 +85,14 @@ pub struct CliError(pub String);
 /// the optional `--enable-relayer` (AC-009: absent means disabled), the
 /// optional `--evm-rpc-url <url>` / `--hub-custodian <address>` pair
 /// (pebble arc-a67: absent means the `/hub-custodian/*` routes answer
-/// `404`), and the optional `--static-dir <path>` (requirement 3: absent
-/// means every non-API `GET`/`HEAD` stays `404`) — every new flag here is
-/// backward-compatible with every existing CLI invocation.
+/// `404`), the optional `--static-dir <path>` (requirement 3: absent
+/// means every non-API `GET`/`HEAD` stays `404`), and (pebble arc-28e)
+/// the optional `--chain-id <u64>` / `--pool <0xaddr>` /
+/// `--adjudicator <0xaddr>` / `--broadcaster-address <0zk...>` /
+/// `--relayer-sender <0xaddr>` relayer overrides (absent means the
+/// historical hardcoded defaults — see `relay::RelayConfig::default`) —
+/// every new flag here is backward-compatible with every existing CLI
+/// invocation.
 pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut listen: Option<String> = None;
     let mut db: Option<PathBuf> = None;
@@ -73,6 +100,11 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut evm_rpc_url: Option<String> = None;
     let mut hub_custodian: Option<String> = None;
     let mut static_dir: Option<PathBuf> = None;
+    let mut chain_id: Option<u64> = None;
+    let mut pool: Option<String> = None;
+    let mut adjudicator: Option<String> = None;
+    let mut broadcaster_address: Option<String> = None;
+    let mut relayer_sender: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -106,6 +138,32 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 static_dir = Some(PathBuf::from(value));
                 i += 2;
             }
+            "--chain-id" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--chain-id requires a value".to_string()))?;
+                chain_id = Some(value.parse::<u64>().map_err(|e| CliError(format!("--chain-id: invalid u64 '{value}': {e}")))?);
+                i += 2;
+            }
+            "--pool" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--pool requires a value".to_string()))?;
+                pool = Some(value.clone());
+                i += 2;
+            }
+            "--adjudicator" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--adjudicator requires a value".to_string()))?;
+                adjudicator = Some(value.clone());
+                i += 2;
+            }
+            "--broadcaster-address" => {
+                let value =
+                    args.get(i + 1).ok_or_else(|| CliError("--broadcaster-address requires a value".to_string()))?;
+                broadcaster_address = Some(value.clone());
+                i += 2;
+            }
+            "--relayer-sender" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--relayer-sender requires a value".to_string()))?;
+                relayer_sender = Some(value.clone());
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -117,6 +175,11 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         evm_rpc_url,
         hub_custodian,
         static_dir,
+        chain_id,
+        pool,
+        adjudicator,
+        broadcaster_address,
+        relayer_sender,
     })
 }
 
@@ -143,6 +206,38 @@ pub fn run(config: Config) -> std::io::Result<()> {
             .parse()
             .map_err(|e| std::io::Error::other(format!("--hub-custodian: invalid address '{custodian_hex}': {e}")))?;
         state.set_hub_custodian(server::HubCustodianConfig { client, custodian });
+    }
+
+    state.relay.configure(relay::RelayConfig {
+        chain_id: config.chain_id.unwrap_or(relay::CHAIN_ID),
+        pool: config.pool.clone().unwrap_or_else(|| relay::POOL.to_string()),
+        adjudicator: config.adjudicator.clone().unwrap_or_else(|| relay::ADJUDICATOR.to_string()),
+        broadcaster_address: config
+            .broadcaster_address
+            .clone()
+            .unwrap_or_else(|| relay::DEFAULT_BROADCASTER_ADDRESS.to_string()),
+    });
+
+    if let Some(rpc_url) = &config.evm_rpc_url {
+        let client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
+            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+        let sender: armada_crypto::Address = match &config.relayer_sender {
+            Some(addr) => addr
+                .parse()
+                .map_err(|e| std::io::Error::other(format!("--relayer-sender: invalid address '{addr}': {e}")))?,
+            None => {
+                let accounts = client
+                    .accounts()
+                    .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: eth_accounts: {e}")))?;
+                *accounts.first().ok_or_else(|| {
+                    std::io::Error::other(
+                        "--evm-rpc-url: eth_accounts returned no accounts; pass --relayer-sender explicitly"
+                            .to_string(),
+                    )
+                })?
+            }
+        };
+        state.relay.set_evm_broadcast(relay::EvmBroadcast { client, sender });
     }
 
     if let Some(dir) = &config.static_dir {
@@ -243,5 +338,55 @@ mod tests {
     fn parse_args_requires_listen_and_db() {
         assert!(parse_args(&[]).is_err());
         assert!(parse_args(&["--listen".to_string(), "127.0.0.1:0".to_string()]).is_err());
+    }
+
+    #[test]
+    fn parse_args_defaults_relayer_overrides_to_none() {
+        let config = parse_args(&["--listen".to_string(), "127.0.0.1:0".to_string(), "--db".to_string(), "x.sqlite3".to_string()])
+            .expect("parses");
+        assert!(config.chain_id.is_none());
+        assert!(config.pool.is_none());
+        assert!(config.adjudicator.is_none());
+        assert!(config.broadcaster_address.is_none());
+        assert!(config.relayer_sender.is_none());
+    }
+
+    #[test]
+    fn parse_args_accepts_relayer_override_flags() {
+        let config = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--chain-id".to_string(),
+            "1".to_string(),
+            "--pool".to_string(),
+            "0x1111111111111111111111111111111111111111".to_string(),
+            "--adjudicator".to_string(),
+            "0x2222222222222222222222222222222222222222".to_string(),
+            "--broadcaster-address".to_string(),
+            "0zkbroadcaster".to_string(),
+            "--relayer-sender".to_string(),
+            "0x3333333333333333333333333333333333333333".to_string(),
+        ])
+        .expect("parses");
+        assert_eq!(config.chain_id, Some(1));
+        assert_eq!(config.pool.as_deref(), Some("0x1111111111111111111111111111111111111111"));
+        assert_eq!(config.adjudicator.as_deref(), Some("0x2222222222222222222222222222222222222222"));
+        assert_eq!(config.broadcaster_address.as_deref(), Some("0zkbroadcaster"));
+        assert_eq!(config.relayer_sender.as_deref(), Some("0x3333333333333333333333333333333333333333"));
+    }
+
+    #[test]
+    fn parse_args_rejects_a_non_numeric_chain_id() {
+        assert!(parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--chain-id".to_string(),
+            "not-a-number".to_string(),
+        ])
+        .is_err());
     }
 }

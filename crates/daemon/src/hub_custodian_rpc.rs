@@ -58,6 +58,18 @@ pub struct Receipt {
     pub logs: Vec<Log>,
 }
 
+/// `eth_getTransactionReceipt`'s two mined outcomes, for the relayer's
+/// `GET /status/:txHash` (`relay.rs::status_onchain`) — `confirmed: true`
+/// is a real `status: "0x1"`, `false` is a real on-chain revert
+/// (`"0x0"`). A still-pending transaction is `None` at the call site
+/// (`get_transaction_receipt_status` below), never folded into this type:
+/// "not yet mined" and "mined but reverted" are different facts.
+#[derive(Debug, Clone, Copy)]
+pub struct TxReceiptStatus {
+    pub confirmed: bool,
+    pub block_number: u64,
+}
+
 /// A decoded `HubCustodian` event — one typed variant per event this
 /// module's watcher ingestion branches on, never a free-text
 /// `(name, json)` pair.
@@ -490,6 +502,50 @@ impl HubCustodianRpcClient {
                 Ok((log, decoded))
             })
             .collect()
+    }
+
+    /// `eth_blockNumber`: the real chain's current block height —
+    /// `relay.rs`'s `/health` wiring (`RelayShared::chain_head`), never a
+    /// locally-faked counter.
+    pub fn block_number(&self) -> Result<u64, RpcError> {
+        parse_hex_u64(&self.call("eth_blockNumber", json!([]))?)
+    }
+
+    /// Fire-and-forget `eth_sendTransaction` for the relayer (pebble
+    /// arc-28e): unlike `send_and_wait`/`execute` above (which block for a
+    /// receipt because every existing caller needs the on-chain OUTCOME
+    /// immediately), the relayer's own 9-step pipeline must answer
+    /// `200 pending` the instant the node accepts the transaction into
+    /// its mempool — `get_transaction_receipt_status` below is the
+    /// separate, later poll for the real outcome.
+    pub fn send_transaction(&self, from: Address, to: Address, data: &[u8]) -> Result<B256, RpcError> {
+        let tx = json!({
+            "from": from.to_string(),
+            "to": to.to_string(),
+            "data": hex_bytes(data),
+            "gas": GAS_LIMIT_HEX,
+        });
+        let result = self.call("eth_sendTransaction", json!([tx]))?;
+        parse_b256(&result)
+    }
+
+    /// `eth_getTransactionReceipt`, decoded into exactly the three states
+    /// `relay.rs::status_onchain` needs: `None` (`result: null` — not yet
+    /// mined), or `Some(TxReceiptStatus)` carrying the real
+    /// `status`/`blockNumber` — never the full `Receipt` (`logs` et al.)
+    /// `wait_for_receipt` returns above, which a minimal JSON-RPC peer
+    /// (this module's own test mock) has no reason to populate.
+    pub fn get_transaction_receipt_status(&self, tx_hash: B256) -> Result<Option<TxReceiptStatus>, RpcError> {
+        let result = self.call("eth_getTransactionReceipt", json!([tx_hash.to_string()]))?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let status_hex = result.get("status").ok_or_else(|| RpcError("receipt missing status".to_string()))?;
+        let confirmed = parse_hex_u64(status_hex)? == 1;
+        let block_number_hex =
+            result.get("blockNumber").ok_or_else(|| RpcError("receipt missing blockNumber".to_string()))?;
+        let block_number = parse_hex_u64(block_number_hex)?;
+        Ok(Some(TxReceiptStatus { confirmed, block_number }))
     }
 }
 

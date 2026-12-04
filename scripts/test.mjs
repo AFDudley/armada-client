@@ -2675,6 +2675,181 @@ function runVerifyInterfaceQuicksync() {
   })();
 }
 
+// Pebble arc-28e: armada-interface wire parity + real EVM RPC broadcast.
+// `cargo test --test interface_relayer` drives the Rust-level wire
+// contract (camelCase/snake_case `/fees`+`/relay`, omitted
+// `declared_value`, idempotency replay, every error code, `/status`,
+// `/health` chains, and a real `eth_sendTransaction`/
+// `eth_getTransactionReceipt` broadcast against a real mock TCP JSON-RPC
+// server — see `crates/daemon/tests/interface_relayer.rs`'s own doc
+// comment for why a mock stands in for `anvil` here); this function adds
+// live HTTP checks against the compiled `armada-daemon` binary itself
+// (CLI flag wiring, the real route dispatch a library-level
+// `server::handle` call cannot prove), never re-running the slow
+// anvil-backed `--verify-hub-custodian-evm` suite.
+function runVerifyInterfaceRelayer() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const cargo_test_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "interface_relayer"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    let wire_contract_ok = false;
+    if (daemon_built_ok) {
+      const workDir = mkdtempSync(join(tmpdir(), "interface-relayer-"));
+      const POOL = "0x0000000000000000000000000000000000000001";
+      const TRANSACT_SELECTOR = "0x407ae1b2";
+      let daemon = null;
+      try {
+        daemon = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "relayer.sqlite3"),
+          "--enable-relayer",
+          "--chain-id",
+          "31337",
+        ]);
+        const baseUrl = daemon.baseUrl;
+
+        // camelCase /fees (armada-interface shape) alongside the legacy
+        // snake_case fields the same response must still carry.
+        const feesCamel = await (await fetch(baseUrl + "/fees")).json();
+        const fees_camel_ok =
+          typeof feesCamel.cacheId === "string" &&
+          typeof feesCamel.cache_id === "string" &&
+          feesCamel.chainId === 31337 &&
+          feesCamel.chain_id === 31337 &&
+          typeof feesCamel.broadcasterShieldedAddress === "string" &&
+          typeof feesCamel.fees?.crossContract === "string";
+
+        const badChain = await fetch(baseUrl + "/fees?chainId=999");
+        const badChainBody = await badChain.json();
+        const fees_chain_mismatch_ok = badChain.status === 400 && badChainBody.code === "INVALID_CHAIN";
+
+        // POST /relay, camelCase, declaredValue OMITTED -> 200 (CRITICAL:
+        // armada-interface never sends it).
+        const feesForOmit = await (await fetch(baseUrl + "/fees")).json();
+        const omittedRelay = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR + "01",
+          feesCacheId: feesForOmit.cacheId,
+          idempotencyKey: "verify-omit-1",
+        });
+        const omitted_declared_value_ok =
+          omittedRelay.status === 200 && !!omittedRelay.json?.txHash && omittedRelay.json?.status === "pending";
+
+        // idempotencyKey replay: the exact same request again -> 200
+        // with the SAME txHash, no second submit.
+        const replay = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR + "01",
+          feesCacheId: feesForOmit.cacheId,
+          idempotencyKey: "verify-omit-1",
+        });
+        const idempotency_ok = replay.status === 200 && replay.json?.txHash === omittedRelay.json?.txHash;
+
+        // Explicit low declaredValue -> 402 FEE_TOO_LOW (new code),
+        // FEE_INSUFFICIENT (legacy error string) preserved alongside it.
+        const feesForLow = await (await fetch(baseUrl + "/fees")).json();
+        const lowFee = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR,
+          feesCacheId: feesForLow.cacheId,
+          idempotencyKey: "verify-low-1",
+          declaredValue: "1",
+        });
+        const fee_too_low_ok =
+          lowFee.status === 402 && lowFee.json?.code === "FEE_TOO_LOW" && lowFee.json?.error === "FEE_INSUFFICIENT";
+
+        // Invalid target -> 400 INVALID_TARGET.
+        const feesForTarget = await (await fetch(baseUrl + "/fees")).json();
+        const badTarget = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: "0x0000000000000000000000000000000000000099",
+          data: TRANSACT_SELECTOR,
+          feesCacheId: feesForTarget.cacheId,
+        });
+        const invalid_target_ok = badTarget.status === 400 && badTarget.json?.code === "INVALID_TARGET";
+
+        // snake_case /relay (legacy armada-client shape) + duplicate
+        // calldata under a DIFFERENT idempotencyKey -> 409 DUPLICATE_TX.
+        const feesForSnake = await (await fetch(baseUrl + "/fees")).json();
+        const snakeFirst = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR + "02",
+          cache_id: feesForSnake.cache_id,
+          idempotency_key: "verify-snake-1",
+        });
+        const snakeDup = await postJson(baseUrl, "/relay", {
+          chain_id: 31337,
+          to: POOL,
+          data: TRANSACT_SELECTOR + "02",
+          cache_id: feesForSnake.cache_id,
+          idempotency_key: "verify-snake-2",
+        });
+        const duplicate_ok =
+          snakeFirst.status === 200 &&
+          snakeDup.status === 409 &&
+          snakeDup.json?.code === "DUPLICATE_TX" &&
+          snakeDup.json?.prior_tx_hash === snakeFirst.json?.tx_hash;
+
+        // GET /status/:txHash — offline (no --evm-rpc-url): known -> confirmed.
+        const statusRes = await fetch(`${baseUrl}/status/${snakeFirst.json?.txHash}`);
+        const statusBody = await statusRes.json();
+        const status_ok =
+          statusRes.status === 200 && statusBody.status === "confirmed" && statusBody.blockNumber === 1;
+
+        const unknownStatus = await fetch(`${baseUrl}/status/0xdoesnotexist`);
+        const unknown_status_ok = unknownStatus.status === 404;
+
+        // GET /health — generatedAt + chains, every legacy field preserved.
+        const health = await (await fetch(baseUrl + "/health")).json();
+        const health_ok =
+          health.status === "healthy" &&
+          health.relayer_enabled === true &&
+          typeof health.generatedAt === "string" &&
+          Array.isArray(health.chains) &&
+          health.chains[0]?.chainName === "local" &&
+          health.chains[0]?.domain === 100 &&
+          health.chains[0]?.lastError === null;
+
+        wire_contract_ok =
+          fees_camel_ok &&
+          fees_chain_mismatch_ok &&
+          omitted_declared_value_ok &&
+          idempotency_ok &&
+          fee_too_low_ok &&
+          invalid_target_ok &&
+          duplicate_ok &&
+          status_ok &&
+          unknown_status_ok &&
+          health_ok;
+      } catch {
+        // A judge never fails open: a mid-sequence failure leaves
+        // `wire_contract_ok` at its honest `false` default.
+      } finally {
+        if (daemon) await stopStage0Daemon(daemon.child);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const passed = daemon_built_ok && cargo_test_ok && wire_contract_ok;
+    process.stdout.write(`${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, wire_contract_ok })}\n`);
+    process.exit(passed ? 0 : 1);
+  })();
+}
+
 // Raw-TCP concurrency proof (requirement 2): a connection that sends its
 // request line, waits, then finishes its headers must never block a
 // concurrent fast connection from being accepted/answered — the same
@@ -2925,9 +3100,14 @@ function runVerifyStage1Unified() {
         const submitOk =
           submit.status === 200 && submit.json?.status === "pending" && typeof submit.json?.tx_hash === "string";
 
+        // Pebble arc-28e: offline (no --evm-rpc-url) status lookups now
+        // report `confirmed` immediately for a known tx hash — this
+        // daemon never tracked a separate "still pending" state for its
+        // own synthetic tx hashes once submitted.
         const statusRes = await fetch(`${baseUrl}/status/${submit.json?.tx_hash}`);
         const statusJson = await statusRes.json();
-        const statusOk = statusRes.status === 200 && statusJson.status === "pending";
+        const statusOk =
+          statusRes.status === 200 && statusJson.status === "confirmed" && statusJson.blockNumber === 1;
 
         const duplicate = await postJson(baseUrl, "/relay", {
           chain_id: 31337,
@@ -4559,6 +4739,12 @@ if (args.includes("--verify-interface-quicksync")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-interface-relayer")) {
+  runVerifyInterfaceRelayer().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -4584,7 +4770,8 @@ if (
   !args.includes("--verify-ios-app-wiring") &&
   !args.includes("--verify-hub-custodian-evm") &&
   !args.includes("--verify-hub-custodian-contracts") &&
-  !args.includes("--verify-interface-quicksync")
+  !args.includes("--verify-interface-quicksync") &&
+  !args.includes("--verify-interface-relayer")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
