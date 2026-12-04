@@ -1,0 +1,107 @@
+{
+  "id": "derived-arc-e08",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry verifies a manifest.\nWhat holds now? Describe the current, observed state. .exophial/invariants.ir.json has 31 records (AC-000..AC-030) and omits check-rung invariant AC-031 extending AC-027 for real on-chain HubCustodian EVM verification, and scripts/test.mjs --verify-registry exits 1 with count=31 and drift_count > 0.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. Observe that scripts/test.mjs --verify-registry exits 0 with JSON fields ok=true, count=32, root_id=AC-000, and drift_count=0, and scripts/config-from-manifest.mjs --check-onboarding exits 0 with ok=true and invariants_provenance_ok=true.\nWhat constraints apply? State them in plain prose. Invariant-first amendment extending AC-027: (1) Add record AC-031 to .exophial/invariants.ir.json (parent AC-027, rung check, proof_ref null, module docs/SPEC.md, stage phase-2) with ace: 'HubCustodian verification executes real frost-secp256k1-evm 3.0.0 threshold signatures, operationHash domain binding, delegate ECDSA EIP-1271 isValidSignature with revocationDelay, and group-key rotation against compiled HubCustodian.sol bytecode on a live EVM with zero synthetic custodian stubs.' (2) Regenerate packages/invariants/src/invariants_gen.ts via exophial refine --ir-path .exophial/invariants.ir.json --emit-dir packages/invariants/src --targets typescript and stamp the two header lines '// source_target=npm:@armada-client/core' and '// provenance_sha256=<sha256 of .exophial/invariants.ir.json>' directly after '// Do not hand-edit.' (3) Update packages/invariants/test/invariants.test.ts for count 32 and expectedParents entry ['AC-031', 'AC-027']. (4) Update scripts/test.mjs EXPECTED_COUNT from 31 to 32 and update renderInvariantsTs to include the exact source_target and provenance_sha256 header lines computed from .exophial/invariants.ir.json so node scripts/test.mjs --verify-registry reports ok=true, count=32, drift_count=0. (5) Update docs/v2-roadmap.md and docs/SPEC.md Phase 4 v2 roadmap IDs from AC-031..AC-034 to AC-032..AC-035 so there is zero ID collision with AC-031. Use scripts/test.mjs with interpreter node and args ['--verify-registry'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) .exophial/invariants.ir.json, packages/invariants/src/invariants_gen.ts, packages/invariants/test/invariants.test.ts, scripts/test.mjs, docs/v2-roadmap.md, docs/SPEC.md\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing registry, invariant, and hub-custodian vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Regenerate strict InvariantId union type in packages/invariants/src/invariants_gen.ts with AC-031.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add AC-031 extending AC-027 to .exophial/invariants.ir.json with provenance hash.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new config or HTTP request parser required.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep npm run build and strict TypeScript type-checking green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-registry exits 0 with ok=true, count=32, drift_count=0, scripts/config-from-manifest.mjs --check-onboarding passes, and npm run check passes.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "count",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 32
+        },
+        {
+          "field": "root_id",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": "AC-000"
+        },
+        {
+          "field": "drift_count",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-registry"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing registry, invariant, and hub-custodian vocabulary."
+    },
+    {
+      "acceptance": "Regenerate strict InvariantId union type in packages/invariants/src/invariants_gen.ts with AC-031.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Add AC-031 extending AC-027 to .exophial/invariants.ir.json with provenance hash.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_3",
+      "reason": "No new config or HTTP request parser required."
+    },
+    {
+      "acceptance": "Keep npm run build and strict TypeScript type-checking green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-registry exits 0 with ok=true, count=32, drift_count=0, scripts/config-from-manifest.mjs --check-onboarding passes, and npm run check passes.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-027"
+  ]
+}
