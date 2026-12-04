@@ -275,6 +275,271 @@ pub fn transport_messages(router: &crate::transport::InMemoryRouter, query: &str
     }
 }
 
+/// Real `HubCustodian` JSON HTTP routes (pebble arc-a67) — thin adapters
+/// over `crate::hub_custodian_rpc::HubCustodianRpcClient` against the
+/// `HubCustodianConfig` `server::handle` resolves from `AppState`. Every
+/// field here crosses the wire as `0x`-prefixed hex (addresses, hashes,
+/// `uint256`s), matching the rest of the Ethereum tooling this module
+/// talks to (`cast`, `anvil`) rather than `deposit-binding`'s decimal
+/// convention above.
+fn hub_custodian_rpc_error(e: &crate::hub_custodian_rpc::RpcError) -> Response {
+    json_response(502, &ErrorWire { error: &e.to_string() })
+}
+
+fn encode_hub_custodian_event(event: &crate::hub_custodian_rpc::HubCustodianEvent) -> HubCustodianEventWire {
+    use crate::hub_custodian_rpc::HubCustodianEvent;
+    match event {
+        HubCustodianEvent::Executed { nonce, target, value, data } => HubCustodianEventWire {
+            kind: "Executed".to_string(),
+            nonce_hex: Some(format!("0x{nonce:x}")),
+            target_hex: Some(target.to_string()),
+            value_hex: Some(format!("0x{value:x}")),
+            data_hex: Some(format!("0x{}", armada_crypto::hex::encode(data))),
+            delegate_hex: None,
+            revoked_at: None,
+            group_key_x_hex: None,
+            group_key_y_hex: None,
+        },
+        HubCustodianEvent::DelegateAuthorized { delegate } => HubCustodianEventWire {
+            kind: "DelegateAuthorized".to_string(),
+            nonce_hex: None,
+            target_hex: None,
+            value_hex: None,
+            data_hex: None,
+            delegate_hex: Some(delegate.to_string()),
+            revoked_at: None,
+            group_key_x_hex: None,
+            group_key_y_hex: None,
+        },
+        HubCustodianEvent::DelegateRevocationScheduled { delegate, revoked_at } => HubCustodianEventWire {
+            kind: "DelegateRevocationScheduled".to_string(),
+            nonce_hex: None,
+            target_hex: None,
+            value_hex: None,
+            data_hex: None,
+            delegate_hex: Some(delegate.to_string()),
+            revoked_at: Some(*revoked_at),
+            group_key_x_hex: None,
+            group_key_y_hex: None,
+        },
+        HubCustodianEvent::GroupKeyRotated { group_key_x, group_key_y } => HubCustodianEventWire {
+            kind: "GroupKeyRotated".to_string(),
+            nonce_hex: None,
+            target_hex: None,
+            value_hex: None,
+            data_hex: None,
+            delegate_hex: None,
+            revoked_at: None,
+            group_key_x_hex: Some(format!("0x{group_key_x:x}")),
+            group_key_y_hex: Some(format!("0x{group_key_y:x}")),
+        },
+    }
+}
+
+#[derive(Serialize)]
+struct HubCustodianEventWire {
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nonce_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delegate_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revoked_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_key_x_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_key_y_hex: Option<String>,
+}
+
+#[derive(Serialize)]
+struct HubCustodianStatusWire {
+    enabled: bool,
+    custodian: String,
+    nonce_hex: String,
+    group_key_x_hex: String,
+    group_key_y_hex: String,
+    revocation_delay_hex: String,
+}
+
+/// `GET /hub-custodian/status`: `nonce()`/`groupKeyX()`/`groupKeyY()`/
+/// `revocationDelay()` read live off the real deployed contract — never
+/// cached, so a caller always sees the current on-chain state.
+pub fn hub_custodian_status(config: &crate::server::HubCustodianConfig) -> Response {
+    let custodian = config.custodian;
+    let nonce = match config.client.nonce(custodian) {
+        Ok(v) => v,
+        Err(e) => return hub_custodian_rpc_error(&e),
+    };
+    let group_key_x = match config.client.group_key_x(custodian) {
+        Ok(v) => v,
+        Err(e) => return hub_custodian_rpc_error(&e),
+    };
+    let group_key_y = match config.client.group_key_y(custodian) {
+        Ok(v) => v,
+        Err(e) => return hub_custodian_rpc_error(&e),
+    };
+    let revocation_delay = match config.client.revocation_delay(custodian) {
+        Ok(v) => v,
+        Err(e) => return hub_custodian_rpc_error(&e),
+    };
+    json_response(
+        200,
+        &HubCustodianStatusWire {
+            enabled: true,
+            custodian: custodian.to_string(),
+            nonce_hex: format!("0x{nonce:x}"),
+            group_key_x_hex: format!("0x{group_key_x:x}"),
+            group_key_y_hex: format!("0x{group_key_y:x}"),
+            revocation_delay_hex: format!("0x{revocation_delay:x}"),
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct HubCustodianExecuteRequest {
+    from_hex: String,
+    target_hex: String,
+    value_hex: String,
+    data_hex: String,
+    signature_commitment_x_hex: String,
+    signature_commitment_y_hex: String,
+    signature_z_hex: String,
+}
+
+#[derive(Serialize)]
+struct HubCustodianExecuteWire {
+    status: bool,
+    nonce_hex: String,
+    events: Vec<HubCustodianEventWire>,
+}
+
+/// `POST /hub-custodian/execute`: submits a FROST-signed
+/// `execute(target, value, data, signature)` to the real deployed
+/// custodian and waits for its real receipt — `status: false` for a REAL
+/// on-chain revert (replay, wrong key, `OnlySelf`, ...), never
+/// distinguished from success by this route (the caller inspects
+/// `status`); a transport/connection failure is a `502`, not a `200`
+/// with a made-up body.
+pub fn hub_custodian_execute(config: &crate::server::HubCustodianConfig, body: &[u8]) -> Response {
+    let request: HubCustodianExecuteRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&format!("malformed JSON body: {e}")),
+    };
+    let from = match request.from_hex.parse::<armada_crypto::Address>() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("from_hex: {e}")),
+    };
+    let target = match request.target_hex.parse::<armada_crypto::Address>() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("target_hex: {e}")),
+    };
+    let value = match request.value_hex.parse::<U256>() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("value_hex: {e}")),
+    };
+    let data = match parse_hex_vec("data_hex", &request.data_hex) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+    let commitment_x = match request.signature_commitment_x_hex.parse::<U256>() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("signature_commitment_x_hex: {e}")),
+    };
+    let commitment_y = match request.signature_commitment_y_hex.parse::<U256>() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("signature_commitment_y_hex: {e}")),
+    };
+    let z = match request.signature_z_hex.parse::<U256>() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("signature_z_hex: {e}")),
+    };
+    let signature = armada_crypto::GroupSignature { commitment_x, commitment_y, z };
+
+    let receipt = match config.client.execute(from, config.custodian, target, value, &data, signature) {
+        Ok(r) => r,
+        Err(e) => return hub_custodian_rpc_error(&e),
+    };
+    let nonce = match config.client.nonce(config.custodian) {
+        Ok(v) => v,
+        Err(e) => return hub_custodian_rpc_error(&e),
+    };
+    let events: Vec<HubCustodianEventWire> = receipt
+        .logs
+        .iter()
+        .filter_map(crate::hub_custodian_rpc::decode_log)
+        .map(|e| encode_hub_custodian_event(&e))
+        .collect();
+    json_response(200, &HubCustodianExecuteWire { status: receipt.status, nonce_hex: format!("0x{nonce:x}"), events })
+}
+
+#[derive(Deserialize)]
+struct HubCustodianVerifyDelegateRequest {
+    hash_hex: String,
+    signature_hex: String,
+}
+
+#[derive(Serialize)]
+struct HubCustodianVerifyDelegateWire {
+    magic_hex: String,
+    valid: bool,
+}
+
+/// `POST /hub-custodian/verify-delegate`: the real on-chain
+/// `isValidSignature(bytes32,bytes)` EIP-1271 check — the same call
+/// `crate::channels::verify_hub_custodian_signature` makes, exposed
+/// directly for `scripts/test.mjs --verify-hub-custodian-evm` to
+/// cross-check independently against the external `cast call` CLI.
+pub fn hub_custodian_verify_delegate(config: &crate::server::HubCustodianConfig, body: &[u8]) -> Response {
+    let request: HubCustodianVerifyDelegateRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&format!("malformed JSON body: {e}")),
+    };
+    let hash = match parse_hex_array::<32>("hash_hex", &request.hash_hex) {
+        Ok(v) => armada_crypto::B256::from(v),
+        Err(e) => return bad_request(&e),
+    };
+    let signature = match parse_hex_vec("signature_hex", &request.signature_hex) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+    match config.client.is_valid_signature(config.custodian, hash, &signature) {
+        Ok(magic) => json_response(
+            200,
+            &HubCustodianVerifyDelegateWire {
+                magic_hex: format!("0x{}", armada_crypto::hex::encode(magic)),
+                valid: magic == armada_crypto::HUB_CUSTODIAN_EIP1271_MAGIC_VALUE,
+            },
+        ),
+        Err(e) => hub_custodian_rpc_error(&e),
+    }
+}
+
+#[derive(Serialize)]
+struct HubCustodianSyncLogsWire {
+    events: Vec<HubCustodianEventWire>,
+}
+
+/// `POST /hub-custodian/sync-logs`: real `eth_getLogs` against the
+/// deployed custodian, decoded into typed events — the watcher-ingestion
+/// read path a Phase 2 watcher would poll.
+pub fn hub_custodian_sync_logs(config: &crate::server::HubCustodianConfig) -> Response {
+    match config.client.get_hub_custodian_logs(config.custodian) {
+        Ok(logs) => json_response(
+            200,
+            &HubCustodianSyncLogsWire {
+                events: logs.iter().filter_map(|(_, decoded)| decoded.as_ref().map(encode_hub_custodian_event)).collect(),
+            },
+        ),
+        Err(e) => hub_custodian_rpc_error(&e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -19,6 +19,7 @@
 
 pub mod backup;
 pub mod deposit_binding;
+pub mod hub_custodian;
 pub mod kdf;
 pub mod primitives;
 
@@ -27,11 +28,17 @@ pub mod primitives;
 // `hex`/`zeroize`/`alloy-primitives` as its own direct dependencies —
 // every non-core-model crates.io dependency this workspace vendors offline
 // via Nix lives in exactly one `Cargo.toml`.
-pub use alloy_primitives::{B256, U256};
+pub use alloy_primitives::{Address, B256, U256};
 pub use hex;
+pub use rand_chacha;
 pub use zeroize::{Zeroize, Zeroizing};
 
 pub use backup::{BackupBlob, BackupError, BackupPayload, CipherSuiteId};
 pub use deposit_binding::{deposit_binding, ChannelId};
+pub use hub_custodian::{
+    abi as hub_custodian_abi, events as hub_custodian_events, hub_custodian_operation_hash, DelegateKey, FrostError,
+    FrostGroup, GroupSignature, EIP1271_INVALID_VALUE, EIP1271_MAGIC_VALUE as HUB_CUSTODIAN_EIP1271_MAGIC_VALUE,
+    OPERATION_TYPEHASH,
+};
 pub use kdf::{derive_root_secret, derive_wallet_id, KdfError};
 pub use primitives::{anti_phish_checksum, hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, sha256};

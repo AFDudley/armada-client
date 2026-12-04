@@ -11,6 +11,7 @@
 pub mod channels;
 pub mod dto;
 pub mod http;
+pub mod hub_custodian_rpc;
 pub mod json;
 pub mod relay;
 pub mod routes;
@@ -34,17 +35,32 @@ pub struct Config {
     pub listen: String,
     pub db: PathBuf,
     pub enable_relayer: bool,
+    /// Optional real Ethereum JSON-RPC endpoint (e.g. a local `anvil`)
+    /// backing `crate::hub_custodian_rpc::HubCustodianRpcClient` for the
+    /// `/hub-custodian/*` routes. Backward-compatible default: `None`
+    /// (those routes answer `404` — see `server.rs::handle`), exactly
+    /// like `--enable-relayer`'s absent-means-disabled convention.
+    pub evm_rpc_url: Option<String>,
+    /// Optional deployed `HubCustodian` contract address the
+    /// `/hub-custodian/*` routes act against. Required together with
+    /// `evm_rpc_url` for those routes to be live.
+    pub hub_custodian: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct CliError(pub String);
 
 /// Parse `armada-daemon`'s CLI flags: `--listen <host:port>`, `--db <path>`,
-/// and the optional `--enable-relayer` (AC-009: absent means disabled).
+/// the optional `--enable-relayer` (AC-009: absent means disabled), and
+/// the optional `--evm-rpc-url <url>` / `--hub-custodian <address>` pair
+/// (pebble arc-a67: absent means the `/hub-custodian/*` routes answer
+/// `404`, backward-compatible with every existing CLI invocation).
 pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut listen: Option<String> = None;
     let mut db: Option<PathBuf> = None;
     let mut enable_relayer = false;
+    let mut evm_rpc_url: Option<String> = None;
+    let mut hub_custodian: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -63,6 +79,16 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 enable_relayer = true;
                 i += 1;
             }
+            "--evm-rpc-url" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--evm-rpc-url requires a value".to_string()))?;
+                evm_rpc_url = Some(value.clone());
+                i += 2;
+            }
+            "--hub-custodian" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--hub-custodian requires a value".to_string()))?;
+                hub_custodian = Some(value.clone());
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -71,6 +97,8 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         listen: listen.ok_or_else(|| CliError("--listen is required".to_string()))?,
         db: db.ok_or_else(|| CliError("--db is required".to_string()))?,
         enable_relayer,
+        evm_rpc_url,
+        hub_custodian,
     })
 }
 
@@ -81,6 +109,16 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
 pub fn run(config: Config) -> std::io::Result<()> {
     let mut state = server::AppState::open(config.db, config.enable_relayer)
         .map_err(|e| std::io::Error::other(e.0))?;
+
+    if let (Some(rpc_url), Some(custodian_hex)) = (&config.evm_rpc_url, &config.hub_custodian) {
+        let client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
+            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+        let custodian: armada_crypto::Address = custodian_hex
+            .parse()
+            .map_err(|e| std::io::Error::other(format!("--hub-custodian: invalid address '{custodian_hex}': {e}")))?;
+        state.set_hub_custodian(server::HubCustodianConfig { client, custodian });
+    }
+
 
     let listener = TcpListener::bind(&config.listen)?;
     let local_addr = listener.local_addr()?;
@@ -126,6 +164,31 @@ mod tests {
         ])
         .expect("parses");
         assert!(config.enable_relayer);
+    }
+
+    #[test]
+    fn parse_args_defaults_evm_rpc_and_hub_custodian_to_none() {
+        let config = parse_args(&["--listen".to_string(), "127.0.0.1:0".to_string(), "--db".to_string(), "x.sqlite3".to_string()])
+            .expect("parses");
+        assert!(config.evm_rpc_url.is_none());
+        assert!(config.hub_custodian.is_none());
+    }
+
+    #[test]
+    fn parse_args_accepts_evm_rpc_url_and_hub_custodian_flags() {
+        let config = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--evm-rpc-url".to_string(),
+            "http://127.0.0.1:8545".to_string(),
+            "--hub-custodian".to_string(),
+            "0x5FbDB2315678afecb367f032d93F642f64180aa3".to_string(),
+        ])
+        .expect("parses");
+        assert_eq!(config.evm_rpc_url.as_deref(), Some("http://127.0.0.1:8545"));
+        assert_eq!(config.hub_custodian.as_deref(), Some("0x5FbDB2315678afecb367f032d93F642f64180aa3"));
     }
 
     #[test]

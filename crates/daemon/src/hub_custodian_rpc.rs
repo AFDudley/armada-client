@@ -1,0 +1,515 @@
+//! Real JSON-RPC client for `HubCustodian.sol`, over a plain
+//! `std::net::TcpStream` HTTP/1.1 POST — zero new crates, mirroring
+//! `crates/daemon/src/http.rs`'s own one-request-per-connection transport
+//! style (`Content-Length` request/response framing, `Connection: close`).
+//! Deploys the REAL compiled bytecode `include_str!`ed verbatim from
+//! `packages/contracts/abi/HubCustodian.artifact.json`, drives
+//! FROST-signed `execute`/`authorizeDelegate`/`revokeDelegate`/
+//! `rotateGroupKey` operations, and decodes real
+//! `Executed`/`DelegateAuthorized`/`DelegateRevocationScheduled`/
+//! `GroupKeyRotated` logs for watcher ingestion — no mocks, no simulated
+//! RPC peer.
+#![forbid(unsafe_code)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+use armada_crypto::{hex, hub_custodian_abi as abi, hub_custodian_events as events, Address, GroupSignature, B256, U256};
+use serde_json::{json, Value};
+
+const HUB_CUSTODIAN_ARTIFACT: &str = include_str!("../../../packages/contracts/abi/HubCustodian.artifact.json");
+
+/// A gas limit generous enough for every call this client makes
+/// (deploy, `execute`, `authorizeDelegate`, `revokeDelegate`,
+/// `rotateGroupKey`) — set explicitly on every `eth_sendTransaction` so a
+/// REVERTING call always mines with `receipt.status == 0` instead of
+/// sometimes failing earlier, during `anvil`'s own gas estimation, as a
+/// raw JSON-RPC error. That keeps every rejection path this module's test
+/// suite exercises observable the SAME way: a receipt, never two
+/// different failure shapes for the same underlying revert.
+const GAS_LIMIT_HEX: &str = "0x2dc6c0"; // 3,000,000
+
+/// A judge never fails open: every method below returns `Err(RpcError)`
+/// on a connection failure, a malformed response, or an RPC-level error —
+/// never a default/placeholder success value standing in for "could not
+/// observe the real chain".
+#[derive(Debug, Clone)]
+pub struct RpcError(pub String);
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+impl std::error::Error for RpcError {}
+
+#[derive(Debug, Clone)]
+pub struct Log {
+    pub address: Address,
+    pub topics: Vec<B256>,
+    pub data: Vec<u8>,
+    pub block_number: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Receipt {
+    pub status: bool,
+    pub contract_address: Option<Address>,
+    pub logs: Vec<Log>,
+}
+
+/// A decoded `HubCustodian` event — one typed variant per event this
+/// module's watcher ingestion branches on, never a free-text
+/// `(name, json)` pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubCustodianEvent {
+    Executed { nonce: U256, target: Address, value: U256, data: Vec<u8> },
+    DelegateAuthorized { delegate: Address },
+    DelegateRevocationScheduled { delegate: Address, revoked_at: u64 },
+    GroupKeyRotated { group_key_x: U256, group_key_y: U256 },
+}
+
+/// Decodes one real `eth_getLogs` entry into its typed `HubCustodianEvent`
+/// — `None` for a log whose `topics[0]` is none of `HubCustodian`'s four
+/// known events (never silently coerced into one of them).
+pub fn decode_log(log: &Log) -> Option<HubCustodianEvent> {
+    let topic0 = *log.topics.first()?;
+    if topic0.0 == events::EXECUTED_TOPIC0 {
+        let nonce = U256::from_be_slice(log.topics.get(1)?.as_slice());
+        let target = Address::from_slice(&log.topics.get(2)?.as_slice()[12..32]);
+        if log.data.len() < 96 {
+            return None;
+        }
+        let value = U256::from_be_slice(&log.data[0..32]);
+        let len = U256::from_be_slice(&log.data[64..96]).to::<usize>();
+        let data = log.data.get(96..96 + len)?.to_vec();
+        Some(HubCustodianEvent::Executed { nonce, target, value, data })
+    } else if topic0.0 == events::DELEGATE_AUTHORIZED_TOPIC0 {
+        let delegate = Address::from_slice(&log.topics.get(1)?.as_slice()[12..32]);
+        Some(HubCustodianEvent::DelegateAuthorized { delegate })
+    } else if topic0.0 == events::DELEGATE_REVOCATION_SCHEDULED_TOPIC0 {
+        let delegate = Address::from_slice(&log.topics.get(1)?.as_slice()[12..32]);
+        if log.data.len() < 32 {
+            return None;
+        }
+        let revoked_at = U256::from_be_slice(&log.data[0..32]).to::<u64>();
+        Some(HubCustodianEvent::DelegateRevocationScheduled { delegate, revoked_at })
+    } else if topic0.0 == events::GROUP_KEY_ROTATED_TOPIC0 {
+        if log.data.len() < 64 {
+            return None;
+        }
+        let group_key_x = U256::from_be_slice(&log.data[0..32]);
+        let group_key_y = U256::from_be_slice(&log.data[32..64]);
+        Some(HubCustodianEvent::GroupKeyRotated { group_key_x, group_key_y })
+    } else {
+        None
+    }
+}
+
+pub struct HubCustodianRpcClient {
+    host: String,
+    port: u16,
+}
+
+fn parse_hex_u256(value: &Value) -> Result<U256, RpcError> {
+    let s = value.as_str().ok_or_else(|| RpcError(format!("expected hex string, got {value}")))?;
+    let digits = s.strip_prefix("0x").unwrap_or(s);
+    if digits.is_empty() {
+        return Ok(U256::ZERO);
+    }
+    U256::from_str_radix(digits, 16).map_err(|e| RpcError(format!("bad hex u256 '{s}': {e}")))
+}
+
+fn parse_hex_u64(value: &Value) -> Result<u64, RpcError> {
+    Ok(parse_hex_u256(value)?.to::<u64>())
+}
+
+fn parse_address(value: &Value) -> Result<Address, RpcError> {
+    let s = value.as_str().ok_or_else(|| RpcError(format!("expected address string, got {value}")))?;
+    s.parse::<Address>().map_err(|e| RpcError(format!("bad address '{s}': {e}")))
+}
+
+fn parse_bytes(value: &Value) -> Result<Vec<u8>, RpcError> {
+    let s = value.as_str().ok_or_else(|| RpcError(format!("expected hex bytes, got {value}")))?;
+    let digits = s.strip_prefix("0x").unwrap_or(s);
+    hex::decode(digits).map_err(|e| RpcError(format!("bad hex bytes '{s}': {e}")))
+}
+
+fn parse_b256(value: &Value) -> Result<B256, RpcError> {
+    let bytes = parse_bytes(value)?;
+    if bytes.len() != 32 {
+        return Err(RpcError(format!("expected 32-byte hash, got {} bytes", bytes.len())));
+    }
+    Ok(B256::from_slice(&bytes))
+}
+
+fn hex_bytes(data: &[u8]) -> String {
+    format!("0x{}", hex::encode(data))
+}
+
+fn hex_quantity(v: U256) -> String {
+    format!("0x{v:x}")
+}
+
+impl HubCustodianRpcClient {
+    /// Parses `http://host:port` (the exact shape `armada-daemon`'s own
+    /// `--listen`/`BOUND_ADDR` announcement uses) into a client.
+    pub fn new(rpc_url: &str) -> Result<Self, RpcError> {
+        let rest = rpc_url
+            .strip_prefix("http://")
+            .ok_or_else(|| RpcError(format!("unsupported RPC URL scheme: '{rpc_url}' (expected http://)")))?;
+        let (host, port_str) =
+            rest.split_once(':').ok_or_else(|| RpcError(format!("RPC URL missing port: '{rpc_url}'")))?;
+        let port: u16 = port_str.parse().map_err(|e| RpcError(format!("bad RPC port '{port_str}': {e}")))?;
+        Ok(Self { host: host.to_string(), port })
+    }
+
+    /// One JSON-RPC request/response round trip over a fresh
+    /// `TcpStream` — real socket I/O, no in-process stand-in for the RPC
+    /// peer.
+    fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let request_body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
+        let mut stream = TcpStream::connect((self.host.as_str(), self.port))
+            .map_err(|e| RpcError(format!("connect {}:{}: {e}", self.host, self.port)))?;
+        write!(
+            stream,
+            "POST / HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            self.host,
+            self.port,
+            request_body.len(),
+        )
+        .map_err(|e| RpcError(format!("write request head: {e}")))?;
+        stream.write_all(request_body.as_bytes()).map_err(|e| RpcError(format!("write request body: {e}")))?;
+        stream.flush().map_err(|e| RpcError(format!("flush: {e}")))?;
+
+        let mut reader = BufReader::new(&stream);
+        let mut status_line = String::new();
+        reader.read_line(&mut status_line).map_err(|e| RpcError(format!("read status line: {e}")))?;
+        if !status_line.starts_with("HTTP/1.1 200") && !status_line.starts_with("HTTP/1.0 200") {
+            return Err(RpcError(format!("unexpected RPC HTTP status: {}", status_line.trim_end())));
+        }
+
+        let mut content_length: usize = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).map_err(|e| RpcError(format!("read header line: {e}")))?;
+            let trimmed = line.trim_end();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = trimmed.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    content_length = value
+                        .trim()
+                        .parse()
+                        .map_err(|e| RpcError(format!("bad Content-Length '{}': {e}", value.trim())))?;
+                }
+            }
+        }
+
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).map_err(|e| RpcError(format!("read response body: {e}")))?;
+        let response: Value = serde_json::from_slice(&body).map_err(|e| RpcError(format!("malformed JSON-RPC response: {e}")))?;
+
+        if let Some(error) = response.get("error") {
+            return Err(RpcError(format!("JSON-RPC error: {error}")));
+        }
+        response.get("result").cloned().ok_or_else(|| RpcError("JSON-RPC response missing 'result'".to_string()))
+    }
+
+    pub fn chain_id(&self) -> Result<U256, RpcError> {
+        parse_hex_u256(&self.call("eth_chainId", json!([]))?)
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Address>, RpcError> {
+        let result = self.call("eth_accounts", json!([]))?;
+        let array = result.as_array().ok_or_else(|| RpcError("eth_accounts: expected array".to_string()))?;
+        array.iter().map(parse_address).collect()
+    }
+
+    /// `eth_getCode`: real on-chain check for "is there a deployed
+    /// contract at this address at all" — `"0x"` means no code, exactly
+    /// EVM's own definition of "nothing lives here" (an EOA or an
+    /// address nothing has ever deployed to).
+    pub fn has_code(&self, address: Address) -> Result<bool, RpcError> {
+        let result = self.call("eth_getCode", json!([address.to_string(), "latest"]))?;
+        let code = parse_bytes(&result)?;
+        Ok(!code.is_empty())
+    }
+
+    pub fn block_timestamp(&self) -> Result<u64, RpcError> {
+        let result = self.call("eth_getBlockByNumber", json!(["latest", false]))?;
+        let timestamp =
+            result.get("timestamp").ok_or_else(|| RpcError("eth_getBlockByNumber: missing timestamp".to_string()))?;
+        parse_hex_u64(timestamp)
+    }
+
+    pub fn increase_time(&self, seconds: u64) -> Result<(), RpcError> {
+        self.call("evm_increaseTime", json!([seconds]))?;
+        self.call("evm_mine", json!([]))?;
+        Ok(())
+    }
+
+    /// `eth_call` (read-only, no transaction mined).
+    pub fn eth_call(&self, to: Address, data: &[u8]) -> Result<Vec<u8>, RpcError> {
+        let result =
+            self.call("eth_call", json!([{"to": to.to_string(), "data": hex_bytes(data)}, "latest"]))?;
+        parse_bytes(&result)
+    }
+
+    /// Sends a transaction with an explicit `GAS_LIMIT_HEX` (see its doc
+    /// comment), waits (bounded) for its receipt, and returns it —
+    /// `to: None` deploys a contract.
+    fn send_and_wait(&self, from: Address, to: Option<Address>, data: &[u8], value: U256) -> Result<Receipt, RpcError> {
+        let mut tx = json!({
+            "from": from.to_string(),
+            "data": hex_bytes(data),
+            "gas": GAS_LIMIT_HEX,
+        });
+        if let Some(to) = to {
+            tx["to"] = json!(to.to_string());
+        }
+        if !value.is_zero() {
+            tx["value"] = json!(hex_quantity(value));
+        }
+        let tx_hash = self.call("eth_sendTransaction", json!([tx]))?;
+        let tx_hash = parse_b256(&tx_hash)?;
+        self.wait_for_receipt(tx_hash)
+    }
+
+    /// Bounded poll for the receipt of an already-sent transaction — not
+    /// a retry of a failed operation, a wait for `anvil`'s own
+    /// (near-instant, but still asynchronous over the socket) block
+    /// inclusion, exactly like `scripts/test.mjs::spawnStage0Daemon`'s
+    /// bounded wait for `BOUND_ADDR`.
+    fn wait_for_receipt(&self, tx_hash: B256) -> Result<Receipt, RpcError> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let result = self.call("eth_getTransactionReceipt", json!([tx_hash.to_string()]))?;
+            if !result.is_null() {
+                return parse_receipt(&result);
+            }
+            if Instant::now() >= deadline {
+                return Err(RpcError(format!("transaction {tx_hash} did not confirm within 10s")));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Deploys the REAL compiled `HubCustodian` bytecode
+    /// (`packages/contracts/abi/HubCustodian.artifact.json`,
+    /// `include_str!`ed above) with the given constructor args. Returns
+    /// the deployed address — `Err` (never a placeholder address) if the
+    /// deployment reverted (e.g. an off-curve group key).
+    pub fn deploy_hub_custodian(
+        &self,
+        deployer: Address,
+        group_key_x: U256,
+        group_key_y: U256,
+        revocation_delay: U256,
+    ) -> Result<Address, RpcError> {
+        let artifact: Value = serde_json::from_str(HUB_CUSTODIAN_ARTIFACT)
+            .map_err(|e| RpcError(format!("malformed HubCustodian.artifact.json: {e}")))?;
+        let bytecode_hex = artifact
+            .get("bytecode")
+            .and_then(|b| b.get("object"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError("HubCustodian.artifact.json missing bytecode.object".to_string()))?;
+        let mut init_code =
+            hex::decode(bytecode_hex.strip_prefix("0x").unwrap_or(bytecode_hex)).map_err(|e| RpcError(format!("malformed bytecode hex: {e}")))?;
+        init_code.extend_from_slice(&abi::encode_constructor(group_key_x, group_key_y, revocation_delay));
+
+        let receipt = self.send_and_wait(deployer, None, &init_code, U256::ZERO)?;
+        if !receipt.status {
+            return Err(RpcError("HubCustodian deployment reverted".to_string()));
+        }
+        receipt.contract_address.ok_or_else(|| RpcError("deployment receipt missing contractAddress".to_string()))
+    }
+
+    /// `execute(target, value, data, signature)` — a FROST-signed
+    /// operation. `Ok(Receipt)` always (even `status == false`, a real
+    /// on-chain revert) so a test can assert on EITHER outcome; a
+    /// transport/connection failure is the only `Err`.
+    pub fn execute(
+        &self,
+        from: Address,
+        custodian: Address,
+        target: Address,
+        value: U256,
+        data: &[u8],
+        signature: GroupSignature,
+    ) -> Result<Receipt, RpcError> {
+        let calldata = abi::encode_execute(target, value, data, signature);
+        self.send_and_wait(from, Some(custodian), &calldata, U256::ZERO)
+    }
+
+    pub fn authorize_delegate(
+        &self,
+        from: Address,
+        custodian: Address,
+        target: Address,
+        signature: GroupSignature,
+        delegate: Address,
+    ) -> Result<Receipt, RpcError> {
+        let inner = abi::encode_authorize_delegate(delegate);
+        self.execute(from, custodian, target, U256::ZERO, &inner, signature)
+    }
+
+    pub fn revoke_delegate(
+        &self,
+        from: Address,
+        custodian: Address,
+        target: Address,
+        signature: GroupSignature,
+        delegate: Address,
+    ) -> Result<Receipt, RpcError> {
+        let inner = abi::encode_revoke_delegate(delegate);
+        self.execute(from, custodian, target, U256::ZERO, &inner, signature)
+    }
+
+    pub fn rotate_group_key(
+        &self,
+        from: Address,
+        custodian: Address,
+        target: Address,
+        signature: GroupSignature,
+        new_group_key_x: U256,
+        new_group_key_y: U256,
+    ) -> Result<Receipt, RpcError> {
+        let inner = abi::encode_rotate_group_key(new_group_key_x, new_group_key_y);
+        self.execute(from, custodian, target, U256::ZERO, &inner, signature)
+    }
+
+    /// `operationHash(nonce,target,value,data)` — the on-chain view
+    /// function; cross-checking it against
+    /// `armada_crypto::hub_custodian_operation_hash` is how this
+    /// module's own test suite proves byte-for-byte parity against the
+    /// REAL deployed contract, not just against a `cast` vector pinned
+    /// once in `armada-crypto`'s own unit tests.
+    pub fn operation_hash(&self, custodian: Address, nonce: U256, target: Address, value: U256, data: &[u8]) -> Result<B256, RpcError> {
+        let calldata = abi::encode_operation_hash(nonce, target, value, data);
+        let ret = self.eth_call(custodian, &calldata)?;
+        abi::decode_u256(&ret).map(|v| B256::from(v.to_be_bytes::<32>())).ok_or_else(|| RpcError("operationHash: short return".to_string()))
+    }
+
+    pub fn nonce(&self, custodian: Address) -> Result<U256, RpcError> {
+        let ret = self.eth_call(custodian, &abi::encode_nonce())?;
+        abi::decode_u256(&ret).ok_or_else(|| RpcError("nonce(): short return".to_string()))
+    }
+
+    pub fn group_key_x(&self, custodian: Address) -> Result<U256, RpcError> {
+        let ret = self.eth_call(custodian, &abi::encode_group_key_x())?;
+        abi::decode_u256(&ret).ok_or_else(|| RpcError("groupKeyX(): short return".to_string()))
+    }
+
+    pub fn group_key_y(&self, custodian: Address) -> Result<U256, RpcError> {
+        let ret = self.eth_call(custodian, &abi::encode_group_key_y())?;
+        abi::decode_u256(&ret).ok_or_else(|| RpcError("groupKeyY(): short return".to_string()))
+    }
+
+    pub fn revocation_delay(&self, custodian: Address) -> Result<U256, RpcError> {
+        let ret = self.eth_call(custodian, &abi::encode_revocation_delay())?;
+        abi::decode_u256(&ret).ok_or_else(|| RpcError("revocationDelay(): short return".to_string()))
+    }
+
+    pub fn is_active_delegate(&self, custodian: Address, delegate: Address) -> Result<bool, RpcError> {
+        let ret = self.eth_call(custodian, &abi::encode_is_active_delegate(delegate))?;
+        abi::decode_bool(&ret).ok_or_else(|| RpcError("isActiveDelegate(): short return".to_string()))
+    }
+
+    /// `isValidSignature(bytes32,bytes)` — the real on-chain EIP-1271
+    /// check `crates/daemon/src/channels.rs::Eip1271Rejection` is backed
+    /// by. Returns the raw `bytes4` (`EIP1271_MAGIC_VALUE` on acceptance,
+    /// `EIP1271_INVALID_VALUE` / `0xffffffff` otherwise) — never
+    /// collapsed into a `bool` here, so a caller can tell "rejected" from
+    /// "malformed return" (`None`) rather than conflating them.
+    pub fn is_valid_signature(&self, custodian: Address, hash: B256, signature: &[u8]) -> Result<[u8; 4], RpcError> {
+        let ret = self.eth_call(custodian, &abi::encode_is_valid_signature(hash, signature))?;
+        abi::decode_bytes4(&ret).ok_or_else(|| RpcError("isValidSignature(): short return".to_string()))
+    }
+
+    /// `crate::channels::HubCustodianChannel`'s custodian-aware
+    /// `isValidSignature` verification (pebble arc-a67 moved this here
+    /// from `crate::channels::verify_hub_custodian_signature`, which is
+    /// DELETED: this client, not a channel-module free function, is what
+    /// holds the real JSON-RPC connection the on-chain check needs). The
+    /// caller's selector must be the real EIP-1271 selector, the digest
+    /// must match the channel's real `depositBinding` hash, and the
+    /// allocation under settlement must be `AllocationType::Shield` —
+    /// checked in this fixed order, first failure wins, exactly like
+    /// `crates/daemon/src/relay.rs`'s 9-step pipeline — and ONLY THEN is
+    /// `signature` checked against the REAL deployed `custodian`
+    /// contract's own `isValidSignature(bytes32,bytes)` over real
+    /// JSON-RPC, never a local registry/epoch counter.
+    pub fn verify_custodian_signature(
+        &self,
+        custodian: Address,
+        selector: u32,
+        digest: B256,
+        expected_digest: B256,
+        allocation_type: crate::channels::AllocationType,
+        signature: &[u8],
+    ) -> crate::channels::Eip1271Result {
+        use crate::channels::{AllocationType, Eip1271Rejection, EIP1271_MAGIC_VALUE};
+
+        if selector != EIP1271_MAGIC_VALUE {
+            return Err(Eip1271Rejection::WrongSelector);
+        }
+        if digest != expected_digest {
+            return Err(Eip1271Rejection::WrongBinding);
+        }
+        if allocation_type != AllocationType::Shield {
+            return Err(Eip1271Rejection::WrongAllocationType);
+        }
+
+        let has_code = self.has_code(custodian).map_err(|e| Eip1271Rejection::Rpc(e.to_string()))?;
+        if !has_code {
+            return Err(Eip1271Rejection::UnknownCustodian);
+        }
+
+        match self.is_valid_signature(custodian, digest, signature) {
+            Ok(magic) if magic == EIP1271_MAGIC_VALUE.to_be_bytes() => Ok(EIP1271_MAGIC_VALUE),
+            Ok(_) => Err(Eip1271Rejection::OnChainRejected),
+            Err(e) => Err(Eip1271Rejection::Rpc(e.to_string())),
+        }
+    }
+
+    /// `eth_getLogs` against `custodian` from genesis to `latest`,
+    /// decoded via `decode_log` — the real watcher-ingestion read path.
+    pub fn get_hub_custodian_logs(&self, custodian: Address) -> Result<Vec<(Log, Option<HubCustodianEvent>)>, RpcError> {
+        let result = self.call(
+            "eth_getLogs",
+            json!([{"address": custodian.to_string(), "fromBlock": "0x0", "toBlock": "latest"}]),
+        )?;
+        let array = result.as_array().ok_or_else(|| RpcError("eth_getLogs: expected array".to_string()))?;
+        array
+            .iter()
+            .map(|entry| {
+                let log = parse_log(entry)?;
+                let decoded = decode_log(&log);
+                Ok((log, decoded))
+            })
+            .collect()
+    }
+}
+
+fn parse_log(value: &Value) -> Result<Log, RpcError> {
+    let address = parse_address(value.get("address").ok_or_else(|| RpcError("log missing address".to_string()))?)?;
+    let topics_json = value.get("topics").and_then(Value::as_array).ok_or_else(|| RpcError("log missing topics".to_string()))?;
+    let topics = topics_json.iter().map(parse_b256).collect::<Result<Vec<_>, _>>()?;
+    let data = parse_bytes(value.get("data").ok_or_else(|| RpcError("log missing data".to_string()))?)?;
+    let block_number = parse_hex_u64(value.get("blockNumber").ok_or_else(|| RpcError("log missing blockNumber".to_string()))?)?;
+    Ok(Log { address, topics, data, block_number })
+}
+
+fn parse_receipt(value: &Value) -> Result<Receipt, RpcError> {
+    let status_hex = value.get("status").ok_or_else(|| RpcError("receipt missing status".to_string()))?;
+    let status = parse_hex_u64(status_hex)? == 1;
+    let contract_address = match value.get("contractAddress") {
+        Some(Value::Null) | None => None,
+        Some(v) => Some(parse_address(v)?),
+    };
+    let logs_json = value.get("logs").and_then(Value::as_array).ok_or_else(|| RpcError("receipt missing logs".to_string()))?;
+    let logs = logs_json.iter().map(parse_log).collect::<Result<Vec<_>, _>>()?;
+    Ok(Receipt { status, contract_address, logs })
+}

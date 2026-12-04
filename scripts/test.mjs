@@ -3096,6 +3096,386 @@ function runVerifyIosAppWiring() {
   })();
 }
 
+// Pebble arc-a67: real on-chain `HubCustodian.sol` EVM oracle. Spawns a
+// real `anvil` (resolved off `$PATH` with a `/nix/store/*-foundry-*/bin/
+// anvil` fallback, exactly like `crates/daemon/tests/support/mod.rs`'s
+// own `Anvil::spawn`), runs the real `hub_custodian_fixture` Rust example
+// binary (the one piece of this oracle that must be Rust — real FROST
+// keygen/signing has no JS implementation in this repo) to deploy a real
+// `HubCustodian` and precompute three real FROST-signed `execute()`
+// payloads, then drives a real compiled `armada-daemon --evm-rpc-url
+// --hub-custodian` over real HTTP and cross-checks every observation
+// against the external `cast call` CLI — no mocks anywhere in this path.
+
+function resolveAnvilPath() {
+  const pathVar = process.env.PATH || "";
+  for (const dir of pathVar.split(":")) {
+    if (!dir) continue;
+    const candidate = join(dir, "anvil");
+    if (existsSync(candidate)) return candidate;
+  }
+  if (existsSync("/nix/store")) {
+    for (const entry of readdirSync("/nix/store")) {
+      if (entry.includes("foundry")) {
+        const candidate = join("/nix/store", entry, "bin/anvil");
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  throw new Error("could not resolve 'anvil' on $PATH or under /nix/store/*-foundry-*/bin/anvil");
+}
+
+function spawnAnvil() {
+  return new Promise((resolve, reject) => {
+    const anvilPath = resolveAnvilPath();
+    const child = spawn(anvilPath, ["--port", "0"], { stdio: ["ignore", "pipe", "ignore"] });
+    let buf = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      reject(new Error("anvil did not print 'Listening on 127.0.0.1:<port>' within 15s"));
+    }, 15000);
+    child.stdout.on("data", (chunk) => {
+      if (settled) return;
+      buf += chunk.toString("utf8");
+      const m = buf.match(/Listening on 127\.0\.0\.1:(\d+)/);
+      if (m) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ child, rpcUrl: `http://127.0.0.1:${m[1]}` });
+      }
+    });
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`anvil exited before binding (code ${code})`));
+    });
+  });
+}
+
+function stopAnvil(child) {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+}
+
+async function rpcCall(rpcUrl, method, params) {
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const json = await res.json();
+  if (json.error) throw new Error(`${method}: ${JSON.stringify(json.error)}`);
+  return json.result;
+}
+
+async function evmAdvanceTime(rpcUrl, seconds) {
+  await rpcCall(rpcUrl, "evm_increaseTime", [seconds]);
+  await rpcCall(rpcUrl, "evm_mine", []);
+}
+
+function castCall(rpcUrl, address, sig, callArgs) {
+  const r = spawnSync("cast", ["call", "--rpc-url", rpcUrl, address, sig, ...callArgs], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`cast call ${sig} failed: ${r.stderr}`);
+  // `cast call` prints large `uint256`s as `<decimal> [<scientific-notation>]`
+  // (e.g. `13600132105671749058286394349915895025478318661581722738509105378914116912161 [1.36e76]`)
+  // — only the first whitespace-delimited token is the real value.
+  return r.stdout.trim().split(/\s+/)[0];
+}
+
+function castWalletSignNoHash(hashHex, privateKeyHex) {
+  const r = spawnSync("cast", ["wallet", "sign", "--no-hash", hashHex, "--private-key", privateKeyHex], {
+    encoding: "utf8",
+  });
+  if (r.status !== 0) throw new Error(`cast wallet sign failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+/** Spawns the real `armada-daemon` binary with `--evm-rpc-url`/`--hub-custodian` wired, resolving once it prints its real `BOUND_ADDR` line (same pattern as `spawnStage0Daemon`). */
+function spawnHubCustodianDaemon(cwd, dbPath, evmRpcUrl, hubCustodian) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      "--listen",
+      "127.0.0.1:0",
+      "--db",
+      dbPath,
+      "--evm-rpc-url",
+      evmRpcUrl,
+      "--hub-custodian",
+      hubCustodian,
+    ];
+    const child = spawn(join(cwd, STAGE0_DAEMON_BIN), args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: cargoRuntimeEnv() });
+    let settled = false;
+    let buf = "";
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      reject(new Error("armada-daemon did not print BOUND_ADDR within 5s"));
+    }, 5000);
+    child.stdout.on("data", (chunk) => {
+      if (settled) return;
+      buf += chunk.toString("utf8");
+      const m = buf.match(/BOUND_ADDR=(http:\/\/\S+)/);
+      if (m) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ child, baseUrl: m[1] });
+      }
+    });
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`armada-daemon exited before binding (code ${code})`));
+    });
+  });
+}
+
+/** `fake_custodian_deleted_ok`: zero synthetic `HubCustodianRegistry`/`CustodianGroupKey`/`verify_hub_custodian_signature` DECLARATIONS remain in `channels.rs` — matched as real Rust declarations, not a bare substring, so this module's own doc comments explaining the historical deletion (which legitimately name all three) never trip a false negative. */
+function checkFakeCustodianDeleted(cwd) {
+  const path = join(cwd, "crates/daemon/src/channels.rs");
+  if (!existsSync(path)) return false;
+  const text = readFileSync(path, "utf8");
+  const forbidden = [/\bstruct\s+HubCustodianRegistry\b/, /\bstruct\s+CustodianGroupKey\b/, /\bfn\s+verify_hub_custodian_signature\b/];
+  return forbidden.every((re) => !re.test(text));
+}
+
+const HUB_CUSTODIAN_EVM_TEST_NAMES = [
+  "off_curve_group_key_constructor_reverts",
+  "operation_hash_matches_the_real_deployed_contract",
+  "frost_2_of_3_execute_succeeds_for_all_three_pairs_and_advances_nonce",
+  "replayed_signature_is_rejected",
+  "signature_for_a_different_custodian_is_rejected",
+  "signature_from_the_wrong_frost_group_is_rejected",
+  "authorize_delegate_requires_execute_not_a_direct_call",
+  "authorized_delegate_eip1271_signature_is_accepted_and_a_stranger_is_rejected",
+  "revoke_delegate_schedules_revocation_honored_after_the_delay",
+  "rotate_group_key_retires_the_old_frost_key_and_accepts_the_new_one",
+  "eth_get_logs_decodes_real_executed_and_group_key_rotated_events",
+  "hub_custodian_routes_are_404_when_not_configured",
+  "hub_custodian_status_route_reports_the_real_deployed_contract",
+  "hub_custodian_execute_and_verify_delegate_routes_drive_the_real_contract",
+];
+
+function runVerifyHubCustodianEvm() {
+  return (async () => {
+    const cwd = process.cwd();
+    const env = cargoRuntimeEnv();
+
+    const fake_custodian_deleted_ok = checkFakeCustodianDeleted(cwd);
+
+    const hubCustodianEvmTest = spawnSync(
+      "cargo",
+      ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "hub_custodian_evm"],
+      { cwd, encoding: "utf8", env },
+    );
+    const hubCustodianEvmOutput = hubCustodianEvmTest.stdout ?? "";
+    const hubCustodianEvmOk =
+      hubCustodianEvmTest.status === 0 && HUB_CUSTODIAN_EVM_TEST_NAMES.every((name) => hubCustodianEvmOutput.includes(`${name} ... ok`));
+
+    const adjudicatorMatrixTest = spawnSync(
+      "cargo",
+      ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "adjudicator_matrix"],
+      { cwd, encoding: "utf8", env },
+    );
+    const adjudicatorOutput = adjudicatorMatrixTest.stdout ?? "";
+    const adjudicatorPassedMatch = adjudicatorOutput.match(/test result: ok\. (\d+) passed/);
+    const adjudicatorOk =
+      adjudicatorMatrixTest.status === 0 &&
+      adjudicatorPassedMatch !== null &&
+      Number(adjudicatorPassedMatch[1]) >= 21 &&
+      STAGE2_EIP1271_PATHS.every((name) => adjudicatorOutput.includes(`${name} ... ok`));
+
+    const frost_onchain_execute_ok = hubCustodianEvmOk && adjudicatorOk;
+
+    const daemon_built_ok = buildStage0Daemon(cwd);
+    const fixtureBuild = spawnSync(
+      "cargo",
+      ["build", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--example", "hub_custodian_fixture"],
+      { cwd, encoding: "utf8", env },
+    );
+    const fixture_built_ok = fixtureBuild.status === 0;
+
+    let delegate_eip1271_revocation_ok = false;
+    let group_key_rotation_ok = false;
+    let cast_independent_verify_ok = false;
+
+    if (daemon_built_ok && fixture_built_ok) {
+      let anvil = null;
+      let daemon = null;
+      const workDir = mkdtempSync(join(tmpdir(), "hub-custodian-evm-"));
+      try {
+        anvil = await spawnAnvil();
+
+        const fixtureRun = spawnSync(
+          join(cwd, "target/debug/examples/hub_custodian_fixture"),
+          ["--evm-rpc-url", anvil.rpcUrl],
+          { cwd, encoding: "utf8", env },
+        );
+        if (fixtureRun.status !== 0) {
+          throw new Error(`hub_custodian_fixture failed: ${fixtureRun.stderr}`);
+        }
+        const fixture = JSON.parse(fixtureRun.stdout);
+
+        daemon = await spawnHubCustodianDaemon(cwd, join(workDir, "hub-custodian.sqlite3"), anvil.rpcUrl, fixture.custodian);
+
+        // --- authorizeDelegate via real HTTP, nonce 0 -> 1 ---
+        const authorizeExec = await postJson(daemon.baseUrl, "/hub-custodian/execute", {
+          from_hex: fixture.deployer,
+          target_hex: fixture.custodian,
+          value_hex: "0x0",
+          data_hex: fixture.authorize.data_hex,
+          signature_commitment_x_hex: fixture.authorize.commitment_x_hex,
+          signature_commitment_y_hex: fixture.authorize.commitment_y_hex,
+          signature_z_hex: fixture.authorize.z_hex,
+        });
+        const authorizeOk = authorizeExec.status === 200 && authorizeExec.json?.status === true;
+
+        const castActiveAfterAuthorize = castCall(anvil.rpcUrl, fixture.custodian, "isActiveDelegate(address)(bool)", [fixture.delegate_address]);
+        const castNonceAfterAuthorize = castCall(anvil.rpcUrl, fixture.custodian, "nonce()(uint256)", []);
+
+        const approvalHash = `0x${"11".repeat(32)}`;
+        const delegateSig = castWalletSignNoHash(approvalHash, fixture.delegate_private_key_hex);
+        const verifyAfterAuthorize = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
+          hash_hex: approvalHash,
+          signature_hex: delegateSig,
+        });
+        const verifyAfterAuthorizeOk =
+          verifyAfterAuthorize.status === 200 &&
+          verifyAfterAuthorize.json?.valid === true &&
+          verifyAfterAuthorize.json?.magic_hex === "0x1626ba7e";
+        const castIsValidAfterAuthorize = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, delegateSig]);
+
+        // --- revokeDelegate via real HTTP, nonce 1 -> 2 ---
+        const revokeExec = await postJson(daemon.baseUrl, "/hub-custodian/execute", {
+          from_hex: fixture.deployer,
+          target_hex: fixture.custodian,
+          value_hex: "0x0",
+          data_hex: fixture.revoke.data_hex,
+          signature_commitment_x_hex: fixture.revoke.commitment_x_hex,
+          signature_commitment_y_hex: fixture.revoke.commitment_y_hex,
+          signature_z_hex: fixture.revoke.z_hex,
+        });
+        const revokeOk = revokeExec.status === 200 && revokeExec.json?.status === true;
+        const scheduledEvent = (revokeExec.json?.events ?? []).find((e) => e.kind === "DelegateRevocationScheduled");
+
+        await evmAdvanceTime(anvil.rpcUrl, fixture.revocation_delay - 1);
+        const verifyStillValid = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
+          hash_hex: approvalHash,
+          signature_hex: delegateSig,
+        });
+        const verifyStillValidOk = verifyStillValid.status === 200 && verifyStillValid.json?.valid === true;
+
+        await evmAdvanceTime(anvil.rpcUrl, 2);
+        const verifyAfterRevocation = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
+          hash_hex: approvalHash,
+          signature_hex: delegateSig,
+        });
+        const verifyAfterRevocationOk =
+          verifyAfterRevocation.status === 200 &&
+          verifyAfterRevocation.json?.valid === false &&
+          verifyAfterRevocation.json?.magic_hex === "0xffffffff";
+        const castIsValidAfterRevocation = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, delegateSig]);
+
+        delegate_eip1271_revocation_ok =
+          authorizeOk &&
+          castActiveAfterAuthorize === "true" &&
+          verifyAfterAuthorizeOk &&
+          castIsValidAfterAuthorize === "0x1626ba7e" &&
+          revokeOk &&
+          scheduledEvent !== undefined &&
+          verifyStillValidOk &&
+          verifyAfterRevocationOk &&
+          castIsValidAfterRevocation === "0xffffffff";
+
+        // --- rotateGroupKey via real HTTP, nonce 2 -> 3 ---
+        const rotateExec = await postJson(daemon.baseUrl, "/hub-custodian/execute", {
+          from_hex: fixture.deployer,
+          target_hex: fixture.custodian,
+          value_hex: "0x0",
+          data_hex: fixture.rotate.data_hex,
+          signature_commitment_x_hex: fixture.rotate.commitment_x_hex,
+          signature_commitment_y_hex: fixture.rotate.commitment_y_hex,
+          signature_z_hex: fixture.rotate.z_hex,
+        });
+        const rotateOk = rotateExec.status === 200 && rotateExec.json?.status === true;
+
+        const statusResponse = await fetch(`${daemon.baseUrl}/hub-custodian/status`).then((r) => r.json());
+        const castGroupKeyX = castCall(anvil.rpcUrl, fixture.custodian, "groupKeyX()(uint256)", []);
+        const castGroupKeyY = castCall(anvil.rpcUrl, fixture.custodian, "groupKeyY()(uint256)", []);
+        const castNonceFinal = castCall(anvil.rpcUrl, fixture.custodian, "nonce()(uint256)", []);
+
+        group_key_rotation_ok =
+          rotateOk &&
+          statusResponse.group_key_x_hex === fixture.group2_key_x_hex &&
+          statusResponse.group_key_y_hex === fixture.group2_key_y_hex &&
+          BigInt(castGroupKeyX) === BigInt(fixture.group2_key_x_hex) &&
+          BigInt(castGroupKeyY) === BigInt(fixture.group2_key_y_hex);
+
+        cast_independent_verify_ok =
+          castActiveAfterAuthorize === "true" &&
+          Number(castNonceAfterAuthorize) === 1 &&
+          castIsValidAfterAuthorize === "0x1626ba7e" &&
+          castIsValidAfterRevocation === "0xffffffff" &&
+          BigInt(castGroupKeyX) === BigInt(fixture.group2_key_x_hex) &&
+          BigInt(castGroupKeyY) === BigInt(fixture.group2_key_y_hex) &&
+          Number(castNonceFinal) === 3;
+      } catch (e) {
+        process.stderr.write(`[verify-hub-custodian-evm] ${String(e)}\n`);
+      } finally {
+        if (daemon) await stopStage0Daemon(daemon.child);
+        if (anvil) await stopAnvil(anvil.child);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const ok =
+      fake_custodian_deleted_ok &&
+      frost_onchain_execute_ok &&
+      delegate_eip1271_revocation_ok &&
+      group_key_rotation_ok &&
+      cast_independent_verify_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        frost_onchain_execute_ok,
+        delegate_eip1271_revocation_ok,
+        group_key_rotation_ok,
+        cast_independent_verify_ok,
+        fake_custodian_deleted_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 // Stage 2 (S2-2): zero-Node standalone Rust `armada-daemon` production
 // release oracle. Builds the real tarball via
 // `scripts/package-rust-linux.mjs`, extracts it with the pure-JS ustar
@@ -3549,6 +3929,12 @@ if (args.includes("verify-mobile") || args.includes("--verify-mobile")) {
 if (args.includes("--verify-ios-app-wiring")) {
   runVerifyIosAppWiring();
 }
+if (args.includes("--verify-hub-custodian-evm")) {
+  runVerifyHubCustodianEvm().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -3571,7 +3957,8 @@ if (
   !args.includes("--verify-node-pin") &&
   !args.includes("verify-mobile") &&
   !args.includes("--verify-mobile") &&
-  !args.includes("--verify-ios-app-wiring")
+  !args.includes("--verify-ios-app-wiring") &&
+  !args.includes("--verify-hub-custodian-evm")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

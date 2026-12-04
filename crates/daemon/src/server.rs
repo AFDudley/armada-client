@@ -16,11 +16,25 @@ use crate::json::Value;
 use crate::relay;
 use crate::store;
 
+/// Real on-chain `HubCustodian` wiring (pebble arc-a67): a live
+/// `HubCustodianRpcClient` bound to a real Ethereum JSON-RPC endpoint
+/// (`--evm-rpc-url`) plus the deployed contract address (`--hub-custodian`)
+/// the `/hub-custodian/*` routes act against. Parsed once at startup
+/// (`lib.rs::run`) — never re-parsed per request.
+pub struct HubCustodianConfig {
+    pub client: crate::hub_custodian_rpc::HubCustodianRpcClient,
+    pub custodian: armada_crypto::Address,
+}
+
 pub struct AppState {
     pub db_path: PathBuf,
     pub relayer_enabled: bool,
     pub relay: relay::RelayShared,
     pub transport: crate::transport::InMemoryRouter,
+    /// `None` (the default `AppState::open` always starts with) means
+    /// the `/hub-custodian/*` routes answer `404` — see `handle` below —
+    /// exactly `--enable-relayer`'s absent-means-disabled convention.
+    pub hub_custodian: Option<HubCustodianConfig>,
     mode: ClientMode,
     history_count: u64,
 }
@@ -43,9 +57,19 @@ impl AppState {
             relayer_enabled,
             relay: relay::RelayShared::default(),
             transport: crate::transport::InMemoryRouter::default(),
+            hub_custodian: None,
             mode,
             history_count,
         })
+    }
+
+    /// Wires a real `HubCustodian` deployment into this `AppState` —
+    /// called once from `lib.rs::run` when both `--evm-rpc-url` and
+    /// `--hub-custodian` were given; a fresh `AppState` otherwise keeps
+    /// `hub_custodian: None` for the whole process lifetime (the
+    /// `/hub-custodian/*` routes stay `404`).
+    pub fn set_hub_custodian(&mut self, config: HubCustodianConfig) {
+        self.hub_custodian = Some(config);
     }
 
     /// Current `core_model::ClientMode` — `watcher.rs`'s `ChallengeRegistered`
@@ -96,6 +120,22 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
         ("POST", "/contracts/deposit-binding") => crate::routes::deposit_binding(&request.body),
         ("POST", "/transport/send") => crate::routes::transport_send(&mut state.transport, &request.body),
         ("GET", "/transport/messages") => crate::routes::transport_messages(&state.transport, &request.query),
+        ("GET", "/hub-custodian/status") => match &state.hub_custodian {
+            Some(config) => crate::routes::hub_custodian_status(config),
+            None => hub_custodian_disabled(),
+        },
+        ("POST", "/hub-custodian/execute") => match &state.hub_custodian {
+            Some(config) => crate::routes::hub_custodian_execute(config, &request.body),
+            None => hub_custodian_disabled(),
+        },
+        ("POST", "/hub-custodian/verify-delegate") => match &state.hub_custodian {
+            Some(config) => crate::routes::hub_custodian_verify_delegate(config, &request.body),
+            None => hub_custodian_disabled(),
+        },
+        ("POST", "/hub-custodian/sync-logs") => match &state.hub_custodian {
+            Some(config) => crate::routes::hub_custodian_sync_logs(config),
+            None => hub_custodian_disabled(),
+        },
         _ if request.method == "GET" && request.path.starts_with("/status/") => {
             if state.relayer_enabled {
                 relay::status(&state.relay, &request.path)
@@ -181,6 +221,10 @@ fn post_action(state: &mut AppState, body: &[u8]) -> Response {
 
 fn relayer_disabled() -> Response {
     Response::json(404, Value::obj(vec![("error", Value::String("relayer_disabled".to_string()))]).to_json())
+}
+
+fn hub_custodian_disabled() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("hub_custodian_disabled".to_string()))]).to_json())
 }
 
 fn bad_request(message: &str) -> Response {

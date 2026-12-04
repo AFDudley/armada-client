@@ -1,14 +1,29 @@
 //! Phase 2 HubCustodian + 21-path channel/adjudicator/watchtower matrix
 //! (docs/process.md Layer 3): a typed, custodian-aware EIP-1271 signature
-//! verifier with group-key rotation epoch checking, plus a thin shell over
-//! `core_model::step` (`depositFromNote`, yield accrual, challenge/
-//! watchtower checkpoint, `concludeAndTransferAllAssets` settlement,
-//! partial/full unshield) and `armada_crypto::deposit_binding` (the real
+//! verifier backed by the REAL deployed `HubCustodian.sol` (via
+//! `crate::hub_custodian_rpc::HubCustodianRpcClient::verify_custodian_signature`),
+//! plus a thin shell over `core_model::step` (`depositFromNote`, yield
+//! accrual, challenge/watchtower checkpoint,
+//! `concludeAndTransferAllAssets` settlement, partial/full unshield) and
+//! `armada_crypto::deposit_binding` (the real
 //! `keccak256(abi.encode(bytes32,uint256))` channel-binding digest).
 //! `crates/daemon/tests/adjudicator_matrix.rs` is the matrix: every one of
 //! the 21 contract-layer channel/adjudicator/watchtower paths this module
 //! must handle is a `#[test]` there, driving this module's real code —
 //! never a self-grading assertion embedded in this file.
+//!
+//! pebble arc-a67 atomically deleted the synthetic integer-epoch
+//! `HubCustodianRegistry`/`CustodianGroupKey`/`verify_hub_custodian_signature`
+//! this module used to carry: `isValidSignature` is no longer checked
+//! against an in-process epoch counter, but against the REAL on-chain
+//! `HubCustodian.isValidSignature(bytes32,bytes)` (the real delegate-ECDSA
+//! EIP-1271 path a FROST group `execute`-authorizes via
+//! `authorizeDelegate`). The verifier itself now lives on
+//! `crate::hub_custodian_rpc::HubCustodianRpcClient` (it needs a real
+//! JSON-RPC connection, which this module has no reason to hold); this
+//! module keeps only the typed domain values
+//! (`AllocationType`/`Eip1271Rejection`/the two selector constants) the
+//! verifier's real on-chain method is built from.
 
 use core_model::{step, ClientEffect, ClientEvent, ClientMode};
 
@@ -49,89 +64,48 @@ impl AllocationType {
     }
 }
 
-/// A HubCustodian group signing key, versioned by rotation epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CustodianGroupKey {
-    pub epoch: u64,
-    pub key_id: [u8; 32],
-}
-
-/// The custodian group-key registry: only the CURRENT epoch's key
-/// verifies. A signature produced against a superseded epoch is rejected
-/// — never silently accepted as "an older but still-valid key" — so a
-/// compromised or retired custodian key cannot authorize a settlement
-/// after rotation.
-#[derive(Debug, Default)]
-pub struct HubCustodianRegistry {
-    current: Option<CustodianGroupKey>,
-}
-
-impl HubCustodianRegistry {
-    /// Advances the registry to `key` — the new current epoch. Every
-    /// signature claiming an earlier epoch is rejected from this point on.
-    pub fn rotate(&mut self, key: CustodianGroupKey) {
-        self.current = Some(key);
-    }
-
-    pub fn current(&self) -> Option<CustodianGroupKey> {
-        self.current
-    }
-}
-
 /// Why a HubCustodian `isValidSignature` verification failed — a distinct,
 /// actionable variant per rejection this matrix branches on, never one
-/// free-text reason field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// free-text reason field. `WrongSelector`/`WrongBinding`/
+/// `WrongAllocationType` are pure off-chain checks (same fixed-order,
+/// first-failure-wins pipeline as before); `UnknownCustodian`,
+/// `OnChainRejected`, and `Rpc` are real on-chain outcomes a judge must
+/// never collapse into one value — "no deployed custodian at this
+/// address", "the real contract said no", and "could not reach the real
+/// chain at all" are three different facts, never conflated into a
+/// single failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Eip1271Rejection {
     WrongSelector,
     WrongBinding,
     WrongAllocationType,
-    StaleEpoch { signed_epoch: u64, current_epoch: u64 },
+    /// `eth_getCode(custodian)` returned no bytecode — there is no
+    /// deployed `HubCustodian` at this address at all.
     UnknownCustodian,
+    /// The real deployed contract's `isValidSignature` returned
+    /// something other than the EIP-1271 magic value (an unauthorized
+    /// signer, a revoked delegate past its `revocationDelay`, or a
+    /// malformed signature).
+    OnChainRejected,
+    /// A judge never fails open: a transport/connection failure talking
+    /// to the real RPC endpoint is reported as its own inconclusive
+    /// outcome, never silently treated as acceptance OR as a normal
+    /// on-chain rejection.
+    Rpc(String),
 }
 
 pub type Eip1271Result = Result<u32, Eip1271Rejection>;
-
-/// HubCustodian custodian-aware `isValidSignature` verification: the
-/// caller's selector must be the real EIP-1271 selector, the digest must
-/// match the channel's real `depositBinding` hash
-/// (`armada_crypto::deposit_binding`), the allocation under settlement
-/// must be `AllocationType::Shield`, and the signature's claimed epoch
-/// must equal the registry's current epoch — any other epoch (older OR
-/// newer) fails closed. Checked in this fixed order so the first failure
-/// wins, exactly like `crates/daemon/src/relay.rs`'s 9-step pipeline.
-pub fn verify_hub_custodian_signature(
-    registry: &HubCustodianRegistry,
-    selector: u32,
-    digest: armada_crypto::B256,
-    expected_digest: armada_crypto::B256,
-    allocation_type: AllocationType,
-    signed_epoch: u64,
-) -> Eip1271Result {
-    let current = registry.current().ok_or(Eip1271Rejection::UnknownCustodian)?;
-    if selector != EIP1271_MAGIC_VALUE {
-        return Err(Eip1271Rejection::WrongSelector);
-    }
-    if digest != expected_digest {
-        return Err(Eip1271Rejection::WrongBinding);
-    }
-    if allocation_type != AllocationType::Shield {
-        return Err(Eip1271Rejection::WrongAllocationType);
-    }
-    if signed_epoch != current.epoch {
-        return Err(Eip1271Rejection::StaleEpoch { signed_epoch, current_epoch: current.epoch });
-    }
-    Ok(EIP1271_MAGIC_VALUE)
-}
 
 /// One HubCustodian-adjudicated channel: threads `core_model::step`
 /// through the contract-layer actions this matrix exercises
 /// (`depositFromNote`-funded open, yield accrual, challenge/watchtower
 /// checkpoint, cooperative or timeout `concludeAndTransferAllAssets`
-/// settlement, partial/full unshield), plus the custodian registry
-/// settlement runs its EIP-1271 verification against.
+/// settlement, partial/full unshield). Settlement's EIP-1271 verification
+/// runs through `crate::hub_custodian_rpc::HubCustodianRpcClient::
+/// verify_custodian_signature` against a real deployed custodian — this
+/// struct no longer carries a registry field; the custodian is
+/// identified by its real on-chain address, not an in-process key.
 pub struct HubCustodianChannel {
-    pub registry: HubCustodianRegistry,
     mode: ClientMode,
 }
 
@@ -143,7 +117,7 @@ impl Default for HubCustodianChannel {
 
 impl HubCustodianChannel {
     pub fn new() -> Self {
-        Self { registry: HubCustodianRegistry::default(), mode: ClientMode::Idle }
+        Self { mode: ClientMode::Idle }
     }
 
     pub fn mode(&self) -> ClientMode {
@@ -181,33 +155,6 @@ mod tests {
     #[test]
     fn eip1271_magic_value_is_the_standard_constant() {
         assert_eq!(EIP1271_MAGIC_VALUE, 0x1626_ba7e);
-    }
-
-    #[test]
-    fn verify_accepts_a_well_formed_current_epoch_signature() {
-        let mut registry = HubCustodianRegistry::default();
-        registry.rotate(CustodianGroupKey { epoch: 1, key_id: [1u8; 32] });
-        let digest = armada_crypto::deposit_binding([7u8; 32], armada_crypto::U256::from(100u64));
-        let result = verify_hub_custodian_signature(
-            &registry,
-            EIP1271_MAGIC_VALUE,
-            digest,
-            digest,
-            AllocationType::Shield,
-            1,
-        );
-        assert_eq!(result, Ok(EIP1271_MAGIC_VALUE));
-    }
-
-    #[test]
-    fn verify_rejects_a_stale_epoch_signature_after_rotation() {
-        let mut registry = HubCustodianRegistry::default();
-        registry.rotate(CustodianGroupKey { epoch: 1, key_id: [1u8; 32] });
-        registry.rotate(CustodianGroupKey { epoch: 2, key_id: [2u8; 32] });
-        let digest = armada_crypto::deposit_binding([7u8; 32], armada_crypto::U256::from(100u64));
-        let result =
-            verify_hub_custodian_signature(&registry, EIP1271_MAGIC_VALUE, digest, digest, AllocationType::Shield, 1);
-        assert_eq!(result, Err(Eip1271Rejection::StaleEpoch { signed_epoch: 1, current_epoch: 2 }));
     }
 
     #[test]

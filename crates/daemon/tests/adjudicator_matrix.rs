@@ -10,16 +10,54 @@
 //! `armada-daemon`, which integration-test binaries see automatically —
 //! see `tests/conformance.rs`'s own doc comment for the identical
 //! `core_model` reasoning).
+//!
+//! pebble arc-a67: paths 05-09 and 21 (the HubCustodian EIP-1271 paths)
+//! now drive a REAL deployed `HubCustodian.sol` on a real spawned `anvil`
+//! (`tests/support/mod.rs::Anvil`) through
+//! `armada_daemon::hub_custodian_rpc::HubCustodianRpcClient` — the
+//! synthetic integer-epoch `HubCustodianRegistry`/`CustodianGroupKey` this
+//! matrix used to drive is gone; see `crates/daemon/src/channels.rs`'s own
+//! module doc for what replaced it.
 
-use armada_crypto::{deposit_binding, U256};
-use armada_daemon::channels::{
-    AllocationType, CustodianGroupKey, Eip1271Rejection, HubCustodianChannel, HubCustodianRegistry,
-    EIP1271_MAGIC_VALUE, LEGACY_ISVALIDSIGNATURE_SELECTOR,
-};
+mod support;
+
+use armada_crypto::{deposit_binding, Address, DelegateKey, FrostGroup, U256};
+use armada_daemon::channels::{AllocationType, Eip1271Rejection, HubCustodianChannel, EIP1271_MAGIC_VALUE, LEGACY_ISVALIDSIGNATURE_SELECTOR};
 use armada_daemon::core_model::{ClientEffect, ClientEvent, ClientMode, RejectionReason};
+use armada_crypto::rand_chacha::rand_core::SeedableRng;
+use armada_crypto::rand_chacha::ChaCha20Rng;
+use support::Anvil;
 
 fn channel_id(byte: u8) -> [u8; 32] {
     [byte; 32]
+}
+
+const REVOCATION_DELAY: u64 = 60;
+
+/// Deploys a real `HubCustodian` with a real FROST group key, returning
+/// the `Anvil` (kept alive for the duration of the test), its real
+/// `FrostGroup`, and the deployed custodian address.
+fn deploy_real_custodian(seed: u64) -> (Anvil, FrostGroup, Address) {
+    let anvil = Anvil::spawn();
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    let group = FrostGroup::keygen_2_of_3(&mut rng).expect("keygen");
+    let (x, y) = group.group_key();
+    let custodian = anvil
+        .client
+        .deploy_hub_custodian(anvil.accounts[0], x, y, U256::from(REVOCATION_DELAY))
+        .expect("deploy HubCustodian");
+    (anvil, group, custodian)
+}
+
+/// Real FROST-signs and submits `execute(target, value, data)` against
+/// `custodian`'s current on-chain nonce, asserting it succeeds.
+fn execute_as_self(anvil: &Anvil, group: &FrostGroup, custodian: Address, data: &[u8], signer_ids: &[u16], rng: &mut ChaCha20Rng) {
+    let chain_id = anvil.client.chain_id().expect("eth_chainId");
+    let nonce = anvil.client.nonce(custodian).expect("nonce()");
+    let hash = armada_crypto::hub_custodian_operation_hash(chain_id, custodian, nonce, custodian, U256::ZERO, data);
+    let signature = group.sign_threshold(signer_ids, hash, rng).expect("real FROST threshold sign");
+    let receipt = anvil.client.execute(anvil.accounts[0], custodian, custodian, U256::ZERO, data, signature).expect("execute() transport");
+    assert!(receipt.status, "execute() must succeed on-chain");
 }
 
 // 1. Happy-path direct shield-funded open -> yield accrual -> cooperative
@@ -84,93 +122,117 @@ fn path_04_timeout_finalize_settles_without_a_second_dispute() {
     assert_eq!(channel.mode(), ClientMode::Shielded { balance: 201 });
 }
 
-// 5. Wrong binding digest is rejected.
+// 5. Wrong binding digest is rejected — a pure off-chain check, first in
+// the fixed-order pipeline, so it never reaches the real RPC client.
 #[test]
 fn path_05_wrong_binding_is_rejected() {
-    let mut registry = HubCustodianRegistry::default();
-    registry.rotate(CustodianGroupKey { epoch: 1, key_id: [1u8; 32] });
+    let (anvil, _group, custodian) = deploy_real_custodian(205);
     let expected = deposit_binding(channel_id(5), U256::from(1_000u64));
     let wrong = deposit_binding(channel_id(5), U256::from(999u64));
-    let result = armada_daemon::channels::verify_hub_custodian_signature(
-        &registry,
+    let result = anvil.client.verify_custodian_signature(
+        custodian,
         EIP1271_MAGIC_VALUE,
         wrong,
         expected,
         AllocationType::Shield,
-        1,
+        &[0u8; 65],
     );
     assert_eq!(result, Err(Eip1271Rejection::WrongBinding));
 }
 
-// 6. Wrong function selector is rejected.
+// 6. Wrong function selector is rejected — pure off-chain check.
 #[test]
 fn path_06_wrong_selector_is_rejected() {
-    let mut registry = HubCustodianRegistry::default();
-    registry.rotate(CustodianGroupKey { epoch: 1, key_id: [1u8; 32] });
+    let (anvil, _group, custodian) = deploy_real_custodian(206);
     let digest = deposit_binding(channel_id(6), U256::from(1_000u64));
-    let result = armada_daemon::channels::verify_hub_custodian_signature(
-        &registry,
+    let result = anvil.client.verify_custodian_signature(
+        custodian,
         LEGACY_ISVALIDSIGNATURE_SELECTOR,
         digest,
         digest,
         AllocationType::Shield,
-        1,
+        &[0u8; 65],
     );
     assert_eq!(result, Err(Eip1271Rejection::WrongSelector));
 }
 
-// 7. Wrong allocation type (not SHIELD) is rejected.
+// 7. Wrong allocation type (not SHIELD) is rejected — pure off-chain
+// check.
 #[test]
 fn path_07_wrong_allocation_type_is_rejected() {
-    let mut registry = HubCustodianRegistry::default();
-    registry.rotate(CustodianGroupKey { epoch: 1, key_id: [1u8; 32] });
+    let (anvil, _group, custodian) = deploy_real_custodian(207);
     let digest = deposit_binding(channel_id(7), U256::from(1_000u64));
-    let result = armada_daemon::channels::verify_hub_custodian_signature(
-        &registry,
+    let result = anvil.client.verify_custodian_signature(
+        custodian,
         EIP1271_MAGIC_VALUE,
         digest,
         digest,
         AllocationType::FullUnshield,
-        1,
+        &[0u8; 65],
     );
     assert_eq!(result, Err(Eip1271Rejection::WrongAllocationType));
 }
 
-// 8. Custodian group-key rotation: a signature against the CURRENT epoch
-// is accepted.
+// 8. A delegate authorized (via a real FROST `execute`) by the custodian
+// remains a VALID EIP-1271 signer even after the custodian's group key
+// is later rotated to a different real FROST group — rotation retires
+// the GROUP key, it does not silently revoke an already-authorized
+// delegate.
 #[test]
 fn path_08_custodian_group_key_rotation_valid_epoch_accepted() {
-    let mut registry = HubCustodianRegistry::default();
-    registry.rotate(CustodianGroupKey { epoch: 1, key_id: [1u8; 32] });
-    registry.rotate(CustodianGroupKey { epoch: 2, key_id: [2u8; 32] });
+    let (anvil, group, custodian) = deploy_real_custodian(208);
+    let mut rng = ChaCha20Rng::seed_from_u64(9208);
+    let delegate = DelegateKey::random(&mut rng);
+
+    let authorize_calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
+    execute_as_self(&anvil, &group, custodian, &authorize_calldata, &[1, 2], &mut rng);
+
+    let new_group = FrostGroup::keygen_2_of_3(&mut rng).expect("new FROST group keygen");
+    let (new_x, new_y) = new_group.group_key();
+    let rotate_calldata = armada_crypto::hub_custodian_abi::encode_rotate_group_key(new_x, new_y);
+    execute_as_self(&anvil, &group, custodian, &rotate_calldata, &[2, 3], &mut rng);
+
     let digest = deposit_binding(channel_id(8), U256::from(1_000u64));
-    let result = armada_daemon::channels::verify_hub_custodian_signature(
-        &registry,
+    let signature = delegate.sign_prehash(digest);
+    let result = anvil.client.verify_custodian_signature(
+        custodian,
         EIP1271_MAGIC_VALUE,
         digest,
         digest,
         AllocationType::Shield,
-        2,
+        &signature,
     );
     assert_eq!(result, Ok(EIP1271_MAGIC_VALUE));
 }
 
-// 9. A signature against a SUPERSEDED (stale) epoch is rejected.
+// 9. A delegate whose authorization was explicitly revoked (via a real
+// FROST `execute` of `revokeDelegate`, past the real on-chain
+// `revocationDelay`) is rejected — the "stale" (no longer valid) key
+// this path has always named.
 #[test]
 fn path_09_custodian_group_key_stale_epoch_is_rejected() {
-    let mut registry = HubCustodianRegistry::default();
-    registry.rotate(CustodianGroupKey { epoch: 1, key_id: [1u8; 32] });
-    registry.rotate(CustodianGroupKey { epoch: 2, key_id: [2u8; 32] });
+    let (anvil, group, custodian) = deploy_real_custodian(209);
+    let mut rng = ChaCha20Rng::seed_from_u64(9209);
+    let delegate = DelegateKey::random(&mut rng);
+
+    let authorize_calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
+    execute_as_self(&anvil, &group, custodian, &authorize_calldata, &[1, 2], &mut rng);
+
+    let revoke_calldata = armada_crypto::hub_custodian_abi::encode_revoke_delegate(delegate.address);
+    execute_as_self(&anvil, &group, custodian, &revoke_calldata, &[2, 3], &mut rng);
+    anvil.client.increase_time(REVOCATION_DELAY + 1).expect("evm_increaseTime past revocation");
+
     let digest = deposit_binding(channel_id(9), U256::from(1_000u64));
-    let result = armada_daemon::channels::verify_hub_custodian_signature(
-        &registry,
+    let signature = delegate.sign_prehash(digest);
+    let result = anvil.client.verify_custodian_signature(
+        custodian,
         EIP1271_MAGIC_VALUE,
         digest,
         digest,
         AllocationType::Shield,
-        1,
+        &signature,
     );
-    assert_eq!(result, Err(Eip1271Rejection::StaleEpoch { signed_epoch: 1, current_epoch: 2 }));
+    assert_eq!(result, Err(Eip1271Rejection::OnChainRejected));
 }
 
 // 10. Partial unshield.
@@ -286,19 +348,23 @@ fn path_20_unshield_from_idle_is_rejected() {
     assert_eq!(effect, ClientEffect::Reject { reason: RejectionReason::NoActiveChannel });
 }
 
-// 21. A custodian signature with no registered key at all (never rotated)
-// is rejected as an unknown custodian.
+// 21. A custodian address with no deployed `HubCustodian` contract at
+// all (real `eth_getCode` returns empty) is rejected as an unknown
+// custodian — a real anvil is still spun up (so `eth_getCode` is a real
+// RPC call, not skipped), but nothing is ever deployed to the address
+// checked.
 #[test]
 fn path_21_unknown_custodian_is_rejected() {
-    let registry = HubCustodianRegistry::default();
+    let anvil = Anvil::spawn();
+    let never_deployed: Address = "0x99999999999999999999999999999999999999aa".parse().expect("valid address");
     let digest = deposit_binding(channel_id(21), U256::from(1_000u64));
-    let result = armada_daemon::channels::verify_hub_custodian_signature(
-        &registry,
+    let result = anvil.client.verify_custodian_signature(
+        never_deployed,
         EIP1271_MAGIC_VALUE,
         digest,
         digest,
         AllocationType::Shield,
-        1,
+        &[0u8; 65],
     );
     assert_eq!(result, Err(Eip1271Rejection::UnknownCustodian));
 }
