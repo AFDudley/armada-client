@@ -1,0 +1,119 @@
+{
+  "id": "derived-arc-016",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a custodian validates a calldata then the custodian reports a result.\nWhat holds now? Describe the current, observed state. Running scripts/test.mjs --verify-hub-custodian-contracts produces no HubCustodian contracts and consumer spend-request verification JSON report, and apps/consumer/src/App.tsx returns empty 0x spend calldata for address 0x0000000000000000000000000000000000000001.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. Observe that scripts/test.mjs --verify-hub-custodian-contracts exits 0 with JSON fields ok=true, hub_custodian_abi_parity_ok=true, anvil_operation_hash_parity_ok=true, consumer_spend_builder_ok=true, consumer_dummy_stub_deleted_ok=true, and hermes_safe_ok=true.\nWhat constraints apply? State them in plain prose. Implement real Hermes-safe HubCustodian encoders in packages/contracts and atomically delete the dummy spend-request stub in apps/consumer/src/App.tsx:\n1. Create pure Hermes-safe packages/contracts/src/hub-custodian.ts with ZERO node:* imports and ZERO Buffer usage (use only ethers AbiCoder, Interface, keccak256, toUtf8Bytes). Export:\n   - HUB_CUSTODIAN_OPERATION_TYPEHASH = keccak256(toUtf8Bytes('HubCustodian.Operation(uint256 chainId,address custodian,uint256 nonce,address target,uint256 value,bytes32 dataHash)')) === '0x67d6fea9aa6e08ef21a16c07fc62d9091a7edfc87040bbe188db4c4828683e3f'\n   - HUB_CUSTODIAN_EXECUTE_SELECTOR ('0x661402fa'), HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR ('0x0cac139e'), HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR ('0xfa352c00'), HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR ('0xef23921e'), HUB_CUSTODIAN_OPERATION_HASH_SELECTOR ('0xc03a59f5'), EIP1271_MAGIC_VALUE ('0x1626ba7e')\n   - HubCustodianGroupSignature interface { commitmentX: bigint; commitmentY: bigint; z: bigint }\n   - hubCustodianOperationHash(chainId: bigint, custodian: `0x${string}`, nonce: bigint, target: `0x${string}`, value: bigint, data: `0x${string}`): `0x${string}` computing keccak256(abi.encode(OPERATION_TYPEHASH, chainId, custodian, nonce, target, value, keccak256(data))) matching HubCustodian.sol and crates/armada-crypto/src/hub_custodian.rs byte-for-byte\n   - encodeHubCustodianExecute(target, value, data, signature), decodeHubCustodianExecute(calldata), encodeAuthorizeDelegate(delegate), encodeRevokeDelegate(delegate), encodeRotateGroupKey(newGroupKeyX, newGroupKeyY), encodeIsValidSignature(hash, signature), and pure Hermes-safe encodeDepositBinding(channelId, expectedHeld)\n   - Construct the HubCustodian Interface from inline ABI function signatures (do NOT import ./abi.js which uses node:fs).\n2. In packages/contracts/src/abi.ts, export hubCustodianBytecode (0x-prefixed creation bytecode string loaded from abi/HubCustodian.artifact.json bytecode.object). Re-export hubCustodianBytecode and all hub-custodian.ts exports from packages/contracts/src/index.ts. Add subpath export './hub-custodian' -> { types: './dist/hub-custodian.d.ts', default: './dist/hub-custodian.js' } to packages/contracts/package.json.\n3. In packages/contracts/test/contracts.test.ts, add tests verifying all HubCustodian selectors, HUB_CUSTODIAN_OPERATION_TYPEHASH, encode/decode round-trips, and a live anvil test that deploys HubCustodian.sol from hubCustodianBytecode (using a valid secp256k1 generator point (Gx, Gy) and revocationDelay=3600) and verifies on-chain HubCustodian.operationHash(nonce, target, value, data) equals TypeScript hubCustodianOperationHash(chainId, deployedAddress, nonce, target, value, data) byte-for-byte (resolve anvil from PATH with /nix/store/*-foundry-*/bin/anvil fallback, spawn --port 0, always kill in finally).\n4. Update apps/consumer/tsconfig.json references to include { 'path': '../../packages/contracts' }. Create apps/consumer/src/spend-requests.ts (re-exported from apps/consumer/src/index.ts) importing ONLY from '../../../packages/contracts/dist/hub-custodian.js', '../../../packages/custody/dist/types.js', '../../../packages/ui/dist/index.js', and 'ethers' (ZERO node:* imports, ZERO Buffer, relative dist/*.js imports per apps/consumer/CLAUDE.md). Export DEFAULT_CONSUMER_CONTRACTS (with non-placeholder distinct addresses for pool, adjudicator, hubCustodian, chainId) and buildConsumerSpendRequest(state: WorkflowState, ctx: { delegateAddress: `0x${string}`; chainId?: bigint; nonce?: bigint; contracts?: ConsumerContractAddresses }): SpendSignRequest plus describeHubCustodianOperation(ctx) returning the operationHash and calldata for the Yield flow:\n   - for shielding: target pool address with real ABI-encoded non-0x calldata (using encodeDepositBinding / real selector)\n   - for yielding: target hubCustodian address with real HubCustodian ABI calldata (encodeAuthorizeDelegate(delegateAddress) wrapped in real hubCustodianOperationHash domain binding or encodeHubCustodianExecute) \u2014 non-0x calldata starting with a real HubCustodian selector\n   - for unshielding: target adjudicator address with real ABI-encoded non-0x calldata\n   - NEVER return to='0x0000000000000000000000000000000000000001' or data='0x'.\n5. In apps/consumer/src/App.tsx: ATOMICALLY DELETE the dummy function buildSpendRequest(): SpendSignRequest { return { to: '0x0000000000000000000000000000000000000001', data: '0x' }; } stub and replace all three dispatchWorkflowEvent callers (onConfirmShield, onConfirmYield, onConfirmUnshield) to use buildConsumerSpendRequest with the wallet's real EVM address as delegateAddress (stored in state on wallet creation). Keep ALL 16 CONSUMER_MAESTRO_LABELS verbatim in App.tsx and zero node:* / zero Buffer imports. Update apps/consumer/test/consumer.test.ts to test buildConsumerSpendRequest for shielding, yielding, and unshielding.\n6. Add --verify-hub-custodian-contracts to scripts/test.mjs (excluded from the default test sweep) that builds packages/contracts and apps/consumer, checks:\n   - hub_custodian_abi_parity_ok: all exported HubCustodian selectors and HUB_CUSTODIAN_OPERATION_TYPEHASH match packages/contracts/abi/HubCustodian.artifact.json and cast sig/keccak ground truth, and encode/decode round-trip passes\n   - anvil_operation_hash_parity_ok: spawns live anvil (reusing existing spawnAnvil/stopAnvil/rpcCall), deploys real HubCustodian.sol from hubCustodianBytecode, calls on-chain operationHash(nonce, target, value, data) and OPERATION_TYPEHASH(), and asserts exact byte-for-byte equality with TS hubCustodianOperationHash and HUB_CUSTODIAN_OPERATION_TYPEHASH (and cross-checks via cast call)\n   - consumer_spend_builder_ok: imports apps/consumer/dist/index.js and verifies buildConsumerSpendRequest returns valid non-0x ABI-encoded SpendSignRequest for shielding, yielding (matching real HubCustodian selector and targeting hubCustodian address), and unshielding\n   - consumer_dummy_stub_deleted_ok: asserts apps/consumer/src/App.tsx does NOT contain 0x0000000000000000000000000000000000000001, does NOT contain 'data: \"0x\"', and imports/calls buildConsumerSpendRequest\n   - hermes_safe_ok: asserts zero 'node:' imports and zero Buffer references in packages/contracts/src/hub-custodian.ts and every file under apps/consumer/src/\n   Prints single-line JSON {ok, hub_custodian_abi_parity_ok, anvil_operation_hash_parity_ok, consumer_spend_builder_ok, consumer_dummy_stub_deleted_ok, hermes_safe_ok} and exits 0 iff ok===true.\n   Keep --verify-ios-app-wiring, verify-mobile, --verify-contracts, and npm run check green.\n   Use scripts/test.mjs with interpreter node and args ['--verify-hub-custodian-contracts'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/contracts/src/hub-custodian.ts, packages/contracts/src/abi.ts, packages/contracts/src/index.ts, packages/contracts/package.json, packages/contracts/test/contracts.test.ts, apps/consumer/tsconfig.json, apps/consumer/src/spend-requests.ts, apps/consumer/src/index.ts, apps/consumer/src/App.tsx, apps/consumer/test/consumer.test.ts, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Use compiled HubCustodian.artifact.json ABI and creation bytecode as ground truth.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add Hermes-safe packages/contracts/src/hub-custodian.ts and apps/consumer/src/spend-requests.ts, delete dummy buildSpendRequest stub in apps/consumer/src/App.tsx.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add selector, round-trip, and live anvil HubCustodian.operationHash parity tests in contracts.test.ts and spend-request tests in consumer.test.ts.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add scripts/test.mjs --verify-hub-custodian-contracts live anvil and Hermes-safety verification gate.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Preserve all 16 CONSUMER_MAESTRO_LABELS in apps/consumer/src/App.tsx and keep --verify-ios-app-wiring, verify-mobile, --verify-contracts, and npm run check green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: AC-031 is already registered in .exophial/invariants.ir.json; this pebble enforces AC-031 in packages/contracts and apps/consumer without IR edits.",
+  "restatement": "If a custodian X1 validates a calldata then the custodian X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a custodian X1 validates a calldata then the custodian X1 reports a result."
+    }
+  ],
+  "goal": "If a custodian X1 validates a calldata then the custodian X1 reports a result.",
+  "acceptance_criteria": [
+    "If a custodian X1 validates a calldata then the custodian X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a custodian X1 validates a calldata then the custodian X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a custodian X1 validates a calldata then the custodian X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a custodian X1 validates a calldata then the custodian X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "hub_custodian_abi_parity_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "anvil_operation_hash_parity_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "consumer_spend_builder_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "consumer_dummy_stub_deleted_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "hermes_safe_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-hub-custodian-contracts"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "acceptance": "Use compiled HubCustodian.artifact.json ABI and creation bytecode as ground truth.",
+      "form": "work",
+      "phase": "stratum_0"
+    },
+    {
+      "acceptance": "Add Hermes-safe packages/contracts/src/hub-custodian.ts and apps/consumer/src/spend-requests.ts, delete dummy buildSpendRequest stub in apps/consumer/src/App.tsx.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Add selector, round-trip, and live anvil HubCustodian.operationHash parity tests in contracts.test.ts and spend-request tests in consumer.test.ts.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Add scripts/test.mjs --verify-hub-custodian-contracts live anvil and Hermes-safety verification gate.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Preserve all 16 CONSUMER_MAESTRO_LABELS in apps/consumer/src/App.tsx and keep --verify-ios-app-wiring, verify-mobile, --verify-contracts, and npm run check green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_6",
+      "reason": "AC-031 is already registered in .exophial/invariants.ir.json; this pebble enforces AC-031 in packages/contracts and apps/consumer without IR edits."
+    }
+  ],
+  "invariant_ids": [
+    "AC-031"
+  ]
+}
