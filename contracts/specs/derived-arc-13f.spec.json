@@ -1,0 +1,203 @@
+{
+  "id": "derived-arc-13f",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry verifies a manifest.\nWhat holds now? Describe the current, observed state. The invariant registry contains only 32 records (AC-000 through AC-031) and omits MetaLeX invariants AC-036 through AC-038 extending AC-000, the Lean formal specification contains no MetaLeX engagement or persona state machine, and the configuration loader does not read MetaLeX contract addresses from a fixturenet deployment manifest.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The registry verification output reports ok equal to true, count equal to 35, root_id equal to AC-000, and drift_count equal to 0 as JSON; the core-model verification output reports ok equal to true, zero_sorry equal to true, emitter_drift_ok equal to true, and metalex_conformance_ok equal to true; and the config verification output reports ok equal to true and metalex_manifest_ok equal to true.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-registry returning JSON {ok:true, count:35, root_id:'AC-000', drift_count:0} (exit 0); also verify node scripts/test.mjs --verify-core-model and node scripts/test.mjs --verify-config. Invariant-first MetaLeX foundation extending AC-000 (leaving AC-032..AC-035 reserved for docs/v2-roadmap.md): (1) Add 3 records to .exophial/invariants.ir.json: AC-036 (parent AC-000, rung proof, proof_ref null, module docs/SPEC.md, stage phase-3) for EngagementKind.ephemeral monotonic non-reuse and durable persona disjointness in lean/ArmadaClient/Spec/MetaLeX.lean emitted to crates/core-model; AC-037 (parent AC-036, rung construction, proof_ref null, module docs/SPEC.md, stage phase-3) for HKDF-SHA-256 engagement key derivation (salt armada-metalex, info engagement/ || uint32(index)) inside forbid(unsafe_code) crates/armada-crypto with Zeroizing buffers and zero JS-heap raw keys; AC-038 (parent AC-036, rung check, proof_ref null, module docs/SPEC.md, stage phase-3) for strict inbound funding provenance (PrivacyPool, relayer, or armada-nitro hub) and outbound return strictly to 0zk. (2) Regenerate packages/invariants/src/invariants_gen.ts via exophial refine --ir-path .exophial/invariants.ir.json --emit-dir packages/invariants/src --targets typescript, stamp source_target=npm:@armada-client/core and provenance_sha256, and update packages/invariants/test/invariants.test.ts and scripts/test.mjs (EXPECTED_COUNT=35). (3) Add lean/ArmadaClient/Spec/MetaLeX.lean with closed PersonaKind, EngagementKind, EngagementState, EngagementEvent, EngagementEffect ADTs, total step transition, and zero-sorry non-reuse and provenance theorems; emit deterministically via scripts/emit_core_model.py into crates/core-model/src/generated.rs with --check drift verification and Lean-vs-Rust differential conformance traces. (4) Extend packages/config and scripts/config-from-manifest.mjs to parse optional metalex contract addresses (cyberAgreementRegistry, roundManager, dealManager) from the armada-nitro deployment manifest plus Ethereum mainnet/Sepolia defaults (CyberAgreementRegistry 0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134). Use scripts/test.mjs with interpreter node and args ['--verify-registry'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) .exophial/invariants.ir.json, packages/invariants/, lean/ArmadaClient/Spec/MetaLeX.lean, scripts/emit_core_model.py, crates/core-model/, packages/config/, scripts/config-from-manifest.mjs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing registry, invariant, core-model, and manifest vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Regenerate strict InvariantId union with AC-036..AC-038 and add typed MetaLeX config fields.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add AC-036..AC-038 to .exophial/invariants.ir.json and prove non-reuse and provenance theorems in lean/ArmadaClient/Spec/MetaLeX.lean.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse and validate MetaLeX manifest addresses strictly at the packages/config edge.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce scripts/emit_core_model.py --check, lake build, cargo test, and tsc -b.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify --verify-registry (count=35, drift_count=0), --verify-core-model, --verify-config, and npm run check pass.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)",
+    "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #2)",
+    "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #3)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)"
+    },
+    {
+      "id": "c2",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #2)"
+    },
+    {
+      "id": "c3",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #3)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "count",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 35
+        },
+        {
+          "field": "root_id",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": "AC-000"
+        },
+        {
+          "field": "drift_count",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-registry"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    },
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #2)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. via behavior check #2",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "zero_sorry",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "emitter_drift_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "metalex_conformance_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-core-model"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c2"
+    },
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #3)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. via behavior check #3",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "metalex_manifest_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-config"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c3"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing registry, invariant, core-model, and manifest vocabulary."
+    },
+    {
+      "acceptance": "Regenerate strict InvariantId union with AC-036..AC-038 and add typed MetaLeX config fields.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Add AC-036..AC-038 to .exophial/invariants.ir.json and prove non-reuse and provenance theorems in lean/ArmadaClient/Spec/MetaLeX.lean.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse and validate MetaLeX manifest addresses strictly at the packages/config edge.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Enforce scripts/emit_core_model.py --check, lake build, cargo test, and tsc -b.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify --verify-registry (count=35, drift_count=0), --verify-core-model, --verify-config, and npm run check pass.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000"
+  ]
+}
