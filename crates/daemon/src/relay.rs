@@ -51,15 +51,23 @@ pub(crate) const POOL: &str = "0x0000000000000000000000000000000000000001";
 pub(crate) const ADJUDICATOR: &str = "0x0000000000000000000000000000000000000003";
 pub(crate) const DEFAULT_BROADCASTER_ADDRESS: &str = "0x000000000000000000000000000000000000000b";
 const TRANSACT_SELECTOR: &str = "0x407ae1b2";
+/// Upstream `@armada/sdk` (`armada-poc` `origin/main`) 7-field `BoundParams`
+/// `PrivacyPool.transact` and `PrivacyPool.atomicCrossChainUnshield` selectors.
+const TRANSACT_V2_SELECTOR: &str = "0xd8ae136a";
+const ATOMIC_XCHAIN_UNSHIELD_SELECTOR: &str = "0x2bcba06a";
 const SHIELD_SELECTOR: &str = "0xcd6a3d7f";
+const CROSS_CHAIN_SHIELD_SELECTOR: &str = "0x14c8fff7";
+const CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR: &str = "0xd001da95";
 const DEPOSIT_FROM_NOTE_SELECTOR: &str = "0x10a87540";
 /// `GaslessShieldWrapper.gaslessShield` (hub) — only legal on
 /// `RelayConfig::gasless_wrapper` when configured.
 const GASLESS_SHIELD_SELECTOR: &str = "0x6e53fbcb";
 /// `ArmadaYieldAdapter.lendAndShield`/`redeemAndShield` (hub) — only legal
-/// on `RelayConfig::yield_adapter` when configured.
+/// on `RelayConfig::yield_adapter` when configured (fork + upstream `@armada/sdk`).
 const LEND_AND_SHIELD_SELECTOR: &str = "0x11dd9dcf";
+const LEND_AND_SHIELD_V2_SELECTOR: &str = "0xf2987ad1";
 const REDEEM_AND_SHIELD_SELECTOR: &str = "0x4ad454fa";
+const REDEEM_AND_SHIELD_V2_SELECTOR: &str = "0x7e220759";
 /// `GaslessShieldWrapperClient.gaslessCrossChainShield` — only legal on a
 /// configured `ClientChainConfig::gasless_wrapper_client`.
 const GASLESS_CROSS_CHAIN_SHIELD_SELECTOR: &str = "0xd34e1968";
@@ -187,7 +195,12 @@ fn is_known_chain(config: &RelayConfig, chain_id: u64) -> bool {
 fn allowed_selectors(config: &RelayConfig, chain_id: u64, to_lower: &str) -> Option<&'static [&'static str]> {
     if chain_id == config.chain_id {
         if to_lower == config.pool.to_lowercase() {
-            return Some(&[TRANSACT_SELECTOR, SHIELD_SELECTOR]);
+            return Some(&[
+                TRANSACT_SELECTOR,
+                TRANSACT_V2_SELECTOR,
+                ATOMIC_XCHAIN_UNSHIELD_SELECTOR,
+                SHIELD_SELECTOR,
+            ]);
         }
         if to_lower == config.adjudicator.to_lowercase() {
             return Some(&[DEPOSIT_FROM_NOTE_SELECTOR]);
@@ -199,7 +212,12 @@ fn allowed_selectors(config: &RelayConfig, chain_id: u64, to_lower: &str) -> Opt
         }
         if let Some(yield_adapter) = &config.yield_adapter {
             if to_lower == yield_adapter.to_lowercase() {
-                return Some(&[LEND_AND_SHIELD_SELECTOR, REDEEM_AND_SHIELD_SELECTOR]);
+                return Some(&[
+                    LEND_AND_SHIELD_SELECTOR,
+                    LEND_AND_SHIELD_V2_SELECTOR,
+                    REDEEM_AND_SHIELD_SELECTOR,
+                    REDEEM_AND_SHIELD_V2_SELECTOR,
+                ]);
             }
         }
         return None;
@@ -207,7 +225,13 @@ fn allowed_selectors(config: &RelayConfig, chain_id: u64, to_lower: &str) -> Opt
 
     let client = config.client_chains.iter().find(|c| c.chain_id == chain_id)?;
     if to_lower == client.pool.to_lowercase() {
-        return Some(&[TRANSACT_SELECTOR, SHIELD_SELECTOR]);
+        return Some(&[
+            TRANSACT_SELECTOR,
+            TRANSACT_V2_SELECTOR,
+            SHIELD_SELECTOR,
+            CROSS_CHAIN_SHIELD_SELECTOR,
+            CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR,
+        ]);
     }
     if to_lower == client.gasless_wrapper_client.to_lowercase() {
         return Some(&[GASLESS_CROSS_CHAIN_SHIELD_SELECTOR]);
