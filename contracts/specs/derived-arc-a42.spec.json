@@ -1,0 +1,119 @@
+{
+  "id": "derived-arc-a42",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a spend-signer encodes a calldata then the spend-signer verifies a proof.\nWhat holds now? Describe the current, observed state. The native cryptography crate contains no MetaLeX EIP-712 typed-data digest builders for CyberAgreementRegistry SignatureData or VoidSignatureData, dynamic-domain officer signatures, RicardianTripler raw digests, Gnosis Safe SafeTx, EIP-2612 permits, or ArmadaGaslessShield ShieldIntent.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The MetaLeX digest verification output reports ok equal to true, cybersign_domain_separator_ok equal to true, signaturedata_typehash_ok equal to true, void_digest_ok equal to true, permit_and_shield_intent_ok equal to true, and cast_parity_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-metalex-digests returning single-line JSON {ok, cybersign_domain_separator_ok, signaturedata_typehash_ok, void_digest_ok, permit_and_shield_intent_ok, cast_parity_ok} (exit 0 iff ok===true). Implement pure forbid(unsafe_code) digest builders in crates/armada-crypto/src/metalex_eip712.rs (re-exported from crates/armada-crypto/src/lib.rs so this chunk has zero file-merge conflict with parallel M2's metalex/ directory) using alloy-primitives: (1) CyberAgreementRegistry EIP-712 domain (name CyberAgreementRegistry, version 1, chainId, verifyingContract) pinned against Ethereum mainnet ground truth: DOMAIN_SEPARATOR() == 0x2449d9cb31bee23a0bc07db884e744da4fdb3d6614e0811a30fb96d3b874a4f4 (for chainId=1, verifyingContract=0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134) and SIGNATUREDATA_TYPEHASH() == 0xe37d17c3ab7740aee31093101f9d27d139a5c3b35324b266efe5d085d6486f05 (element-by-element _hashStringArray), plus VoidSignatureData(bytes32 contractId,address party). (2) Dynamic-domain EIP-712 builder for RoundManager/DealManager officer signatures, raw keccak256(abi.encode(details)) for RicardianTripler adoption, Gnosis Safe EIP-712 SafeTx, EIP-2612 Permit, and ArmadaGaslessShield v1 ShieldIntent (domain name ArmadaGaslessShield, version 1, matching armada-sdk/src/tx/gasless-shield.ts). (3) Cross-check typehashes and domain separators against cast keccak in scripts/test.mjs --verify-metalex-digests (excluded from default sweep). Use scripts/test.mjs with interpreter node and args ['--verify-metalex-digests'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/armada-crypto/src/metalex_eip712.rs, crates/armada-crypto/src/lib.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing calldata, proof, and spend-signer vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define strongly-typed MetaLeX EIP-712 and digest structs in crates/armada-crypto/src/metalex_eip712.rs.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Pin CyberAgreementRegistry DOMAIN_SEPARATOR and SIGNATUREDATA_TYPEHASH to live Ethereum ground truth.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate domain parameters and typed fields strictly before hashing.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test (forbid(unsafe_code)) and npm run build green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-metalex-digests exits 0 with cast_parity_ok=true and npm run check passes.",
+  "restatement": "If a spend-signer X1 encodes a calldata then the spend-signer X1 verifies a proof.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a spend-signer X1 encodes a calldata then the spend-signer X1 verifies a proof."
+    }
+  ],
+  "goal": "If a spend-signer X1 encodes a calldata then the spend-signer X1 verifies a proof.",
+  "acceptance_criteria": [
+    "If a spend-signer X1 encodes a calldata then the spend-signer X1 verifies a proof. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a spend-signer X1 encodes a calldata then the spend-signer X1 verifies a proof. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a spend-signer X1 encodes a calldata then the spend-signer X1 verifies a proof. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a spend-signer X1 encodes a calldata then the spend-signer X1 verifies a proof. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cybersign_domain_separator_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "signaturedata_typehash_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "void_digest_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "permit_and_shield_intent_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cast_parity_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-metalex-digests"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing calldata, proof, and spend-signer vocabulary."
+    },
+    {
+      "acceptance": "Define strongly-typed MetaLeX EIP-712 and digest structs in crates/armada-crypto/src/metalex_eip712.rs.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Pin CyberAgreementRegistry DOMAIN_SEPARATOR and SIGNATUREDATA_TYPEHASH to live Ethereum ground truth.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate domain parameters and typed fields strictly before hashing.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test (forbid(unsafe_code)) and npm run build green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-metalex-digests exits 0 with cast_parity_ok=true and npm run check passes.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-037"
+  ]
+}
