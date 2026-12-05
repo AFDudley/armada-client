@@ -1,0 +1,120 @@
+{
+  "id": "derived-arc-2f0",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a relayer validates a calldata then the relayer relays a calldata.\nWhat holds now? Describe the current, observed state. The daemon relayer allows only transact and depositFromNote selectors on POST /relay, rejects gaslessShield calldata, and provides no POST /relay/metalex endpoint or MetaLeX selector allow-list.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The MetaLeX relayer verification output reports ok equal to true, disabled_by_default_ok equal to true, metalex_selector_allowlist_ok equal to true, disallowed_selector_rejected_ok equal to true, gasless_shield_selector_ok equal to true, and evm_broadcast_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-metalex-relay returning single-line JSON {ok, disabled_by_default_ok, metalex_selector_allowlist_ok, disallowed_selector_rejected_ok, gasless_shield_selector_ok, evm_broadcast_ok} (exit 0 iff ok===true). Build directly on arc-28e's RelayConfig and EvmBroadcast in crates/daemon/src/relay.rs (zero new crates): (1) Add GASLESS_SHIELD_SELECTOR ('0x6e53fbcb') and optional --gasless-shield-wrapper <addr> (defaulting to a distinct configured address in RelayConfig) to POST /relay's target/selector allow-list. (2) Add POST /relay/metalex in crates/daemon/src/server.rs and crates/daemon/src/relay.rs, gated strictly behind AppState.relayer_enabled (returning 403 relayer_disabled when --enable-relayer is absent per AC-009), reusing EvmBroadcast for real JSON-RPC eth_sendTransaction broadcast when --evm-rpc-url and --relayer-sender are set. (3) Enforce repeatable --metalex-target <addr> allow-list (defaulting to CyberAgreementRegistry 0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134) and exact 4-byte MetaLeX selector allow-list computed from canonical signatures (signContractFor, voidContractFor, LeXscroW execute() 0x61461954 and depositTokensWithPermit, RicardianTripler adoptBORGParticipationAgreementWithSignature, Gnosis Safe execTransaction 0x6a761202), failing closed with INVALID_TARGET (400) or INVALID_DATA (400) on disallowed targets or unknown selectors. (4) Add --verify-metalex-relay to scripts/test.mjs (excluded from default sweep) exercising cargo test plus live HTTP against compiled armada-daemon (with and without --enable-relayer, plus live broadcast against the existing TCP JSON-RPC mock or anvil). Keep --verify-interface-relayer, --verify-stage1-unified, and npm run check green. Use scripts/test.mjs with interpreter node and args ['--verify-metalex-relay'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/relay.rs, crates/daemon/src/server.rs, crates/daemon/src/lib.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing relayer and calldata vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed MetaLeX allow-list fields to RelayConfig and /relay/metalex handler.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Preserve AC-009 disabled-by-default and AC-012/AC-038 fail-closed target and selector allow-listing.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate chain_id, MetaLeX target allow-list, and 4-byte selector at the HTTP boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test and npm run build green with zero new crates.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-metalex-relay and --verify-interface-relayer both pass.",
+  "restatement": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2."
+    }
+  ],
+  "goal": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2.",
+  "acceptance_criteria": [
+    "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "disabled_by_default_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "metalex_selector_allowlist_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "disallowed_selector_rejected_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "gasless_shield_selector_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "evm_broadcast_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-metalex-relay"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing relayer and calldata vocabulary."
+    },
+    {
+      "acceptance": "Add typed MetaLeX allow-list fields to RelayConfig and /relay/metalex handler.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Preserve AC-009 disabled-by-default and AC-012/AC-038 fail-closed target and selector allow-listing.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate chain_id, MetaLeX target allow-list, and 4-byte selector at the HTTP boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test and npm run build green with zero new crates.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-metalex-relay and --verify-interface-relayer both pass.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-009",
+    "AC-038"
+  ]
+}
