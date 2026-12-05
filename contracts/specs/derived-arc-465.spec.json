@@ -1,0 +1,90 @@
+{
+  "id": "derived-arc-465",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon decodes a nullifier then the daemon persists the nullifier.\nWhat holds now? Describe the current, observed state. When connected to an EVM node, armada-daemon never polls new blocks for pool or adjudicator events; /v2/quick-sync/:chainId returns empty arrays with syncedThroughBlock 0 unless blocks are pushed manually, and on-chain ChallengeRegistered events never trigger watchtower responses.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The live poller verification output reports passed equal to true after confirming that on-chain Shield, Transact, Nullified, and Unshield events emitted by a pool contract appear automatically in GET /v2/quick-sync/:chainId matching schemaVersion 1 with exact leaf commitment hashes, and on-chain ChallengeRegistered events trigger autonomous watchtower responses in GET /watchtower/responses.\nWhat constraints apply? State them in plain prose. Use scripts/test.mjs with interpreter node and args [\"--verify-evm-poller\"] as the behavior oracle with timeout_seconds 180 (run cargo test --manifest-path crates/daemon/Cargo.toml --test evm_poller plus live HTTP checks against the compiled armada-daemon binary; exclude --verify-evm-poller in the final default-runner if-condition of scripts/test.mjs). Zero new Cargo crates (offline Nix cargoVendor), preserve #![forbid(unsafe_code)], keep 100% compatibility with all existing tests (--verify-interface-quicksync, --verify-interface-relayer, --verify-daemon, --verify-stage1-rust, cargo test).\n\nExact requirements:\n1. CLI flags in crates/daemon/src/main.rs & Config in crates/daemon/src/lib.rs:\n   - --poll-interval-ms <u64> (optional, default 1000 when --evm-rpc-url is configured; 0 disables background polling)\n   - --deploy-block <u64> (optional, default 0: initial block height from which the background poller starts scanning when chain_sync has no prior row)\n   - Background poller starts automatically in lib.rs::run when --evm-rpc-url is set and poll_interval_ms > 0 (runs in a std::thread checking the shared shutdown AtomicBool).\n2. Raw EVM log RPC & ABI decoding (crates/daemon/src/hub_custodian_rpc.rs + crates/daemon/src/watcher.rs):\n   - Add get_logs(address, from_block, to_block, topics) and get_block_by_number(num) helpers to HubCustodianRpcClient returning raw EVM logs (address, topics, data, block_number, block_hash, transaction_hash, log_index).\n   - Poll configured --pool (when non-default or explicitly passed) and --adjudicator (when non-default or explicitly passed) in bounded chunks (e.g. max 2000 blocks per eth_getLogs call) from max(deploy_block, synced_through_block + 1) up to eth_blockNumber(), updating chain_sync.synced_through_block cleanly even when a range has zero logs.\n   - Exact Solidity event topic0 hashes to decode from --pool:\n     * Shield: 0x3a5b9dc26075a3801a6ddccf95fec485bb7500a91b44cec1add984c21ee6db3b\n       ABI: Shield(uint256 treeNumber, uint256 startPosition, (bytes32 npk, (uint8 tokenType, address tokenAddress, uint256 tokenSubID) token, uint120 value)[] commitments, (bytes32[3] encryptedBundle, bytes32 shieldKey)[] shieldCiphertext, uint256[] fees)\n       Expand each commitment i into an @armada/sdk WireShieldCommitment JSON object:\n       { \"tree\": u64, \"position\": startPosition + i, \"blockNumber\": u64, \"txid\": \"0x...\", \"hash\": \"<64 lowercase hex no-0x>\", \"npk\": \"<64 hex no-0x>\", \"tokenData\": { \"tokenType\": u8, \"tokenAddress\": \"0x<40 lowercase hex>\", \"tokenSubID\": \"<decimal string>\" }, \"value\": \"<decimal string>\", \"encryptedBundle\": [\"<64 hex no-0x>\", \"<64 hex no-0x>\", \"<64 hex no-0x>\"], \"shieldKey\": \"<64 hex no-0x>\", \"fee\": \"<decimal string if fees[i] present>\" }\n       Compute hash = poseidon3(npk, tokenHash, value) where for tokenType==0 (ERC20) tokenHash = uint256(uint160(tokenAddress)) and otherwise keccak256(abi.encode(tokenData)) % SNARK_SCALAR_FIELD.\n     * Transact: 0x56a618cda1e34057b7f849a5792f6c8587a2dbe11c83d0254e72cb3daffda7d1\n       ABI: Transact(uint256 treeNumber, uint256 startPosition, bytes32[] hash, (bytes32[4] ciphertext, bytes32 blindedSenderViewingKey, bytes32 blindedReceiverViewingKey, bytes annotationData, bytes memo)[] ciphertext)\n       Expand each i into WireTransactCommitment:\n       { \"tree\": u64, \"position\": startPosition + i, \"blockNumber\": u64, \"txid\": \"0x...\", \"hash\": \"<64 hex no-0x>\", \"ciphertext\": { \"ciphertext\": [\"<64 hex no-0x>\"; 4], \"blindedSenderViewingKey\": \"<64 hex no-0x>\", \"blindedReceiverViewingKey\": \"<64 hex no-0x>\", \"memo\": \"<hex no-0x>\", \"annotationData\": \"<hex no-0x>\" } }\n     * Nullified: 0x781745c57906dc2f175fec80a9c691744c91c48a34a83672c41c2604774eb11f\n       ABI: Nullified(uint16 treeNumber, bytes32[] nullifier)\n       Expand each nullifier n into WireNullifier:\n       { \"tree\": u64, \"nullifier\": \"<decimal uint256 string>\", \"blockNumber\": u64, \"txid\": \"0x...\" }\n     * Unshield: 0xd93cf895c7d5b2cd7dc7a098b678b3089f37d91f48d9b83a0800a91cbdf05284\n       ABI: Unshield(address to, (uint8 tokenType, address tokenAddress, uint256 tokenSubID) token, uint256 amount, uint256 fee)\n       Emit WireUnshield:\n       { \"to\": \"0x<40 lowercase hex>\", \"tokenData\": { \"tokenType\": u8, \"tokenAddress\": \"0x<40 lowercase hex>\", \"tokenSubID\": \"<decimal string>\" }, \"amount\": \"<decimal string>\", \"fee\": \"<decimal string>\", \"blockNumber\": u64, \"txid\": \"0x...\" }\n   - Support storing a JSON array of expanded wire items per (chain_id, block_number, log_index) in pool_event.data_json AND flattening arrays in get_quick_sync while preserving single-object backward compatibility for existing ingest_block tests!\n   - Exact Solidity event topic0 hash to decode from --adjudicator:\n     * ChallengeRegistered: 0x0aa12461ee6c137332989aa12cec79f4772ab2c1a8732a382aada7e9f3ec9d34\n       Decode candidate.variablePart.turnNum from ABI data and replay through apply_challenge_registered(state, challenge_turn), persisting any emitted SubmitCheckpoint into watchtower_response (deduped by block_hash/block_number so restarts or re-polls never duplicate responses).\n3. Pure-Rust BN254 circomlib PoseidonT4 (crates/daemon/src/poseidon.rs):\n   - Implement standard circomlib BN254 Poseidon (t=4, nInputs=3, nRoundsF=8, nRoundsP=56, x^5 S-box, p = 21888242871839275222246405745257275088548364400416034343698204186575808495617) using alloy_primitives::U256 with ZERO new crates.\n   - Unit test MUST assert BOTH exact @armada/sdk known-answer vectors:\n     * poseidon3(0, 0, 0) == 0x0bc188d27dcceadc1dcfb6af0a7af08fe2864eecec96c5ae7cee6db31ba599aa\n     * poseidon3(1, 0x5fbdb2315678afecb367f032d93f642f64180aa3, 1000000) == 0x09dfe038a8e24ca7e324730f864faa87bf078140b8eab5425755e9839ef5418f\n4. Tests & Oracle:\n   - Add crates/daemon/tests/evm_poller.rs testing: PoseidonT4 KAT vectors, ABI decoding of real-layout Shield/Transact/Nullified/Unshield + ChallengeRegistered logs, background poller against a mock TCP JSON-RPC server populating GET /v2/quick-sync/:chainId (conforming to @armada/sdk QuickSyncResponse) and GET /watchtower/responses autonomously.\n   - Add --verify-evm-poller to scripts/test.mjs running cargo test --manifest-path crates/daemon/Cargo.toml --test evm_poller and live daemon verification, outputting JSON {\"passed\": true, ...}.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/lib.rs, crates/daemon/src/main.rs, crates/daemon/src/watcher.rs, crates/daemon/src/hub_custodian_rpc.rs, crates/daemon/src/poseidon.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: uses-existing-watcher-vocabulary\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: typed-decoded-pool-and-challenge-events\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: extends-existing-persistence-invariants\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: abi-decoding-and-rpc-log-poller\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: rust-typechecked-crate\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: verify-evm-poller-passes",
+  "restatement": "If a daemon X1 decodes a nullifier X2 then the daemon X1 persists the nullifier X2.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 decodes a nullifier X2 then the daemon X1 persists the nullifier X2."
+    }
+  ],
+  "goal": "If a daemon X1 decodes a nullifier X2 then the daemon X1 persists the nullifier X2.",
+  "acceptance_criteria": [
+    "If a daemon X1 decodes a nullifier X2 then the daemon X1 persists the nullifier X2. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 decodes a nullifier X2 then the daemon X1 persists the nullifier X2. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 decodes a nullifier X2 then the daemon X1 persists the nullifier X2. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 decodes a nullifier X2 then the daemon X1 persists the nullifier X2. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "passed",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-evm-poller"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "uses-existing-watcher-vocabulary"
+    },
+    {
+      "acceptance": "typed-decoded-pool-and-challenge-events",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "extends-existing-persistence-invariants"
+    },
+    {
+      "acceptance": "abi-decoding-and-rpc-log-poller",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_5",
+      "reason": "rust-typechecked-crate"
+    },
+    {
+      "acceptance": "verify-evm-poller-passes",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-001",
+    "AC-007"
+  ]
+}

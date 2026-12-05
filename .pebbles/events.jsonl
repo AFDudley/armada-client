@@ -682,3 +682,4 @@
 {"type":"comment","timestamp":"2026-12-05T17:27:49.297469Z","issue_id":"arc-1c5","payload":{"body":"spec: contracts/specs/derived-arc-1c5.spec.json"}}
 {"type":"comment","timestamp":"2026-12-05T17:27:49.302905Z","issue_id":"arc-1c5","payload":{"body":"specify-output: contracts/specs/derived-arc-1c5.spec.json 44ebf7b8e2c8af323734e80cf84b7ab1200ed5024312fe704574396d447ac96e","sha256":"44ebf7b8e2c8af323734e80cf84b7ab1200ed5024312fe704574396d447ac96e","spec_rel":"contracts/specs/derived-arc-1c5.spec.json","verdict_kind":"specify_output"}}
 {"type":"comment","timestamp":"2026-12-05T17:27:49.308422Z","issue_id":"arc-1c5","payload":{"body":"intake-status: complete"}}
+{"type":"comment","timestamp":"2026-12-05T17:27:51.237193Z","issue_id":"arc-1c5","payload":{"base_sha":"b79772cb7a07b6396a9e4feec0924a2923142b4f","body":"base-sha: b79772cb7a07b6396a9e4feec0924a2923142b4f c805a43b579f7","claim_id":"c805a43b579f7","verdict_kind":"base_sha"}}
