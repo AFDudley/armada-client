@@ -1,0 +1,114 @@
+{
+  "id": "derived-arc-bbe",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon persists a config then the daemon verifies an encrypted-backup.\nWhat holds now? Describe the current, observed state. The native cryptography crate provides only raw 32-byte engagement HKDF bytes without durable persona derivation, secp256k1 Ethereum address derivation, or ECDSA digest signing. The daemon SQLite store has no encrypted engagement registry table and no backup export or restore parity for engagement indices.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The MetaLeX key and registry verification output reports ok equal to true, persona_kdf_disjoint_ok equal to true, k256_signer_ecrecover_ok equal to true, sqlite_restart_persistence_ok equal to true, and backup_roundtrip_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-metalex-keys returning single-line JSON {ok, persona_kdf_disjoint_ok, k256_signer_ecrecover_ok, sqlite_restart_persistence_ok, backup_roundtrip_ok} (exit 0 iff ok===true). Enforce AC-036 and AC-037 inside forbid(unsafe_code) Rust: (1) Extend crates/armada-crypto with crates/armada-crypto/src/metalex/ (mod.rs, kdf.rs, signer.rs), reusing existing kdf::derive_engagement_key and primitives::{hkdf_extract_sha256, hkdf_expand_sha256}: add durable persona KDF derive_persona_key(root_secret, persona_tag, index) (salt 'armada-metalex', info 'persona/' || tag || '/' || be32(index)) disjoint from ephemeral engagement keys and derive_wallet_id; reduce 32-byte key material to a valid secp256k1 k256::SecretKey wrapped in Zeroizing and compute EIP-55 Ethereum Address via keccak256(uncompressed_pubkey[1..65])[12..32]. (2) Add pure k256 ECDSA signing over 32-byte digests (sign_raw_digest, sign_eip191_personal, sign_eip712_digest) returning 65-byte (r, s, v) with low-s normalization and Ethereum v in {27, 28}, verified by ecrecover round-trip tests and known-answer vectors. Zero raw keys cross into JS/TS. (3) Extend crates/daemon/src/store.rs with SQLite WAL table metalex_engagement (idx, kind, persona, address_hex, encrypted_meta_blob, foreign-keyed ON DELETE CASCADE) persisting across daemon restarts (AC-007), cleared on wipe (AC-016), and round-tripping through BackupBlob AES-256-GCM (AC-019, AC-020) via store helper APIs. (4) Add --verify-metalex-keys to scripts/test.mjs (excluded from default sweep so npm run check stays green). Use scripts/test.mjs with interpreter node and args ['--verify-metalex-keys'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/armada-crypto/src/metalex/, crates/armada-crypto/src/lib.rs, crates/daemon/src/store.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing daemon, encrypted-backup, and invariant vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed MetaLeX engagement/persona KDF and k256 signer types in crates/armada-crypto/src/metalex/.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-036 disjointness and AC-037 Zeroizing secp256k1 derivation and signing.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate engagement indices, persona tags, and encrypted SQLite rows strictly at the store boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test (forbid(unsafe_code)) and npm run build green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-metalex-keys exits 0 with all JSON checks true and npm run check passes.",
+  "restatement": "If a daemon X1 persists a config then the daemon X1 verifies an encrypted-backup.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 persists a config then the daemon X1 verifies an encrypted-backup."
+    }
+  ],
+  "goal": "If a daemon X1 persists a config then the daemon X1 verifies an encrypted-backup.",
+  "acceptance_criteria": [
+    "If a daemon X1 persists a config then the daemon X1 verifies an encrypted-backup. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 persists a config then the daemon X1 verifies an encrypted-backup. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 persists a config then the daemon X1 verifies an encrypted-backup. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 persists a config then the daemon X1 verifies an encrypted-backup. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "persona_kdf_disjoint_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "k256_signer_ecrecover_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "sqlite_restart_persistence_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "backup_roundtrip_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-metalex-keys"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing daemon, encrypted-backup, and invariant vocabulary."
+    },
+    {
+      "acceptance": "Add typed MetaLeX engagement/persona KDF and k256 signer types in crates/armada-crypto/src/metalex/.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-036 disjointness and AC-037 Zeroizing secp256k1 derivation and signing.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate engagement indices, persona tags, and encrypted SQLite rows strictly at the store boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test (forbid(unsafe_code)) and npm run build green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-metalex-keys exits 0 with all JSON checks true and npm run check passes.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-037",
+    "AC-036"
+  ]
+}
