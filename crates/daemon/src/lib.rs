@@ -86,6 +86,20 @@ pub struct Config {
     /// Pebble arc-465: initial block height from which the background
     /// poller starts scanning when `chain_sync` has no prior row.
     pub deploy_block: u64,
+    /// Pebble arc-1c5: optional hub `GaslessShieldWrapper` address —
+    /// `None` means `gaslessShield` calldata is rejected `INVALID_TARGET`
+    /// on every target (no gasless-wrapper target is configured at all).
+    pub gasless_wrapper: Option<String>,
+    /// Pebble arc-1c5: optional hub `ArmadaYieldAdapter` address —
+    /// `None` means `lendAndShield`/`redeemAndShield` calldata is
+    /// rejected `INVALID_TARGET` on every target.
+    pub yield_adapter: Option<String>,
+    /// Pebble arc-1c5: zero or more configured client chains, each with
+    /// its own RPC connection, pool target, and
+    /// `GaslessShieldWrapperClient` target — see
+    /// `relay::ClientChainConfig` for the exact shape and
+    /// `main.rs`/`parse_args` for the `--client-chain` CLI grammar.
+    pub client_chains: Vec<relay::ClientChainConfig>,
 }
 
 #[derive(Debug)]
@@ -117,6 +131,9 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut relayer_sender: Option<String> = None;
     let mut poll_interval_ms: Option<u64> = None;
     let mut deploy_block: u64 = 0;
+    let mut gasless_wrapper: Option<String> = None;
+    let mut yield_adapter: Option<String> = None;
+    let mut client_chains: Vec<relay::ClientChainConfig> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -193,6 +210,40 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                     .map_err(|e| CliError(format!("--deploy-block: invalid u64 '{value}': {e}")))?;
                 i += 2;
             }
+            "--gasless-wrapper" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--gasless-wrapper requires a value".to_string()))?;
+                gasless_wrapper = Some(value.clone());
+                i += 2;
+            }
+            "--yield-adapter" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--yield-adapter requires a value".to_string()))?;
+                yield_adapter = Some(value.clone());
+                i += 2;
+            }
+            "--client-chain" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--client-chain requires a value".to_string()))?;
+                let (chain_id_str, rest) = value.split_once('=').ok_or_else(|| {
+                    CliError(format!(
+                        "--client-chain: expected '<chainId>=<rpcUrl>|<poolAddr>|<gaslessWrapperClientAddr>', got '{value}'"
+                    ))
+                })?;
+                let client_chain_id = chain_id_str
+                    .parse::<u64>()
+                    .map_err(|e| CliError(format!("--client-chain: invalid chainId '{chain_id_str}': {e}")))?;
+                let parts: Vec<&str> = rest.splitn(3, '|').collect();
+                let [rpc_url, pool_addr, gasless_wrapper_client] = parts.as_slice() else {
+                    return Err(CliError(format!(
+                        "--client-chain: expected 3 '|'-separated fields after '=', got '{rest}'"
+                    )));
+                };
+                client_chains.push(relay::ClientChainConfig {
+                    chain_id: client_chain_id,
+                    rpc_url: rpc_url.to_string(),
+                    pool: pool_addr.to_string(),
+                    gasless_wrapper_client: gasless_wrapper_client.to_string(),
+                });
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -211,6 +262,9 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         relayer_sender,
         poll_interval_ms,
         deploy_block,
+        gasless_wrapper,
+        yield_adapter,
+        client_chains,
     })
 }
 
@@ -248,6 +302,9 @@ pub fn run(config: Config) -> std::io::Result<()> {
             .broadcaster_address
             .clone()
             .unwrap_or_else(|| relay::DEFAULT_BROADCASTER_ADDRESS.to_string()),
+        gasless_wrapper: config.gasless_wrapper.clone(),
+        yield_adapter: config.yield_adapter.clone(),
+        client_chains: config.client_chains.clone(),
     });
 
     if let Some(rpc_url) = &config.evm_rpc_url {
@@ -270,6 +327,33 @@ pub fn run(config: Config) -> std::io::Result<()> {
             }
         };
         state.relay.set_evm_broadcast(relay::EvmBroadcast { client, sender });
+    }
+
+    // Pebble arc-1c5: one real RPC connection per configured
+    // `--client-chain`, mirroring the hub wiring above — `--relayer-sender`
+    // (when given) is the sender on every chain, else each chain's own
+    // `eth_accounts()[0]` is resolved ONCE here, never re-fetched per
+    // request.
+    for client_chain in &config.client_chains {
+        let client = hub_custodian_rpc::HubCustodianRpcClient::new(&client_chain.rpc_url)
+            .map_err(|e| std::io::Error::other(format!("--client-chain {}: {e}", client_chain.chain_id)))?;
+        let sender: armada_crypto::Address = match &config.relayer_sender {
+            Some(addr) => addr
+                .parse()
+                .map_err(|e| std::io::Error::other(format!("--relayer-sender: invalid address '{addr}': {e}")))?,
+            None => {
+                let accounts = client.accounts().map_err(|e| {
+                    std::io::Error::other(format!("--client-chain {}: eth_accounts: {e}", client_chain.chain_id))
+                })?;
+                *accounts.first().ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "--client-chain {}: eth_accounts returned no accounts; pass --relayer-sender explicitly",
+                        client_chain.chain_id
+                    ))
+                })?
+            }
+        };
+        state.relay.set_client_evm_broadcast(client_chain.chain_id, relay::EvmBroadcast { client, sender });
     }
 
     if let Some(dir) = &config.static_dir {

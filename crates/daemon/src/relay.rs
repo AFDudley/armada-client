@@ -13,6 +13,18 @@
 //! carries BOTH the legacy `error` string existing tests assert on and the
 //! new `code` token `armada-interface` branches on.
 //!
+//! Pebble arc-1c5 widened this further into a genuinely multi-chain
+//! relayer: an optional hub `GaslessShieldWrapper`/`ArmadaYieldAdapter`
+//! pair of targets (`--gasless-wrapper`/`--yield-adapter`), and any number
+//! of configured client chains (`--client-chain`), each with its own pool
+//! + `GaslessShieldWrapperClient` target pair and its own real EVM RPC
+//! connection. `allowed_selectors` is the single place that resolves
+//! "which selectors are legal on this (chainId, target) pair" — every
+//! other piece of the pipeline (steps 1/2/4/9, `/fees`, `/health`) reads
+//! `RelayConfig`/`RelayShared` through that one function or the
+//! `evm_by_chain`/`tx_chain` maps below, never a second copy of the
+//! allowlist.
+//!
 //! `RelayShared` is a plain field on `AppState`, no `Arc`/`Mutex`: the
 //! daemon is still single-threaded/one-connection-at-a-time
 //! (`server.rs`'s documented concurrency model), so in-process interior
@@ -39,7 +51,18 @@ pub(crate) const POOL: &str = "0x0000000000000000000000000000000000000001";
 pub(crate) const ADJUDICATOR: &str = "0x0000000000000000000000000000000000000003";
 pub(crate) const DEFAULT_BROADCASTER_ADDRESS: &str = "0x000000000000000000000000000000000000000b";
 const TRANSACT_SELECTOR: &str = "0x407ae1b2";
+const SHIELD_SELECTOR: &str = "0xcd6a3d7f";
 const DEPOSIT_FROM_NOTE_SELECTOR: &str = "0x10a87540";
+/// `GaslessShieldWrapper.gaslessShield` (hub) — only legal on
+/// `RelayConfig::gasless_wrapper` when configured.
+const GASLESS_SHIELD_SELECTOR: &str = "0x6e53fbcb";
+/// `ArmadaYieldAdapter.lendAndShield`/`redeemAndShield` (hub) — only legal
+/// on `RelayConfig::yield_adapter` when configured.
+const LEND_AND_SHIELD_SELECTOR: &str = "0x11dd9dcf";
+const REDEEM_AND_SHIELD_SELECTOR: &str = "0x4ad454fa";
+/// `GaslessShieldWrapperClient.gaslessCrossChainShield` — only legal on a
+/// configured `ClientChainConfig::gasless_wrapper_client`.
+const GASLESS_CROSS_CHAIN_SHIELD_SELECTOR: &str = "0xd34e1968";
 const TRANSFER_FEE: u64 = 5000;
 const UNSHIELD_FEE: u64 = 5000;
 const FEE_TTL_MS: i64 = 30_000;
@@ -95,17 +118,37 @@ pub fn now_iso8601_utc() -> String {
     format_iso8601_utc(now_ms())
 }
 
+/// One configured client chain's armada-interface target set (pebble
+/// arc-1c5): `--client-chain "<chainId>=<rpcUrl>|<poolAddr>|<gaslessWrapperClientAddr>"`.
+/// `rpc_url` is consumed exactly once, by `lib.rs::run`, to build this
+/// chain's own `HubCustodianRpcClient` — it rides along on `RelayConfig`
+/// (rather than a second, separately-threaded spec type) so there is only
+/// ever one typed shape for "a configured client chain," from CLI parse
+/// through to the allowlist this module checks against.
+#[derive(Clone, Debug)]
+pub struct ClientChainConfig {
+    pub chain_id: u64,
+    pub rpc_url: String,
+    pub pool: String,
+    pub gasless_wrapper_client: String,
+}
+
 /// Daemon-wide relayer wire configuration (pebble arc-28e CLI flags
-/// `--chain-id`/`--pool`/`--adjudicator`/`--broadcaster-address`).
-/// `Default` reproduces the historical hardcoded constants exactly, so a
-/// daemon invoked with none of these flags behaves byte-for-byte like
-/// before this pebble.
+/// `--chain-id`/`--pool`/`--adjudicator`/`--broadcaster-address`, pebble
+/// arc-1c5's `--gasless-wrapper`/`--yield-adapter`/`--client-chain`).
+/// `Default` reproduces the historical hardcoded constants exactly (no
+/// gasless wrapper, no yield adapter, no client chains), so a daemon
+/// invoked with none of these flags behaves byte-for-byte like before
+/// either pebble.
 #[derive(Clone, Debug)]
 pub struct RelayConfig {
     pub chain_id: u64,
     pub pool: String,
     pub adjudicator: String,
     pub broadcaster_address: String,
+    pub gasless_wrapper: Option<String>,
+    pub yield_adapter: Option<String>,
+    pub client_chains: Vec<ClientChainConfig>,
 }
 
 impl Default for RelayConfig {
@@ -115,18 +158,85 @@ impl Default for RelayConfig {
             pool: POOL.to_string(),
             adjudicator: ADJUDICATOR.to_string(),
             broadcaster_address: DEFAULT_BROADCASTER_ADDRESS.to_string(),
+            gasless_wrapper: None,
+            yield_adapter: None,
+            client_chains: Vec::new(),
         }
     }
 }
 
-/// Real on-chain broadcast wiring (pebble arc-28e): present exactly when
-/// `--evm-rpc-url` was given at startup. `sender` is either
-/// `--relayer-sender` or (absent that flag) the RPC peer's own
+/// `true` when `chain_id` is either the configured hub chain or one of
+/// the configured `--client-chain`s — the single fact step 1 of `relay`,
+/// `/fees`, and `/status` all branch on for `400 INVALID_CHAIN`.
+fn is_known_chain(config: &RelayConfig, chain_id: u64) -> bool {
+    chain_id == config.chain_id || config.client_chains.iter().any(|c| c.chain_id == chain_id)
+}
+
+/// Resolves the allowed-selector set for a `(chain_id, target)` pair —
+/// `None` when `chain_id` is known but `to_lower` matches none of that
+/// chain's configured targets (`400 INVALID_TARGET` at the call site).
+/// Callers must check `is_known_chain` first: an entirely unconfigured
+/// `chain_id` is a different fact (`400 INVALID_CHAIN`), never folded
+/// into this function's `None`.
+///
+/// Strict target-to-selector pairing (requirement 2): `gaslessShield`
+/// only on `gasless_wrapper`, `lendAndShield`/`redeemAndShield` only on
+/// `yield_adapter`, `gaslessCrossChainShield` only on a client chain's
+/// `gasless_wrapper_client` — a selector valid on one target is an
+/// `INVALID_DATA` mismatch on every other.
+fn allowed_selectors(config: &RelayConfig, chain_id: u64, to_lower: &str) -> Option<&'static [&'static str]> {
+    if chain_id == config.chain_id {
+        if to_lower == config.pool.to_lowercase() {
+            return Some(&[TRANSACT_SELECTOR, SHIELD_SELECTOR]);
+        }
+        if to_lower == config.adjudicator.to_lowercase() {
+            return Some(&[DEPOSIT_FROM_NOTE_SELECTOR]);
+        }
+        if let Some(gasless_wrapper) = &config.gasless_wrapper {
+            if to_lower == gasless_wrapper.to_lowercase() {
+                return Some(&[GASLESS_SHIELD_SELECTOR]);
+            }
+        }
+        if let Some(yield_adapter) = &config.yield_adapter {
+            if to_lower == yield_adapter.to_lowercase() {
+                return Some(&[LEND_AND_SHIELD_SELECTOR, REDEEM_AND_SHIELD_SELECTOR]);
+            }
+        }
+        return None;
+    }
+
+    let client = config.client_chains.iter().find(|c| c.chain_id == chain_id)?;
+    if to_lower == client.pool.to_lowercase() {
+        return Some(&[TRANSACT_SELECTOR, SHIELD_SELECTOR]);
+    }
+    if to_lower == client.gasless_wrapper_client.to_lowercase() {
+        return Some(&[GASLESS_CROSS_CHAIN_SHIELD_SELECTOR]);
+    }
+    None
+}
+
+/// Real on-chain broadcast wiring (pebble arc-28e, extended per-chain by
+/// arc-1c5): present for the hub chain exactly when `--evm-rpc-url` was
+/// given at startup, and for a client chain exactly when it was
+/// configured via `--client-chain`. `sender` is either
+/// `--relayer-sender` or (absent that flag) that chain's own RPC peer's
 /// `eth_accounts()[0]`, resolved ONCE at startup by `lib.rs::run` — never
 /// re-fetched per request.
 pub struct EvmBroadcast {
     pub client: HubCustodianRpcClient,
     pub sender: Address,
+}
+
+/// A real CCTP (Cross-Chain Transfer Protocol) delivery's terminal state,
+/// keyed by messageHash in `RelayShared::cctp_status` — distinct typed
+/// payloads per `docs/process.md`'s state-machine doctrine, never a
+/// single free-text status plus optional grab-bag fields. Absent from the
+/// map (not yet observed/tracked) is a THIRD fact, `pending`, handled at
+/// the call site rather than folded into either variant here.
+#[derive(Clone, Debug)]
+pub enum CctpDeliveryState {
+    Delivered { dest_tx_hash: String, amount: String, fee_executed: String },
+    Failed { error: String },
 }
 
 /// In-memory relayer state: fee-quote retention (one-deep: `current` and
@@ -137,8 +247,15 @@ pub struct EvmBroadcast {
 /// cache above: the dedup cache catches the SAME calldata resubmitted
 /// under a DIFFERENT idempotency key; this map catches the SAME
 /// idempotency key resubmitted, answering the original result without
-/// re-running the pipeline), and submitted transaction hashes for
-/// `GET /status/:txHash`'s offline (no `--evm-rpc-url`) fallback.
+/// re-running the pipeline), submitted transaction hashes for
+/// `GET /status/:txHash`'s offline (no RPC configured for that chain)
+/// fallback, `evm_by_chain` (pebble arc-1c5: one real broadcast target
+/// per configured chain, hub included, keyed by chain id — the single
+/// place `submit`/`chain_head`/`status` resolve "which chain's RPC"),
+/// `tx_chain` (pebble arc-1c5: which chain a given txHash was submitted
+/// on, so `GET /status/:txHash` without `?chainId=` still asks the right
+/// chain), and `cctp_status` (pebble arc-1c5: recorded real CCTP
+/// delivery outcomes for `GET /cctp-status/:messageHash`).
 #[derive(Default)]
 pub struct RelayShared {
     counter: u64,
@@ -150,34 +267,54 @@ pub struct RelayShared {
     tx_counter: u64,
     submissions: HashSet<String>,
     config: RelayConfig,
-    evm: Option<EvmBroadcast>,
+    evm_by_chain: HashMap<u64, EvmBroadcast>,
+    tx_chain: HashMap<String, u64>,
+    cctp_status: HashMap<String, CctpDeliveryState>,
 }
 
 impl RelayShared {
-    /// Wires `--chain-id`/`--pool`/`--adjudicator`/`--broadcaster-address`
-    /// (or their defaults) into this `RelayShared` — called once from
+    /// Wires `--chain-id`/`--pool`/`--adjudicator`/`--broadcaster-address`/
+    /// `--gasless-wrapper`/`--yield-adapter`/`--client-chain` (or their
+    /// defaults) into this `RelayShared` — called once from
     /// `lib.rs::run`.
     pub fn configure(&mut self, config: RelayConfig) {
         self.config = config;
     }
 
-    /// Wires a real `--evm-rpc-url` broadcast target into this
-    /// `RelayShared` — called once from `lib.rs::run` when the flag was
-    /// given. A fresh `RelayShared` otherwise keeps `evm: None` for the
-    /// whole process lifetime (synthetic offline tx hashes, local
-    /// submitted-tx-map status lookups).
-    pub fn set_evm_broadcast(&mut self, evm: EvmBroadcast) {
-        self.evm = Some(evm);
+    /// The configured wire allowlist — read by `server.rs::health` to
+    /// enumerate every configured client chain, never a second copy of
+    /// that list.
+    pub fn config(&self) -> &RelayConfig {
+        &self.config
     }
 
-    /// Real on-chain block height when `--evm-rpc-url` is configured,
-    /// else `fallback` (the watcher's own last-processed block — the best
-    /// local stand-in for "chain head" this daemon has without a live RPC
-    /// peer). A transient RPC failure here also falls back rather than
-    /// failing `/health` itself — `/health` reporting its own dependency
-    /// is down is strictly worse than a slightly-stale `chainHead`.
-    pub fn chain_head(&self, fallback: u64) -> u64 {
-        match &self.evm {
+    /// Wires a real `--evm-rpc-url` broadcast target for the HUB chain
+    /// into this `RelayShared` — called once from `lib.rs::run` when the
+    /// flag was given. A fresh `RelayShared` otherwise has no entry for
+    /// the hub chain id in `evm_by_chain` for the whole process lifetime
+    /// (synthetic offline tx hashes, local submitted-tx-map status
+    /// lookups).
+    pub fn set_evm_broadcast(&mut self, evm: EvmBroadcast) {
+        let chain_id = self.config.chain_id;
+        self.evm_by_chain.insert(chain_id, evm);
+    }
+
+    /// Wires a real broadcast target for a configured `--client-chain`
+    /// into this `RelayShared` — called once per client chain from
+    /// `lib.rs::run`.
+    pub fn set_client_evm_broadcast(&mut self, chain_id: u64, evm: EvmBroadcast) {
+        self.evm_by_chain.insert(chain_id, evm);
+    }
+
+    /// Real on-chain block height for `chain_id` when it has a configured
+    /// RPC connection, else `fallback` (the watcher's own last-processed
+    /// block, for the hub — the best local stand-in for "chain head" this
+    /// daemon has without a live RPC peer). A transient RPC failure here
+    /// also falls back rather than failing `/health` itself — `/health`
+    /// reporting its own dependency is down is strictly worse than a
+    /// slightly-stale `chainHead`.
+    pub fn chain_head(&self, chain_id: u64, fallback: u64) -> u64 {
+        match self.evm_by_chain.get(&chain_id) {
             Some(evm) => evm.client.block_number().unwrap_or(fallback),
             None => fallback,
         }
@@ -192,6 +329,17 @@ impl RelayShared {
     /// observed" — documented rather than silently approximated.
     pub fn pending_count(&self) -> u64 {
         self.dedup.len() as u64
+    }
+
+    /// Records a real observed CCTP delivery outcome for `messageHash` —
+    /// the only way `GET /cctp-status/:messageHash` ever answers
+    /// `delivered`/`failed` instead of its `pending` default. No HTTP
+    /// route writes this map in THIS pebble (no CCTP attestation watcher
+    /// exists yet); it exists so that fact, once observed, has exactly
+    /// one typed home to live in rather than requiring a second ad hoc
+    /// store bolted on when that watcher is built.
+    pub fn record_cctp_delivery(&mut self, message_hash: &str, state: CctpDeliveryState) {
+        self.cctp_status.insert(message_hash.to_string(), state);
     }
 }
 
@@ -222,21 +370,28 @@ fn bad_request(message: &str) -> Response {
 /// `GET /fees`: issues a fresh `FeeQuote`, shifting the previous `current`
 /// into `previous` (one-deep retention — AC-005's grace window checks
 /// both). `query` is the raw (un-decoded) query string off `?chainId=...`
-/// — present and mismatching the configured `chain_id` is a `400`, never a
-/// silent ignore (a client asking this daemon to quote a chain it is not
-/// configured for must not get back a quote for the WRONG chain).
+/// — present and naming a chain id that is neither the configured hub nor
+/// a configured `--client-chain` is a `400`, never a silent ignore (a
+/// client asking this daemon to quote a chain it is not configured for
+/// must not get back a quote for the WRONG chain). Every
+/// `armada-interface` fee tier (`transfer`/`unshield`/`crossContract`/
+/// `crossChainShield`/`crossChainUnshield`/`shield`/`shieldXchain`) is
+/// priced at the same non-zero advertised fee (pebble arc-1c5 — this
+/// daemon has no distinct pricing tier per operation yet, but every tier
+/// `armada-interface` quotes against must be non-zero to be usable).
 pub fn fees(relay: &mut RelayShared, query: &str) -> Response {
     let params = crate::watcher::parse_query(query);
-    if let Some(raw) = params.get("chainId") {
-        let matches = raw.parse::<u64>().map(|requested| requested == relay.config.chain_id).unwrap_or(false);
-        if !matches {
-            return error_response(400, "unsupported chainId", "INVALID_CHAIN");
-        }
-    }
+    let resolved_chain_id = match params.get("chainId") {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(requested) if is_known_chain(&relay.config, requested) => requested,
+            _ => return error_response(400, "unsupported chainId", "INVALID_CHAIN"),
+        },
+        None => relay.config.chain_id,
+    };
 
     let issued_at_ms = now_ms();
     let expires_at_ms = issued_at_ms + FEE_TTL_MS;
-    let cache_id = format!("fee-{}-{issued_at_ms}-{}", relay.config.chain_id, relay.counter);
+    let cache_id = format!("fee-{resolved_chain_id}-{issued_at_ms}-{}", relay.counter);
     relay.counter += 1;
     relay.previous = relay.current.take();
     relay.current = Some(FeeQuote { cache_id: cache_id.clone(), expires_at_ms, issued_at_ms });
@@ -247,27 +402,27 @@ pub fn fees(relay: &mut RelayShared, query: &str) -> Response {
             // armada-interface (camelCase, `src/lib/relayer.ts`'s `FeeQuote` shape).
             "cacheId": cache_id,
             "expiresAt": expires_at_ms,
-            "chainId": relay.config.chain_id,
+            "chainId": resolved_chain_id,
             "broadcasterShieldedAddress": relay.config.broadcaster_address,
             "broadcasterRailgunAddress": relay.config.broadcaster_address,
             // legacy armada-client (snake_case).
             "cache_id": cache_id,
             "expires_at_ms": expires_at_ms,
-            "chain_id": relay.config.chain_id,
+            "chain_id": resolved_chain_id,
             "broadcaster_railgun_address": relay.config.broadcaster_address,
             "fees": {
-                // armada-interface's per-operation fee categories. Only
-                // transfer/unshield are priced (mirroring the pipeline's
-                // own `advertised_fee()`); the rest are free (`"0"`) —
-                // this daemon has no distinct pricing tier for them yet.
+                // armada-interface's per-operation fee categories — every
+                // one of these priced non-zero (pebble arc-1c5; they were
+                // free placeholders before).
                 "transfer": TRANSFER_FEE.to_string(),
                 "unshield": UNSHIELD_FEE.to_string(),
-                "crossContract": "0",
-                "crossChainShield": "0",
-                "crossChainUnshield": "0",
-                "shield": "0",
-                "shieldXchain": "0",
-                // legacy armada-client fee fields.
+                "crossContract": TRANSFER_FEE.to_string(),
+                "crossChainShield": TRANSFER_FEE.to_string(),
+                "crossChainUnshield": TRANSFER_FEE.to_string(),
+                "shield": TRANSFER_FEE.to_string(),
+                "shieldXchain": TRANSFER_FEE.to_string(),
+                // legacy armada-client fee fields — no pricing tier of
+                // their own yet.
                 "yield": "0",
                 "gas": "0",
                 "gasless": "0",
@@ -308,11 +463,12 @@ fn decode_hex_data(data: &str) -> Result<Vec<u8>, ()> {
     hex::decode(stripped).map_err(|_| ())
 }
 
-/// Step 9 (submit): a real `eth_sendTransaction` broadcast when
-/// `--evm-rpc-url` is configured, else a deterministic synthetic tx hash
-/// (offline tests' historical behavior, preserved byte-for-byte).
-fn submit(relay: &mut RelayShared, to_lower: &str, data_hex: &str) -> Result<String, ()> {
-    if let Some(evm) = &relay.evm {
+/// Step 9 (submit): a real `eth_sendTransaction` broadcast against
+/// `chain_id`'s configured RPC client when one exists, else a
+/// deterministic synthetic tx hash (offline tests' historical behavior,
+/// preserved byte-for-byte).
+fn submit(relay: &mut RelayShared, chain_id: u64, to_lower: &str, data_hex: &str) -> Result<String, ()> {
+    if let Some(evm) = relay.evm_by_chain.get(&chain_id) {
         let to: Address = to_lower.parse().map_err(|_| ())?;
         let data_bytes = decode_hex_data(data_hex)?;
         return evm.client.send_transaction(evm.sender, to, &data_bytes).map(|hash| hash.to_string()).map_err(|_| ());
@@ -324,7 +480,10 @@ fn submit(relay: &mut RelayShared, to_lower: &str, data_hex: &str) -> Result<Str
 
 /// `POST /relay`: the 9-step pipeline (AC-004, AC-005, AC-012), preceded
 /// by step 0's idempotency-key replay — exact order, first failure wins,
-/// never evaluating a later step once an earlier one has failed.
+/// never evaluating a later step once an earlier one has failed. Pebble
+/// arc-1c5 widened steps 1/2/4/9 to resolve against the configured hub OR
+/// any configured client chain (never just the hub) — every other step
+/// is unchanged.
 pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
     let request: RelayRequest = match serde_json::from_slice(body) {
         Ok(r) => r,
@@ -350,16 +509,20 @@ pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
         }
     }
 
-    // 1. chain
-    if request.chain_id != relay.config.chain_id {
+    // 1. chain — the configured hub OR a configured client chain, never
+    // just the hub.
+    if !is_known_chain(&relay.config, request.chain_id) {
         return error_response(400, "INVALID_CHAIN", "INVALID_CHAIN");
     }
 
-    // 2. target allowlist
+    // 2. target allowlist (per-chain) — also resolves the exact selector
+    // set step 4 below checks against, so target and selector can never
+    // disagree about which chain they were resolved for.
     let to_lower = request.to.to_lowercase();
-    if to_lower != relay.config.pool.to_lowercase() && to_lower != relay.config.adjudicator.to_lowercase() {
-        return error_response(400, "INVALID_TARGET", "INVALID_TARGET");
-    }
+    let allowed = match allowed_selectors(&relay.config, request.chain_id, &to_lower) {
+        Some(allowed) => allowed,
+        None => return error_response(400, "INVALID_TARGET", "INVALID_TARGET"),
+    };
 
     // 3. fee cache / grace window
     let quote = relay
@@ -376,12 +539,10 @@ pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
         return error_response(402, "FEE_EXPIRED", "FEE_EXPIRED");
     }
 
-    // 4. selector allowlist
-    let selector_ok = request
-        .data
-        .get(0..10)
-        .map(|s| s == TRANSACT_SELECTOR || s == DEPOSIT_FROM_NOTE_SELECTOR)
-        .unwrap_or(false);
+    // 4. selector allowlist — strict target-to-selector pairing: a
+    // selector legal on some OTHER target of this (or another) chain is
+    // still INVALID_DATA here.
+    let selector_ok = request.data.get(0..10).map(|s| allowed.contains(&s)).unwrap_or(false);
     if !selector_ok {
         return error_response(400, "INVALID_DATA", "INVALID_DATA");
     }
@@ -409,12 +570,15 @@ pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
     // would wedge the relayer forever.
 
     // 7. gas estimate: deterministic stand-in in offline mode (no real
-    // chain); a real `--evm-rpc-url` broadcast at step 9 submits with its
-    // own fixed gas limit, never re-estimated here.
+    // chain); a real broadcast at step 9 submits with its own fixed gas
+    // limit, never re-estimated here.
 
     // 8. dedup — the SAME calldata relayed under a DIFFERENT
     // idempotencyKey (or no idempotencyKey at all) than its original
-    // submission is a conflicting resubmission, not a replay.
+    // submission is a conflicting resubmission, not a replay. Keyed by
+    // chain id as well as target+calldata: the SAME calldata to the SAME
+    // target on two DIFFERENT chains is two distinct transactions, never
+    // a cross-chain duplicate.
     let hash = hash_data(request.data.as_bytes());
     let key = (request.chain_id, to_lower.clone(), hash);
     if let Some(prior_tx_hash) = relay.dedup.get(&key).cloned() {
@@ -430,8 +594,9 @@ pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
         );
     }
 
-    // 9. submit
-    let tx_hash = match submit(relay, &to_lower, &request.data) {
+    // 9. submit — against request.chain_id's configured RPC (hub or
+    // client), resolved by `submit` itself.
+    let tx_hash = match submit(relay, request.chain_id, &to_lower, &request.data) {
         Ok(hash) => hash,
         Err(()) => {
             relay.busy = false;
@@ -440,6 +605,7 @@ pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
     };
     relay.dedup.insert(key, tx_hash.clone());
     relay.submissions.insert(tx_hash.clone());
+    relay.tx_chain.insert(tx_hash.clone(), request.chain_id);
     if let Some(k) = request.idempotency_key.clone() {
         relay.idempotency.insert(k, tx_hash.clone());
     }
@@ -455,16 +621,29 @@ pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
     )
 }
 
-/// `GET /status/:txHash`: a real `eth_getTransactionReceipt` poll when
-/// `--evm-rpc-url` is configured (never-mined -> `pending`, `status: 0x1`
-/// -> `confirmed`, `status: 0x0` -> `failed`), else a local lookup against
-/// this process's own submitted-tx set (known -> `confirmed` at the
-/// synthetic `blockNumber: 1` every offline submission shares, unknown ->
-/// `404`).
-pub fn status(relay: &RelayShared, path: &str) -> Response {
+/// `GET /status/:txHash[?chainId=<u64>]`: a real `eth_getTransactionReceipt`
+/// poll against the resolved chain's RPC when one is configured
+/// (never-mined -> `pending`, `status: 0x1` -> `confirmed`, `status: 0x0`
+/// -> `failed`), else a local lookup against this process's own
+/// submitted-tx set (known -> `confirmed` at the synthetic
+/// `blockNumber: 1` every offline submission shares, unknown -> `404`).
+/// Chain resolution order (pebble arc-1c5): an explicit `?chainId=`
+/// (validated against `is_known_chain`, `400 INVALID_CHAIN` otherwise),
+/// else the chain `txHash` was actually submitted on (`tx_chain`), else
+/// the hub.
+pub fn status(relay: &RelayShared, path: &str, query: &str) -> Response {
     let tx_hash = path.strip_prefix("/status/").unwrap_or("");
 
-    if let Some(evm) = &relay.evm {
+    let params = crate::watcher::parse_query(query);
+    let chain_id = match params.get("chainId") {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(requested) if is_known_chain(&relay.config, requested) => requested,
+            _ => return error_response(400, "unsupported chainId", "INVALID_CHAIN"),
+        },
+        None => relay.tx_chain.get(tx_hash).copied().unwrap_or(relay.config.chain_id),
+    };
+
+    if let Some(evm) = relay.evm_by_chain.get(&chain_id) {
         return status_onchain(evm, tx_hash);
     }
 
@@ -495,6 +674,44 @@ fn status_onchain(evm: &EvmBroadcast, tx_hash: &str) -> Response {
             }),
         ),
         Err(_) => error_response(502, "status lookup failed", "STATUS_UNAVAILABLE"),
+    }
+}
+
+/// `0x` + exactly 64 hex characters — a real `bytes32` CCTP messageHash,
+/// never a shorter/longer/non-hex lookalike.
+fn is_valid_message_hash(s: &str) -> bool {
+    match s.strip_prefix("0x") {
+        Some(rest) => rest.len() == 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => false,
+    }
+}
+
+/// `GET /cctp-status/:messageHash` (mirrors `armada-interface`'s
+/// `src/lib/relayer.ts::fetchCctpDeliveryStatus`): a valid, not-yet-seen
+/// `messageHash` answers `200 {"status": "pending"}` — the honest "we
+/// have not observed a terminal outcome" default, never a `404` (this
+/// route's own `relayer_disabled` 404 in `server.rs` is the ONLY `404`
+/// this endpoint produces) and never an invented `delivered`/`failed`.
+pub fn cctp_status(relay: &RelayShared, path: &str) -> Response {
+    let message_hash = path.strip_prefix("/cctp-status/").unwrap_or("");
+    if !is_valid_message_hash(message_hash) {
+        return error_response(400, "INVALID_DATA", "INVALID_DATA");
+    }
+
+    match relay.cctp_status.get(message_hash) {
+        None => json_response(200, &serde_json::json!({ "status": "pending" })),
+        Some(CctpDeliveryState::Delivered { dest_tx_hash, amount, fee_executed }) => json_response(
+            200,
+            &serde_json::json!({
+                "status": "delivered",
+                "destTxHash": dest_tx_hash,
+                "amount": amount,
+                "feeExecuted": fee_executed,
+            }),
+        ),
+        Some(CctpDeliveryState::Failed { error }) => {
+            json_response(200, &serde_json::json!({ "status": "failed", "error": error }))
+        }
     }
 }
 
@@ -677,7 +894,7 @@ mod tests {
 
     /// `GET /fees` must carry both the camelCase fields `armada-interface`
     /// reads and the legacy snake_case fields existing `armada-client`
-    /// integrations read, off the SAME response.
+    /// integrations read, off the SAME response, every tier non-zero.
     #[test]
     fn fees_response_carries_both_camel_and_snake_case_fields() {
         let mut relay = RelayShared::default();
@@ -689,7 +906,11 @@ mod tests {
         assert_eq!(parsed["chainId"], CHAIN_ID);
         assert_eq!(parsed["chain_id"], CHAIN_ID);
         assert!(parsed["broadcasterShieldedAddress"].as_str().is_some());
-        assert!(parsed["fees"]["crossContract"].as_str().is_some());
+        assert_ne!(parsed["fees"]["crossContract"], "0");
+        assert_ne!(parsed["fees"]["shield"], "0");
+        assert_ne!(parsed["fees"]["shieldXchain"], "0");
+        assert_ne!(parsed["fees"]["crossChainShield"], "0");
+        assert_ne!(parsed["fees"]["crossChainUnshield"], "0");
     }
 
     #[test]
@@ -698,6 +919,115 @@ mod tests {
         let resp = super::fees(&mut relay, "chainId=999");
         assert_eq!(resp.status, 400);
         assert!(resp.body.contains("INVALID_CHAIN"));
+    }
+
+    #[test]
+    fn fees_accepts_a_configured_client_chain_id_and_reflects_it_back() {
+        let mut relay = RelayShared::default();
+        relay.configure(RelayConfig {
+            client_chains: vec![ClientChainConfig {
+                chain_id: 31338,
+                rpc_url: "http://127.0.0.1:1".to_string(),
+                pool: "0x00000000000000000000000000000000000021".to_string(),
+                gasless_wrapper_client: "0x00000000000000000000000000000000000022".to_string(),
+            }],
+            ..RelayConfig::default()
+        });
+        let resp = super::fees(&mut relay, "chainId=31338");
+        assert_eq!(resp.status, 200);
+        let parsed: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
+        assert_eq!(parsed["chainId"], 31338);
+        assert_eq!(parsed["chain_id"], 31338);
+    }
+
+    #[test]
+    fn hub_gasless_shield_and_yield_adapter_selectors_are_accepted_when_configured() {
+        let gasless_wrapper = "0x0000000000000000000000000000000000000031".to_string();
+        let yield_adapter = "0x0000000000000000000000000000000000000032".to_string();
+        let mut relay = RelayShared::default();
+        relay.configure(RelayConfig {
+            gasless_wrapper: Some(gasless_wrapper.clone()),
+            yield_adapter: Some(yield_adapter.clone()),
+            ..RelayConfig::default()
+        });
+
+        let cache_id = seed_quote(&mut relay);
+        let gasless_body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": gasless_wrapper, "data": "0x6e53fbcb", "feesCacheId": cache_id,
+        })
+        .to_string();
+        let gasless_resp = super::relay(&mut relay, gasless_body.as_bytes());
+        assert_eq!(gasless_resp.status, 200, "{}", gasless_resp.body);
+
+        let cache_id = seed_quote(&mut relay);
+        let lend_body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": yield_adapter, "data": "0x11dd9dcf", "feesCacheId": cache_id,
+        })
+        .to_string();
+        let lend_resp = super::relay(&mut relay, lend_body.as_bytes());
+        assert_eq!(lend_resp.status, 200, "{}", lend_resp.body);
+
+        let cache_id = seed_quote(&mut relay);
+        let redeem_body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": yield_adapter, "data": "0x4ad454fa", "feesCacheId": cache_id,
+        })
+        .to_string();
+        let redeem_resp = super::relay(&mut relay, redeem_body.as_bytes());
+        assert_eq!(redeem_resp.status, 200, "{}", redeem_resp.body);
+
+        // Strict pairing: gaslessShield's selector is INVALID_DATA on the
+        // yield adapter target, never silently accepted there.
+        let cache_id = seed_quote(&mut relay);
+        let mismatch_body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": yield_adapter, "data": "0x6e53fbcb", "feesCacheId": cache_id,
+        })
+        .to_string();
+        let mismatch_resp = super::relay(&mut relay, mismatch_body.as_bytes());
+        assert_eq!(mismatch_resp.status, 400);
+        assert!(mismatch_resp.body.contains("INVALID_DATA"));
+    }
+
+    #[test]
+    fn client_chain_pool_and_gasless_wrapper_client_selectors_are_accepted() {
+        let client_pool = "0x0000000000000000000000000000000000000041".to_string();
+        let client_gasless = "0x0000000000000000000000000000000000000042".to_string();
+        let mut relay = RelayShared::default();
+        relay.configure(RelayConfig {
+            client_chains: vec![ClientChainConfig {
+                chain_id: 31338,
+                rpc_url: "http://127.0.0.1:1".to_string(),
+                pool: client_pool.clone(),
+                gasless_wrapper_client: client_gasless.clone(),
+            }],
+            ..RelayConfig::default()
+        });
+
+        let cache_id = seed_quote(&mut relay);
+        let transact_body = serde_json::json!({
+            "chainId": 31338, "to": client_pool, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id,
+        })
+        .to_string();
+        let transact_resp = super::relay(&mut relay, transact_body.as_bytes());
+        assert_eq!(transact_resp.status, 200, "{}", transact_resp.body);
+
+        let cache_id = seed_quote(&mut relay);
+        let cross_chain_body = serde_json::json!({
+            "chainId": 31338, "to": client_gasless, "data": "0xd34e1968", "feesCacheId": cache_id,
+        })
+        .to_string();
+        let cross_chain_resp = super::relay(&mut relay, cross_chain_body.as_bytes());
+        assert_eq!(cross_chain_resp.status, 200, "{}", cross_chain_resp.body);
+
+        // An unconfigured chain id is INVALID_CHAIN, never silently
+        // routed to the hub or another client chain.
+        let cache_id = seed_quote(&mut relay);
+        let unknown_chain_body = serde_json::json!({
+            "chainId": 999, "to": client_pool, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id,
+        })
+        .to_string();
+        let unknown_chain_resp = super::relay(&mut relay, unknown_chain_body.as_bytes());
+        assert_eq!(unknown_chain_resp.status, 400);
+        assert!(unknown_chain_resp.body.contains("INVALID_CHAIN"));
     }
 
     #[test]
@@ -711,15 +1041,59 @@ mod tests {
         let tx_hash = parsed["tx_hash"].as_str().expect("tx_hash present").to_string();
         assert_eq!(parsed["status"], "pending");
 
-        // Offline (no `--evm-rpc-url`): a known submission reports
-        // `confirmed` immediately — this daemon never tracked a separate
-        // "still pending" state for its own synthetic tx hashes.
-        let status_resp = super::status(&relay, &format!("/status/{tx_hash}"));
+        // Offline (no RPC configured for this chain): a known submission
+        // reports `confirmed` immediately — this daemon never tracked a
+        // separate "still pending" state for its own synthetic tx
+        // hashes.
+        let status_resp = super::status(&relay, &format!("/status/{tx_hash}"), "");
         assert_eq!(status_resp.status, 200);
         assert!(status_resp.body.contains("confirmed"));
 
-        let unknown_resp = super::status(&relay, "/status/0xdoesnotexist");
+        let unknown_resp = super::status(&relay, "/status/0xdoesnotexist", "");
         assert_eq!(unknown_resp.status, 404);
         assert!(unknown_resp.body.contains("NOT_FOUND"));
+    }
+
+    #[test]
+    fn cctp_status_rejects_malformed_message_hash_and_defaults_unknown_to_pending() {
+        let relay = RelayShared::default();
+        let bad = super::cctp_status(&relay, "/cctp-status/not-a-hash");
+        assert_eq!(bad.status, 400);
+        assert!(bad.body.contains("INVALID_DATA"));
+
+        let valid_hash = format!("0x{}", "ab".repeat(32));
+        let unknown = super::cctp_status(&relay, &format!("/cctp-status/{valid_hash}"));
+        assert_eq!(unknown.status, 200);
+        let parsed: serde_json::Value = serde_json::from_str(&unknown.body).expect("valid json");
+        assert_eq!(parsed["status"], "pending");
+    }
+
+    #[test]
+    fn cctp_status_reports_a_recorded_delivered_or_failed_outcome() {
+        let mut relay = RelayShared::default();
+        let delivered_hash = format!("0x{}", "cd".repeat(32));
+        relay.record_cctp_delivery(
+            &delivered_hash,
+            CctpDeliveryState::Delivered {
+                dest_tx_hash: "0x1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+                amount: "1000000".to_string(),
+                fee_executed: "100".to_string(),
+            },
+        );
+        let delivered = super::cctp_status(&relay, &format!("/cctp-status/{delivered_hash}"));
+        assert_eq!(delivered.status, 200);
+        let parsed: serde_json::Value = serde_json::from_str(&delivered.body).expect("valid json");
+        assert_eq!(parsed["status"], "delivered");
+        assert_eq!(parsed["amount"], "1000000");
+        assert_eq!(parsed["feeExecuted"], "100");
+        assert!(parsed["destTxHash"].as_str().is_some());
+
+        let failed_hash = format!("0x{}", "ef".repeat(32));
+        relay.record_cctp_delivery(&failed_hash, CctpDeliveryState::Failed { error: "attestation timed out".to_string() });
+        let failed = super::cctp_status(&relay, &format!("/cctp-status/{failed_hash}"));
+        assert_eq!(failed.status, 200);
+        let parsed: serde_json::Value = serde_json::from_str(&failed.body).expect("valid json");
+        assert_eq!(parsed["status"], "failed");
+        assert_eq!(parsed["error"], "attestation timed out");
     }
 }

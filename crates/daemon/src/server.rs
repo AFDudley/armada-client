@@ -158,7 +158,14 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
         }
         _ if request.method == "GET" && request.path.starts_with("/status/") => {
             if state.relayer_enabled {
-                relay::status(&state.relay, &request.path)
+                relay::status(&state.relay, &request.path, &request.query)
+            } else {
+                relayer_disabled()
+            }
+        }
+        _ if request.method == "GET" && request.path.starts_with("/cctp-status/") => {
+            if state.relayer_enabled {
+                relay::cctp_status(&state.relay, &request.path)
             } else {
                 relayer_disabled()
             }
@@ -178,36 +185,51 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
 /// Pebble arc-28e: preserves every existing `armada-client` field
 /// (`status`/`core_model`/`relayer_enabled`/`mode`) and adds
 /// `armada-interface`'s `RelayerHealth` fields — `generatedAt` and
-/// `chains` (one entry: this daemon only ever watches a single chain).
-/// `lastProcessedBlock` reuses `watcher.rs`'s own ingest tip query
-/// (never a second copy of "how far has the watcher gotten"); `chainHead`
-/// is the real on-chain height when `--evm-rpc-url` is configured, else
-/// the same value as `lastProcessedBlock` (`RelayShared::chain_head`'s
-/// fallback).
+/// `chains` (pebble arc-1c5: one entry for the hub, plus one for every
+/// configured `--client-chain`, never just the hub). `lastProcessedBlock`
+/// reuses `watcher.rs`'s own ingest tip query for the hub (never a
+/// second copy of "how far has the watcher gotten"; client chains have
+/// no watcher ingest of their own yet, so their `lastProcessedBlock`
+/// mirrors their own `chainHead`); `chainHead` is the real on-chain
+/// height when that chain has a configured RPC connection, else the
+/// fallback (`RelayShared::chain_head`).
 fn health(state: &AppState) -> Response {
     let last_processed_block = crate::watcher::latest_canonical_block(&state.db_path).unwrap_or(0);
-    let chain_head = state.relay.chain_head(last_processed_block);
+    let hub_chain_id = state.relay.config().chain_id;
+    let chain_head = state.relay.chain_head(hub_chain_id, last_processed_block);
     let generated_at = relay::now_iso8601_utc();
+    let mut chains = vec![Value::obj(vec![
+        ("chainName", Value::String("local".to_string())),
+        ("domain", Value::Number(100)),
+        ("status", Value::String("healthy".to_string())),
+        ("lastProcessedBlock", Value::Number(last_processed_block as i64)),
+        ("chainHead", Value::Number(chain_head as i64)),
+        ("lagBlocks", Value::Number(0)),
+        ("lastScanAt", Value::String(generated_at.clone())),
+        ("lastError", Value::Null),
+        ("pendingCount", Value::Number(state.relay.pending_count() as i64)),
+    ])];
+    for client in &state.relay.config().client_chains {
+        let client_chain_head = state.relay.chain_head(client.chain_id, 0);
+        chains.push(Value::obj(vec![
+            ("chainName", Value::String(format!("client-{}", client.chain_id))),
+            ("domain", Value::Number(client.chain_id as i64)),
+            ("status", Value::String("healthy".to_string())),
+            ("lastProcessedBlock", Value::Number(client_chain_head as i64)),
+            ("chainHead", Value::Number(client_chain_head as i64)),
+            ("lagBlocks", Value::Number(0)),
+            ("lastScanAt", Value::String(generated_at.clone())),
+            ("lastError", Value::Null),
+            ("pendingCount", Value::Number(0)),
+        ]));
+    }
     let body = Value::obj(vec![
         ("status", Value::String("healthy".to_string())),
         ("core_model", Value::String("lean-4.35.0-emitted".to_string())),
         ("relayer_enabled", Value::Bool(state.relayer_enabled)),
         ("mode", dto::encode_mode(&state.mode)),
-        ("generatedAt", Value::String(generated_at.clone())),
-        (
-            "chains",
-            Value::Array(vec![Value::obj(vec![
-                ("chainName", Value::String("local".to_string())),
-                ("domain", Value::Number(100)),
-                ("status", Value::String("healthy".to_string())),
-                ("lastProcessedBlock", Value::Number(last_processed_block as i64)),
-                ("chainHead", Value::Number(chain_head as i64)),
-                ("lagBlocks", Value::Number(0)),
-                ("lastScanAt", Value::String(generated_at)),
-                ("lastError", Value::Null),
-                ("pendingCount", Value::Number(state.relay.pending_count() as i64)),
-            ])]),
-        ),
+        ("generatedAt", Value::String(generated_at)),
+        ("chains", Value::Array(chains)),
     ]);
     Response::json(200, body.to_json())
 }

@@ -2850,6 +2850,260 @@ function runVerifyInterfaceRelayer() {
   })();
 }
 
+// Pebble arc-1c5: proves the FULL multi-chain `armada-interface` relayer
+// surface — hub `GaslessShieldWrapper`/`ArmadaYieldAdapter` selectors,
+// strict target-to-selector pairing, a genuinely multi-chain
+// `--client-chain` relay + `/fees`/`/status` chain routing, `/health`'s
+// multi-chain `chains[]`, and `GET /cctp-status/:messageHash` — against
+// the compiled `armada-daemon` binary wired to two independent real
+// loopback HTTP JSON-RPC servers (pure Node `node:http`, zero external
+// npm dependencies, mirroring `runVerifyEvmPoller`'s own pattern), one
+// standing in for the hub chain and one for the configured client chain.
+function runVerifyInterfaceRelayerMultichain() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const cargo_test_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "interface_relayer_multichain",
+        ],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    let wire_contract_ok = false;
+    if (daemon_built_ok) {
+      const http = await import("node:http");
+      const workDir = mkdtempSync(join(tmpdir(), "interface-relayer-multichain-"));
+      const POOL = "0x0000000000000000000000000000000000000001";
+      const TRANSACT_SELECTOR = "0x407ae1b2";
+      const SHIELD_SELECTOR = "0xcd6a3d7f";
+      const GASLESS_SHIELD_SELECTOR = "0x6e53fbcb";
+      const LEND_AND_SHIELD_SELECTOR = "0x11dd9dcf";
+      const REDEEM_AND_SHIELD_SELECTOR = "0x4ad454fa";
+      const GASLESS_CROSS_CHAIN_SHIELD_SELECTOR = "0xd34e1968";
+      const GASLESS_WRAPPER = "0x0000000000000000000000000000000000000031";
+      const YIELD_ADAPTER = "0x0000000000000000000000000000000000000032";
+      const CLIENT_CHAIN_ID = 31338;
+      const CLIENT_POOL = "0x0000000000000000000000000000000000000041";
+      const CLIENT_GASLESS_WRAPPER = "0x0000000000000000000000000000000000000042";
+      const HUB_SENDER = "0x1111111111111111111111111111111111111111";
+      const CLIENT_SENDER = "0x2222222222222222222222222222222222222222";
+
+      // One real loopback JSON-RPC server per chain — `receipts` is
+      // populated by this test harness (standing in for a real node
+      // mining the transaction) once a broadcast tx hash is known.
+      function spawnMockRpc(account) {
+        let txCounter = 1;
+        const receipts = new Map();
+        const server = http.createServer((req, res) => {
+          const chunks = [];
+          req.on("data", (c) => chunks.push(c));
+          req.on("end", () => {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            let result = null;
+            if (body.method === "eth_accounts") result = [account];
+            else if (body.method === "eth_blockNumber") result = "0x2a";
+            else if (body.method === "eth_sendTransaction") result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
+            else if (body.method === "eth_getTransactionReceipt") {
+              const txHash = (body.params?.[0] ?? "").toLowerCase();
+              result = receipts.get(txHash) ?? null;
+            }
+            const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
+            res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+            res.end(payload);
+          });
+        });
+        return { server, receipts, setReceipt: (txHash, confirmed, blockNumber) =>
+          receipts.set(txHash.toLowerCase(), { status: confirmed ? "0x1" : "0x0", blockNumber: `0x${blockNumber.toString(16)}` }) };
+      }
+
+      const hub = spawnMockRpc(HUB_SENDER);
+      const client = spawnMockRpc(CLIENT_SENDER);
+      let daemon = null;
+      try {
+        await new Promise((resolve) => hub.server.listen(0, "127.0.0.1", resolve));
+        await new Promise((resolve) => client.server.listen(0, "127.0.0.1", resolve));
+        const hubRpcUrl = `http://127.0.0.1:${hub.server.address().port}`;
+        const clientRpcUrl = `http://127.0.0.1:${client.server.address().port}`;
+
+        daemon = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "relayer-multichain.sqlite3"),
+          "--enable-relayer",
+          "--chain-id",
+          "31337",
+          "--evm-rpc-url",
+          hubRpcUrl,
+          "--gasless-wrapper",
+          GASLESS_WRAPPER,
+          "--yield-adapter",
+          YIELD_ADAPTER,
+          "--client-chain",
+          `${CLIENT_CHAIN_ID}=${clientRpcUrl}|${CLIENT_POOL}|${CLIENT_GASLESS_WRAPPER}`,
+        ]);
+        const baseUrl = daemon.baseUrl;
+
+        // GET /fees — hub, every armada-interface tier non-zero.
+        const feesHub = await (await fetch(baseUrl + "/fees")).json();
+        const fees_hub_ok =
+          feesHub.fees?.crossContract !== "0" &&
+          feesHub.fees?.crossChainShield !== "0" &&
+          feesHub.fees?.crossChainUnshield !== "0" &&
+          feesHub.fees?.shield !== "0" &&
+          feesHub.fees?.shieldXchain !== "0";
+
+        // GET /fees?chainId=<client> — accepted, chainId reflected back.
+        const feesClient = await (await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)).json();
+        const fees_client_ok = feesClient.chainId === CLIENT_CHAIN_ID && feesClient.chain_id === CLIENT_CHAIN_ID;
+
+        // Hub gaslessShield via the configured GaslessShieldWrapper.
+        const feesForGasless = await (await fetch(baseUrl + "/fees")).json();
+        const gaslessResp = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: GASLESS_WRAPPER,
+          data: GASLESS_SHIELD_SELECTOR,
+          feesCacheId: feesForGasless.cacheId,
+          idempotencyKey: "mc-gasless-1",
+        });
+        const gasless_shield_ok = gaslessResp.status === 200 && !!gaslessResp.json?.txHash;
+
+        // Hub lendAndShield + redeemAndShield via the configured
+        // ArmadaYieldAdapter.
+        const feesForLend = await (await fetch(baseUrl + "/fees")).json();
+        const lendResp = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: YIELD_ADAPTER,
+          data: LEND_AND_SHIELD_SELECTOR,
+          feesCacheId: feesForLend.cacheId,
+          idempotencyKey: "mc-lend-1",
+        });
+        const feesForRedeem = await (await fetch(baseUrl + "/fees")).json();
+        const redeemResp = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: YIELD_ADAPTER,
+          data: REDEEM_AND_SHIELD_SELECTOR,
+          feesCacheId: feesForRedeem.cacheId,
+          idempotencyKey: "mc-redeem-1",
+        });
+        const yield_adapter_ok = lendResp.status === 200 && redeemResp.status === 200;
+
+        // Strict target-to-selector pairing: gaslessShield's selector is
+        // INVALID_DATA on the pool, even though the pool is itself a
+        // valid target on this same chain.
+        const feesForMismatch = await (await fetch(baseUrl + "/fees")).json();
+        const mismatchResp = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: POOL,
+          data: GASLESS_SHIELD_SELECTOR,
+          feesCacheId: feesForMismatch.cacheId,
+        });
+        const selector_mismatch_ok = mismatchResp.status === 400 && mismatchResp.json?.code === "INVALID_DATA";
+
+        // Multi-chain client relay: transact against the client chain's
+        // pool, broadcasting against the CLIENT mock RPC, never the hub's.
+        const feesForClientRelay = await (await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)).json();
+        const clientRelayResp = await postJson(baseUrl, "/relay", {
+          chainId: CLIENT_CHAIN_ID,
+          to: CLIENT_POOL,
+          data: TRANSACT_SELECTOR,
+          feesCacheId: feesForClientRelay.cacheId,
+          idempotencyKey: "mc-client-relay-1",
+        });
+        const client_relay_ok = clientRelayResp.status === 200 && !!clientRelayResp.json?.txHash;
+        const clientTxHash = clientRelayResp.json?.txHash;
+
+        // Client chain's own gaslessCrossChainShield selector, only legal
+        // on the client GaslessShieldWrapperClient target.
+        const feesForClientCross = await (await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)).json();
+        const clientCrossResp = await postJson(baseUrl, "/relay", {
+          chainId: CLIENT_CHAIN_ID,
+          to: CLIENT_GASLESS_WRAPPER,
+          data: GASLESS_CROSS_CHAIN_SHIELD_SELECTOR,
+          feesCacheId: feesForClientCross.cacheId,
+          idempotencyKey: "mc-client-cross-1",
+        });
+        const client_cross_chain_shield_ok = clientCrossResp.status === 200 && !!clientCrossResp.json?.txHash;
+
+        // GET /status/:txHash?chainId=<client> — resolves against the
+        // CLIENT mock RPC's real receipt, never the hub's.
+        client.setReceipt(clientTxHash, true, 77);
+        const clientStatusRes = await fetch(`${baseUrl}/status/${clientTxHash}?chainId=${CLIENT_CHAIN_ID}`);
+        const clientStatusBody = await clientStatusRes.json();
+        const client_status_with_chain_ok =
+          clientStatusRes.status === 200 && clientStatusBody.status === "confirmed" && clientStatusBody.blockNumber === 77;
+
+        // GET /status/:txHash without ?chainId= still resolves to the
+        // RECORDED chain for this tx (the client chain), never silently
+        // defaulting to the hub.
+        const clientStatusNoChainRes = await fetch(`${baseUrl}/status/${clientTxHash}`);
+        const clientStatusNoChainBody = await clientStatusNoChainRes.json();
+        const client_status_without_chain_ok = clientStatusNoChainBody.status === "confirmed";
+
+        // An unconfigured chain id is a hard 400, never silently routed
+        // anywhere.
+        const unknownChainRes = await fetch(`${baseUrl}/fees?chainId=999`);
+        const unknown_chain_ok = unknownChainRes.status === 400;
+
+        // GET /health — hub + the configured client chain, both entries.
+        const health = await (await fetch(baseUrl + "/health")).json();
+        const health_ok =
+          Array.isArray(health.chains) &&
+          health.chains.length === 2 &&
+          health.chains[0]?.chainName === "local" &&
+          health.chains[1]?.domain === CLIENT_CHAIN_ID;
+
+        // GET /cctp-status/:messageHash — malformed is 400, a
+        // well-formed but unobserved hash defaults to 200 pending.
+        const badHashRes = await fetch(baseUrl + "/cctp-status/not-a-hash");
+        const badHashBody = await badHashRes.json();
+        const cctp_bad_hash_ok = badHashRes.status === 400 && badHashBody.code === "INVALID_DATA";
+
+        const pendingHash = `0x${"ab".repeat(32)}`;
+        const pendingRes = await fetch(`${baseUrl}/cctp-status/${pendingHash}`);
+        const pendingBody = await pendingRes.json();
+        const cctp_pending_ok = pendingRes.status === 200 && pendingBody.status === "pending";
+
+        wire_contract_ok =
+          fees_hub_ok &&
+          fees_client_ok &&
+          gasless_shield_ok &&
+          yield_adapter_ok &&
+          selector_mismatch_ok &&
+          client_relay_ok &&
+          client_cross_chain_shield_ok &&
+          client_status_with_chain_ok &&
+          client_status_without_chain_ok &&
+          unknown_chain_ok &&
+          health_ok &&
+          cctp_bad_hash_ok &&
+          cctp_pending_ok;
+      } catch {
+        // A judge never fails open: a mid-sequence failure leaves
+        // `wire_contract_ok` at its honest `false` default.
+      } finally {
+        if (daemon) await stopStage0Daemon(daemon.child);
+        hub.server.close();
+        client.server.close();
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const passed = daemon_built_ok && cargo_test_ok && wire_contract_ok;
+    process.stdout.write(`${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, wire_contract_ok })}\n`);
+    process.exit(passed ? 0 : 1);
+  })();
+}
+
 // Pebble arc-465: background EVM log poller for live /v2/quick-sync and
 // autonomous watchtower. Runs `cargo test --test evm_poller` plus live
 // HTTP checks against the compiled `armada-daemon` binary wired to a real
@@ -5032,6 +5286,12 @@ if (args.includes("--verify-evm-poller")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-interface-relayer-multichain")) {
+  runVerifyInterfaceRelayerMultichain().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -5059,7 +5319,8 @@ if (
   !args.includes("--verify-hub-custodian-contracts") &&
   !args.includes("--verify-interface-quicksync") &&
   !args.includes("--verify-interface-relayer") &&
-  !args.includes("--verify-evm-poller")
+  !args.includes("--verify-evm-poller") &&
+  !args.includes("--verify-interface-relayer-multichain")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

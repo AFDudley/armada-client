@@ -12,7 +12,7 @@ fn main() -> ExitCode {
         Ok(config) => config,
         Err(e) => {
             eprintln!("armada-daemon: {}", e.0);
-            eprintln!("usage: armada-daemon --listen <host:port> --db <path> [--enable-relayer] [--evm-rpc-url <url> [--hub-custodian <address>] [--relayer-sender <0xaddr>] [--poll-interval-ms <u64>] [--deploy-block <u64>]] [--chain-id <u64>] [--pool <0xaddr>] [--adjudicator <0xaddr>] [--broadcaster-address <0zk...>] [--static-dir <path>]");
+            eprintln!("usage: armada-daemon --listen <host:port> --db <path> [--enable-relayer] [--evm-rpc-url <url> [--hub-custodian <address>] [--relayer-sender <0xaddr>] [--poll-interval-ms <u64>] [--deploy-block <u64>]] [--chain-id <u64>] [--pool <0xaddr>] [--adjudicator <0xaddr>] [--broadcaster-address <0zk...>] [--gasless-wrapper <0xaddr>] [--yield-adapter <0xaddr>] [--client-chain <chainId>=<rpcUrl>|<poolAddr>|<gaslessWrapperClientAddr>]... [--static-dir <path>]");
             return ExitCode::from(2);
         }
     };
