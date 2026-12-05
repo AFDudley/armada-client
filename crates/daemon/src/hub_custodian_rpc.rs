@@ -49,6 +49,17 @@ pub struct Log {
     pub topics: Vec<B256>,
     pub data: Vec<u8>,
     pub block_number: u64,
+    pub block_hash: B256,
+    pub transaction_hash: B256,
+    pub log_index: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BlockHeader {
+    pub number: u64,
+    pub hash: B256,
+    pub parent_hash: B256,
+    pub timestamp: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -504,6 +515,50 @@ impl HubCustodianRpcClient {
             .collect()
     }
 
+    /// `eth_getLogs` over a bounded `[from_block, to_block]` range for
+    /// `address`, optionally filtering topic0 against any hash in `topics`.
+    pub fn get_logs(
+        &self,
+        address: Address,
+        from_block: u64,
+        to_block: u64,
+        topics: Option<&[B256]>,
+    ) -> Result<Vec<Log>, RpcError> {
+        let mut filter = json!({
+            "address": address.to_string(),
+            "fromBlock": format!("0x{from_block:x}"),
+            "toBlock": format!("0x{to_block:x}"),
+        });
+        if let Some(ts) = topics {
+            if ts.len() == 1 {
+                filter["topics"] = json!([ts[0].to_string()]);
+            } else if !ts.is_empty() {
+                let list: Vec<String> = ts.iter().map(|t| t.to_string()).collect();
+                filter["topics"] = json!([list]);
+            }
+        }
+        let result = self.call("eth_getLogs", json!([filter]))?;
+        let array = result.as_array().ok_or_else(|| RpcError("eth_getLogs: expected array".to_string()))?;
+        array.iter().map(parse_log).collect()
+    }
+
+    /// `eth_getBlockByNumber` (header only, `includeTransactions = false`),
+    /// returning `None` when the node answers `null` for an unmined height.
+    pub fn get_block_by_number(&self, num: u64) -> Result<Option<BlockHeader>, RpcError> {
+        let result = self.call("eth_getBlockByNumber", json!([format!("0x{num:x}"), false]))?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let number =
+            parse_hex_u64(result.get("number").ok_or_else(|| RpcError("block missing number".to_string()))?)?;
+        let hash = parse_b256(result.get("hash").ok_or_else(|| RpcError("block missing hash".to_string()))?)?;
+        let parent_hash =
+            parse_b256(result.get("parentHash").ok_or_else(|| RpcError("block missing parentHash".to_string()))?)?;
+        let timestamp =
+            parse_hex_u64(result.get("timestamp").ok_or_else(|| RpcError("block missing timestamp".to_string()))?)?;
+        Ok(Some(BlockHeader { number, hash, parent_hash, timestamp }))
+    }
+
     /// `eth_blockNumber`: the real chain's current block height —
     /// `relay.rs`'s `/health` wiring (`RelayShared::chain_head`), never a
     /// locally-faked counter.
@@ -555,7 +610,11 @@ fn parse_log(value: &Value) -> Result<Log, RpcError> {
     let topics = topics_json.iter().map(parse_b256).collect::<Result<Vec<_>, _>>()?;
     let data = parse_bytes(value.get("data").ok_or_else(|| RpcError("log missing data".to_string()))?)?;
     let block_number = parse_hex_u64(value.get("blockNumber").ok_or_else(|| RpcError("log missing blockNumber".to_string()))?)?;
-    Ok(Log { address, topics, data, block_number })
+    let block_hash = parse_b256(value.get("blockHash").ok_or_else(|| RpcError("log missing blockHash".to_string()))?)?;
+    let transaction_hash =
+        parse_b256(value.get("transactionHash").ok_or_else(|| RpcError("log missing transactionHash".to_string()))?)?;
+    let log_index = parse_hex_u64(value.get("logIndex").ok_or_else(|| RpcError("log missing logIndex".to_string()))?)?;
+    Ok(Log { address, topics, data, block_number, block_hash, transaction_hash, log_index })
 }
 
 fn parse_receipt(value: &Value) -> Result<Receipt, RpcError> {

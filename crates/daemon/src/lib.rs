@@ -17,6 +17,7 @@ pub mod dto;
 pub mod http;
 pub mod hub_custodian_rpc;
 pub mod json;
+pub mod poseidon;
 pub mod relay;
 pub mod routes;
 pub mod server;
@@ -32,7 +33,9 @@ pub use core_model;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Parsed `armada-daemon` CLI flags — see `main.rs` for the raw `--flag`
 /// grammar. Kept as its own type so `run` never re-parses a `&[String]`.
@@ -76,6 +79,13 @@ pub struct Config {
     /// `None` means fetch `eth_accounts()[0]` from the RPC ONCE at
     /// startup (`run` below) instead.
     pub relayer_sender: Option<String>,
+    /// Pebble arc-465: background EVM log polling interval in ms.
+    /// `None` defaults to `1000` when `--evm-rpc-url` is configured;
+    /// `Some(0)` disables background polling.
+    pub poll_interval_ms: Option<u64>,
+    /// Pebble arc-465: initial block height from which the background
+    /// poller starts scanning when `chain_sync` has no prior row.
+    pub deploy_block: u64,
 }
 
 #[derive(Debug)]
@@ -105,6 +115,8 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut adjudicator: Option<String> = None;
     let mut broadcaster_address: Option<String> = None;
     let mut relayer_sender: Option<String> = None;
+    let mut poll_interval_ms: Option<u64> = None;
+    let mut deploy_block: u64 = 0;
 
     let mut i = 0;
     while i < args.len() {
@@ -164,6 +176,23 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 relayer_sender = Some(value.clone());
                 i += 2;
             }
+            "--poll-interval-ms" => {
+                let value =
+                    args.get(i + 1).ok_or_else(|| CliError("--poll-interval-ms requires a value".to_string()))?;
+                poll_interval_ms = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|e| CliError(format!("--poll-interval-ms: invalid u64 '{value}': {e}")))?,
+                );
+                i += 2;
+            }
+            "--deploy-block" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--deploy-block requires a value".to_string()))?;
+                deploy_block = value
+                    .parse::<u64>()
+                    .map_err(|e| CliError(format!("--deploy-block: invalid u64 '{value}': {e}")))?;
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -180,6 +209,8 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         adjudicator,
         broadcaster_address,
         relayer_sender,
+        poll_interval_ms,
+        deploy_block,
     })
 }
 
@@ -196,6 +227,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
 /// read/write timeout so one truly wedged client's own thread eventually
 /// unwinds instead of leaking forever.
 pub fn run(config: Config) -> std::io::Result<()> {
+    let db_path = config.db.clone();
     let mut state = server::AppState::open(config.db, config.enable_relayer)
         .map_err(|e| std::io::Error::other(e.0))?;
 
@@ -251,7 +283,54 @@ pub fn run(config: Config) -> std::io::Result<()> {
     std::io::stdout().flush()?;
 
     let shared_state = Arc::new(Mutex::new(state));
-    let socket_timeout = Some(std::time::Duration::from_secs(30));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    struct ShutdownGuard(Arc<AtomicBool>);
+    impl Drop for ShutdownGuard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let _shutdown_guard = ShutdownGuard(Arc::clone(&shutdown));
+
+    let poll_interval_ms = config.poll_interval_ms.unwrap_or(1000);
+    if let (Some(rpc_url), true) = (&config.evm_rpc_url, poll_interval_ms > 0) {
+        let poller_client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
+            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+        let pool_addr = config
+            .pool
+            .as_deref()
+            .map(|s| s.parse::<armada_crypto::Address>())
+            .transpose()
+            .map_err(|e| std::io::Error::other(format!("--pool: invalid address: {e}")))?;
+        let adjudicator_addr = config
+            .adjudicator
+            .as_deref()
+            .map(|s| s.parse::<armada_crypto::Address>())
+            .transpose()
+            .map_err(|e| std::io::Error::other(format!("--adjudicator: invalid address: {e}")))?;
+        let poller_cfg = watcher::PollerConfig {
+            chain_id: config.chain_id.unwrap_or(relay::CHAIN_ID),
+            deploy_block: config.deploy_block,
+            pool: pool_addr,
+            adjudicator: adjudicator_addr,
+        };
+        let poller_state = Arc::clone(&shared_state);
+        let poller_shutdown = Arc::clone(&shutdown);
+        let interval = Duration::from_millis(poll_interval_ms);
+        std::thread::spawn(move || {
+            while !poller_shutdown.load(Ordering::Relaxed) {
+                if let Err(e) = watcher::poll_evm_once(&poller_state, &db_path, &poller_client, &poller_cfg) {
+                    eprintln!("armada-daemon: evm poller error: {e}");
+                }
+                if poller_shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(interval);
+            }
+        });
+    }
+
+    let socket_timeout = Some(Duration::from_secs(30));
 
     for incoming in listener.incoming() {
         let stream = match incoming {
@@ -386,6 +465,52 @@ mod tests {
             "x.sqlite3".to_string(),
             "--chain-id".to_string(),
             "not-a-number".to_string(),
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parse_args_accepts_and_validates_poller_flags() {
+        let defaults = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+        ])
+        .expect("parses defaults");
+        assert!(defaults.poll_interval_ms.is_none());
+        assert_eq!(defaults.deploy_block, 0);
+
+        let configured = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--poll-interval-ms".to_string(),
+            "0".to_string(),
+            "--deploy-block".to_string(),
+            "42".to_string(),
+        ])
+        .expect("parses poller flags");
+        assert_eq!(configured.poll_interval_ms, Some(0));
+        assert_eq!(configured.deploy_block, 42);
+
+        assert!(parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--poll-interval-ms".to_string(),
+            "abc".to_string(),
+        ])
+        .is_err());
+        assert!(parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--deploy-block".to_string(),
+            "xyz".to_string(),
         ])
         .is_err());
     }

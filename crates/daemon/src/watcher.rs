@@ -12,11 +12,18 @@
 //! opens its own short-lived `rusqlite::Connection` via `store::open` (now
 //! `pub(crate)`), exactly like `store.rs` itself.
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use armada_crypto::{hex, keccak256, Address, B256, U256};
 use core_model::{step, ClientEffect, ClientEvent};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 
 use crate::http::Response;
+use crate::hub_custodian_rpc::{HubCustodianRpcClient, Log};
+use crate::poseidon::{poseidon3, SNARK_SCALAR_FIELD};
 use crate::server::AppState;
 use crate::{dto, store};
 
@@ -100,7 +107,7 @@ struct RawEvent {
 /// to `ChainEvent::Generic` (logged for `/v1/logs`, not quick-sync) rather
 /// than being silently coerced into one of these four.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PoolEventKind {
+pub enum PoolEventKind {
     Shield,
     Transact,
     Nullifier,
@@ -464,24 +471,57 @@ pub fn get_quick_sync(state: &AppState, chain_id_path: &str, query: &str) -> Res
             Ok(v) => v,
             Err(e) => return internal_error(&e.to_string()),
         };
-        let data = match data {
+        let push_item = |item: serde_json::Value,
+                         shields: &mut Vec<serde_json::Value>,
+                         transacts: &mut Vec<serde_json::Value>,
+                         nullifiers: &mut Vec<serde_json::Value>,
+                         unshields: &mut Vec<serde_json::Value>| {
+            match event_type.as_str() {
+                "Shield" => shields.push(item),
+                "Transact" => transacts.push(item),
+                "Nullifier" => nullifiers.push(item),
+                "Unshield" => unshields.push(item),
+                // `pool_event.event_type` is only ever written by `ingest_block`
+                // or the EVM poller from a `PoolEventKind`, so this is
+                // unreachable in practice — dropped rather than widening the
+                // response with a 5th, unnamed bucket `@armada/sdk`'s schema
+                // does not define.
+                _ => {}
+            }
+        };
+        match data {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    let normalized = match item {
+                        serde_json::Value::Object(mut map) => {
+                            map.entry("blockNumber".to_string()).or_insert_with(|| serde_json::json!(block_number));
+                            serde_json::Value::Object(map)
+                        }
+                        other => serde_json::json!({ "blockNumber": block_number, "logIndex": log_index, "data": other }),
+                    };
+                    push_item(normalized, &mut shields, &mut transacts, &mut nullifiers, &mut unshields);
+                }
+            }
             serde_json::Value::Object(mut map) => {
                 map.insert("blockNumber".to_string(), serde_json::json!(block_number));
                 map.insert("logIndex".to_string(), serde_json::json!(log_index));
-                serde_json::Value::Object(map)
+                push_item(
+                    serde_json::Value::Object(map),
+                    &mut shields,
+                    &mut transacts,
+                    &mut nullifiers,
+                    &mut unshields,
+                );
             }
-            other => serde_json::json!({ "blockNumber": block_number, "logIndex": log_index, "data": other }),
-        };
-        match event_type.as_str() {
-            "Shield" => shields.push(data),
-            "Transact" => transacts.push(data),
-            "Nullifier" => nullifiers.push(data),
-            "Unshield" => unshields.push(data),
-            // `pool_event.event_type` is only ever written by `ingest_block`
-            // from a `PoolEventKind`, so this is unreachable in practice —
-            // dropped rather than widening the response with a 5th,
-            // unnamed bucket `@armada/sdk`'s schema does not define.
-            _ => {}
+            other => {
+                push_item(
+                    serde_json::json!({ "blockNumber": block_number, "logIndex": log_index, "data": other }),
+                    &mut shields,
+                    &mut transacts,
+                    &mut nullifiers,
+                    &mut unshields,
+                );
+            }
         }
     }
 
@@ -631,6 +671,572 @@ pub(crate) fn latest_canonical_block(db_path: &std::path::Path) -> Result<u64, s
         |r| r.get(0),
     )?;
     Ok(tip as u64)
+}
+
+/// `Shield(uint256,uint256,(bytes32,(uint8,address,uint256),uint120)[],(bytes32[3],bytes32)[],uint256[])`
+pub const SHIELD_TOPIC0: [u8; 32] = [
+    0x3a, 0x5b, 0x9d, 0xc2, 0x60, 0x75, 0xa3, 0x80, 0x1a, 0x6d, 0xdc, 0xcf, 0x95, 0xfe, 0xc4, 0x85, 0xbb, 0x75, 0x00,
+    0xa9, 0x1b, 0x44, 0xce, 0xc1, 0xad, 0xd9, 0x84, 0xc2, 0x1e, 0xe6, 0xdb, 0x3b,
+];
+/// `Transact(uint256,uint256,bytes32[],(bytes32[4],bytes32,bytes32,bytes,bytes)[])`
+pub const TRANSACT_TOPIC0: [u8; 32] = [
+    0x56, 0xa6, 0x18, 0xcd, 0xa1, 0xe3, 0x40, 0x57, 0xb7, 0xf8, 0x49, 0xa5, 0x79, 0x2f, 0x6c, 0x85, 0x87, 0xa2, 0xdb,
+    0xe1, 0x1c, 0x83, 0xd0, 0x25, 0x4e, 0x72, 0xcb, 0x3d, 0xaf, 0xfd, 0xa7, 0xd1,
+];
+/// `Nullified(uint16,bytes32[])`
+pub const NULLIFIED_TOPIC0: [u8; 32] = [
+    0x78, 0x17, 0x45, 0xc5, 0x79, 0x06, 0xdc, 0x2f, 0x17, 0x5f, 0xec, 0x80, 0xa9, 0xc6, 0x91, 0x74, 0x4c, 0x91, 0xc4,
+    0x8a, 0x34, 0xa8, 0x36, 0x72, 0xc4, 0x1c, 0x26, 0x04, 0x77, 0x4e, 0xb1, 0x1f,
+];
+/// `Unshield(address,(uint8,address,uint256),uint256,uint256)`
+pub const UNSHIELD_TOPIC0: [u8; 32] = [
+    0xd9, 0x3c, 0xf8, 0x95, 0xc7, 0xd5, 0xb2, 0xcd, 0x7d, 0xc7, 0xa0, 0x98, 0xb6, 0x78, 0xb3, 0x08, 0x9f, 0x37, 0xd9,
+    0x1f, 0x48, 0xd9, 0xb8, 0x3a, 0x08, 0x00, 0xa9, 0x1c, 0xbd, 0xf0, 0x52, 0x84,
+];
+/// `ChallengeRegistered(bytes32,uint48,(...),((...)))`
+pub const CHALLENGE_REGISTERED_TOPIC0: [u8; 32] = [
+    0x0a, 0xa1, 0x24, 0x61, 0xee, 0x6c, 0x13, 0x73, 0x32, 0x98, 0x9a, 0xa1, 0x2c, 0xec, 0x79, 0xf4, 0x77, 0x2a, 0xb2,
+    0xc1, 0xa8, 0x73, 0x2a, 0x38, 0x2a, 0xad, 0xa7, 0xe9, 0xf3, 0xec, 0x9d, 0x34,
+];
+
+const MAX_LOG_CHUNK_BLOCKS: u64 = 2000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecodedPoolLog {
+    Shield(Vec<serde_json::Value>),
+    Transact(Vec<serde_json::Value>),
+    Nullifier(Vec<serde_json::Value>),
+    Unshield(serde_json::Value),
+}
+
+impl DecodedPoolLog {
+    pub fn kind(&self) -> PoolEventKind {
+        match self {
+            DecodedPoolLog::Shield(_) => PoolEventKind::Shield,
+            DecodedPoolLog::Transact(_) => PoolEventKind::Transact,
+            DecodedPoolLog::Nullifier(_) => PoolEventKind::Nullifier,
+            DecodedPoolLog::Unshield(_) => PoolEventKind::Unshield,
+        }
+    }
+
+    pub fn into_data_json(self) -> String {
+        match self {
+            DecodedPoolLog::Shield(items) | DecodedPoolLog::Transact(items) | DecodedPoolLog::Nullifier(items) => {
+                serde_json::Value::Array(items).to_string()
+            }
+            DecodedPoolLog::Unshield(item) => item.to_string(),
+        }
+    }
+}
+
+fn read_word(data: &[u8], offset: usize) -> Result<[u8; 32], String> {
+    let end = offset.checked_add(32).ok_or_else(|| "ABI offset overflow".to_string())?;
+    let slice = data.get(offset..end).ok_or_else(|| format!("ABI short read at {offset}..{end}"))?;
+    let mut word = [0u8; 32];
+    word.copy_from_slice(slice);
+    Ok(word)
+}
+
+fn read_u256(data: &[u8], offset: usize) -> Result<U256, String> {
+    Ok(U256::from_be_bytes(read_word(data, offset)?))
+}
+
+fn read_u64(data: &[u8], offset: usize) -> Result<u64, String> {
+    let v = read_u256(data, offset)?;
+    u64::try_from(v).map_err(|_| format!("ABI u64 overflow: {v}"))
+}
+
+fn read_usize(data: &[u8], offset: usize) -> Result<usize, String> {
+    let v = read_u64(data, offset)?;
+    usize::try_from(v).map_err(|_| format!("ABI usize overflow: {v}"))
+}
+
+fn read_u8(data: &[u8], offset: usize) -> Result<u8, String> {
+    let v = read_u64(data, offset)?;
+    u8::try_from(v).map_err(|_| format!("ABI u8 overflow: {v}"))
+}
+
+fn read_address(data: &[u8], offset: usize) -> Result<Address, String> {
+    let word = read_word(data, offset)?;
+    Ok(Address::from_slice(&word[12..32]))
+}
+
+fn read_bytes(data: &[u8], offset: usize) -> Result<&[u8], String> {
+    let len = read_usize(data, offset)?;
+    let start = offset.checked_add(32).ok_or_else(|| "ABI bytes offset overflow".to_string())?;
+    let end = start.checked_add(len).ok_or_else(|| "ABI bytes length overflow".to_string())?;
+    data.get(start..end).ok_or_else(|| format!("ABI bytes out of bounds: {start}..{end}"))
+}
+
+fn lower_hex(bytes: &[u8]) -> String {
+    hex::encode(bytes)
+}
+
+fn lower_addr(addr: Address) -> String {
+    format!("0x{}", hex::encode(addr.as_slice()))
+}
+
+fn lower_b256(h: B256) -> String {
+    format!("0x{}", hex::encode(h.as_slice()))
+}
+
+fn compute_shield_hash(npk: [u8; 32], token_type: u8, token_addr: Address, token_sub_id: U256, value: U256) -> U256 {
+    let token_hash = if token_type == 0 {
+        U256::from_be_slice(token_addr.as_slice())
+    } else {
+        let mut encoded = [0u8; 96];
+        encoded[31] = token_type;
+        encoded[44..64].copy_from_slice(token_addr.as_slice());
+        encoded[64..96].copy_from_slice(&token_sub_id.to_be_bytes::<32>());
+        U256::from_be_bytes(keccak256(encoded).0) % SNARK_SCALAR_FIELD
+    };
+    poseidon3(U256::from_be_bytes(npk), token_hash, value)
+}
+
+fn decode_shield_log(log: &Log) -> Result<DecodedPoolLog, String> {
+    let data = &log.data;
+    let tree = read_u64(data, 0)?;
+    let start_pos = read_u64(data, 32)?;
+    let commitments_off = read_usize(data, 64)?;
+    let cipher_off = read_usize(data, 96)?;
+    let fees_off = read_usize(data, 128)?;
+
+    let commitments_len = read_usize(data, commitments_off)?;
+    let cipher_len = read_usize(data, cipher_off)?;
+    if commitments_len != cipher_len {
+        return Err(format!("Shield length mismatch: commitments={commitments_len}, ciphertexts={cipher_len}"));
+    }
+    let fees_len = read_usize(data, fees_off)?;
+    let mut fees = Vec::with_capacity(fees_len);
+    for i in 0..fees_len {
+        let off = fees_off
+            .checked_add(32 + i * 32)
+            .ok_or_else(|| "Shield fees offset overflow".to_string())?;
+        fees.push(read_u256(data, off)?);
+    }
+
+    let txid = lower_b256(log.transaction_hash);
+    let mut items = Vec::with_capacity(commitments_len);
+    for i in 0..commitments_len {
+        let c_base = commitments_off
+            .checked_add(32 + i * 160)
+            .ok_or_else(|| "Shield commitment offset overflow".to_string())?;
+        let ct_base = cipher_off
+            .checked_add(32 + i * 128)
+            .ok_or_else(|| "Shield ciphertext offset overflow".to_string())?;
+
+        let npk = read_word(data, c_base)?;
+        let token_type = read_u8(data, c_base + 32)?;
+        let token_addr = read_address(data, c_base + 64)?;
+        let token_sub_id = read_u256(data, c_base + 96)?;
+        let value = read_u256(data, c_base + 128)?;
+
+        let eb0 = read_word(data, ct_base)?;
+        let eb1 = read_word(data, ct_base + 32)?;
+        let eb2 = read_word(data, ct_base + 64)?;
+        let shield_key = read_word(data, ct_base + 96)?;
+
+        let leaf_hash = compute_shield_hash(npk, token_type, token_addr, token_sub_id, value);
+        let mut obj = serde_json::Map::new();
+        obj.insert("tree".to_string(), serde_json::json!(tree));
+        obj.insert("position".to_string(), serde_json::json!(start_pos + i as u64));
+        obj.insert("blockNumber".to_string(), serde_json::json!(log.block_number));
+        obj.insert("txid".to_string(), serde_json::json!(txid));
+        obj.insert("hash".to_string(), serde_json::json!(format!("{leaf_hash:064x}")));
+        obj.insert("npk".to_string(), serde_json::json!(lower_hex(&npk)));
+        obj.insert(
+            "tokenData".to_string(),
+            serde_json::json!({
+                "tokenType": token_type,
+                "tokenAddress": lower_addr(token_addr),
+                "tokenSubID": token_sub_id.to_string(),
+            }),
+        );
+        obj.insert("value".to_string(), serde_json::json!(value.to_string()));
+        obj.insert(
+            "encryptedBundle".to_string(),
+            serde_json::json!([lower_hex(&eb0), lower_hex(&eb1), lower_hex(&eb2)]),
+        );
+        obj.insert("shieldKey".to_string(), serde_json::json!(lower_hex(&shield_key)));
+        if let Some(fee) = fees.get(i) {
+            obj.insert("fee".to_string(), serde_json::json!(fee.to_string()));
+        }
+        items.push(serde_json::Value::Object(obj));
+    }
+
+    Ok(DecodedPoolLog::Shield(items))
+}
+
+fn decode_transact_log(log: &Log) -> Result<DecodedPoolLog, String> {
+    let data = &log.data;
+    let tree = read_u64(data, 0)?;
+    let start_pos = read_u64(data, 32)?;
+    let hashes_off = read_usize(data, 64)?;
+    let ct_off = read_usize(data, 96)?;
+
+    let hashes_len = read_usize(data, hashes_off)?;
+    let ct_len = read_usize(data, ct_off)?;
+    if hashes_len != ct_len {
+        return Err(format!("Transact length mismatch: hashes={hashes_len}, ciphertexts={ct_len}"));
+    }
+
+    let ct_arr_base = ct_off.checked_add(32).ok_or_else(|| "Transact ct base overflow".to_string())?;
+    let txid = lower_b256(log.transaction_hash);
+    let mut items = Vec::with_capacity(hashes_len);
+    for i in 0..hashes_len {
+        let h = read_word(
+            data,
+            hashes_off.checked_add(32 + i * 32).ok_or_else(|| "Transact hash offset overflow".to_string())?,
+        )?;
+        let elem_rel = read_usize(
+            data,
+            ct_arr_base.checked_add(i * 32).ok_or_else(|| "Transact elem offset overflow".to_string())?,
+        )?;
+        let elem_base = ct_arr_base.checked_add(elem_rel).ok_or_else(|| "Transact elem base overflow".to_string())?;
+
+        let ct0 = read_word(data, elem_base)?;
+        let ct1 = read_word(data, elem_base + 32)?;
+        let ct2 = read_word(data, elem_base + 64)?;
+        let ct3 = read_word(data, elem_base + 96)?;
+        let bsvk = read_word(data, elem_base + 128)?;
+        let brvk = read_word(data, elem_base + 160)?;
+        let ann_rel = read_usize(data, elem_base + 192)?;
+        let memo_rel = read_usize(data, elem_base + 224)?;
+        let ann = read_bytes(
+            data,
+            elem_base.checked_add(ann_rel).ok_or_else(|| "Transact annotationData overflow".to_string())?,
+        )?;
+        let memo = read_bytes(
+            data,
+            elem_base.checked_add(memo_rel).ok_or_else(|| "Transact memo overflow".to_string())?,
+        )?;
+
+        items.push(serde_json::json!({
+            "tree": tree,
+            "position": start_pos + i as u64,
+            "blockNumber": log.block_number,
+            "txid": txid,
+            "hash": lower_hex(&h),
+            "ciphertext": {
+                "ciphertext": [lower_hex(&ct0), lower_hex(&ct1), lower_hex(&ct2), lower_hex(&ct3)],
+                "blindedSenderViewingKey": lower_hex(&bsvk),
+                "blindedReceiverViewingKey": lower_hex(&brvk),
+                "memo": lower_hex(memo),
+                "annotationData": lower_hex(ann),
+            },
+        }));
+    }
+
+    Ok(DecodedPoolLog::Transact(items))
+}
+
+fn decode_nullified_log(log: &Log) -> Result<DecodedPoolLog, String> {
+    let data = &log.data;
+    let tree = read_u64(data, 0)?;
+    let arr_off = read_usize(data, 32)?;
+    let len = read_usize(data, arr_off)?;
+    let txid = lower_b256(log.transaction_hash);
+    let mut items = Vec::with_capacity(len);
+    for i in 0..len {
+        let off = arr_off.checked_add(32 + i * 32).ok_or_else(|| "Nullified offset overflow".to_string())?;
+        let n = read_u256(data, off)?;
+        items.push(serde_json::json!({
+            "tree": tree,
+            "nullifier": n.to_string(),
+            "blockNumber": log.block_number,
+            "txid": txid,
+        }));
+    }
+    Ok(DecodedPoolLog::Nullifier(items))
+}
+
+fn decode_unshield_log(log: &Log) -> Result<DecodedPoolLog, String> {
+    let data = &log.data;
+    let to = read_address(data, 0)?;
+    let token_type = read_u8(data, 32)?;
+    let token_addr = read_address(data, 64)?;
+    let token_sub_id = read_u256(data, 96)?;
+    let amount = read_u256(data, 128)?;
+    let fee = read_u256(data, 160)?;
+    Ok(DecodedPoolLog::Unshield(serde_json::json!({
+        "to": lower_addr(to),
+        "tokenData": {
+            "tokenType": token_type,
+            "tokenAddress": lower_addr(token_addr),
+            "tokenSubID": token_sub_id.to_string(),
+        },
+        "amount": amount.to_string(),
+        "fee": fee.to_string(),
+        "blockNumber": log.block_number,
+        "txid": lower_b256(log.transaction_hash),
+    })))
+}
+
+/// Decodes one raw pool contract `Log` into its expanded `@armada/sdk` wire
+/// representation. Returns `Ok(None)` when `topic0` is not one of the four
+/// pool events, and `Err(...)` when a recognized `topic0` has malformed ABI.
+pub fn decode_pool_log(log: &Log) -> Result<Option<DecodedPoolLog>, String> {
+    let Some(topic0) = log.topics.first() else {
+        return Ok(None);
+    };
+    if topic0.0 == SHIELD_TOPIC0 {
+        decode_shield_log(log).map(Some)
+    } else if topic0.0 == TRANSACT_TOPIC0 {
+        decode_transact_log(log).map(Some)
+    } else if topic0.0 == NULLIFIED_TOPIC0 {
+        decode_nullified_log(log).map(Some)
+    } else if topic0.0 == UNSHIELD_TOPIC0 {
+        decode_unshield_log(log).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Decodes `ChallengeRegistered`'s `candidate.variablePart.turnNum` from a raw
+/// adjudicator `Log`. Returns `Ok(None)` for unrelated logs and `Err(...)` on
+/// malformed `ChallengeRegistered` ABI data.
+pub fn decode_challenge_registered_turn(log: &Log) -> Result<Option<u64>, String> {
+    let Some(topic0) = log.topics.first() else {
+        return Ok(None);
+    };
+    if topic0.0 != CHALLENGE_REGISTERED_TOPIC0 {
+        return Ok(None);
+    }
+    let cand_off = read_usize(&log.data, 64)?;
+    let vp_rel = read_usize(&log.data, cand_off)?;
+    let vp_off = cand_off
+        .checked_add(vp_rel)
+        .ok_or_else(|| "ChallengeRegistered variablePart offset overflow".to_string())?;
+    let turn_num_off = vp_off
+        .checked_add(64)
+        .ok_or_else(|| "ChallengeRegistered turnNum offset overflow".to_string())?;
+    read_u64(&log.data, turn_num_off).map(Some)
+}
+
+#[derive(Clone, Debug)]
+pub struct PollerConfig {
+    pub chain_id: u64,
+    pub deploy_block: u64,
+    pub pool: Option<Address>,
+    pub adjudicator: Option<Address>,
+}
+
+struct PendingPoolRow {
+    block_number: u64,
+    log_index: u64,
+    kind: PoolEventKind,
+    data_json: String,
+}
+
+struct PendingChallenge {
+    block_number: u64,
+    log_index: u64,
+    block_hash: String,
+    parent_hash: String,
+    challenge_turn: u64,
+}
+
+fn read_synced_through_block(db_path: &Path, chain_id: u64) -> Result<Option<u64>, String> {
+    let conn = store::open(db_path).map_err(|e| e.to_string())?;
+    let synced: Option<i64> = conn
+        .query_row(
+            "SELECT synced_through_block FROM chain_sync WHERE chain_id = ?1",
+            params![chain_id as i64],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(synced.map(|v| v as u64))
+}
+
+/// Polls one pass from `max(deploy_block, synced_through_block + 1)` up to
+/// `eth_blockNumber()` in chunks of at most `MAX_LOG_CHUNK_BLOCKS` blocks,
+/// decoding pool and adjudicator logs outside `shared_state`'s mutex and
+/// persisting decoded rows + autonomous watchtower checkpoints atomically.
+pub fn poll_evm_once(
+    shared_state: &Arc<Mutex<AppState>>,
+    db_path: &Path,
+    client: &HubCustodianRpcClient,
+    cfg: &PollerConfig,
+) -> Result<u64, String> {
+    let prior = read_synced_through_block(db_path, cfg.chain_id)?;
+    let from_block = match prior {
+        None => cfg.deploy_block,
+        Some(s) => cfg.deploy_block.max(s.saturating_add(1)),
+    };
+    let head = client.block_number().map_err(|e| format!("eth_blockNumber: {e}"))?;
+    if head < from_block {
+        return Ok(0);
+    }
+
+    let pool_topics = [
+        B256::from(SHIELD_TOPIC0),
+        B256::from(TRANSACT_TOPIC0),
+        B256::from(NULLIFIED_TOPIC0),
+        B256::from(UNSHIELD_TOPIC0),
+    ];
+    let adj_topics = [B256::from(CHALLENGE_REGISTERED_TOPIC0)];
+
+    let mut total_chunks = 0u64;
+    let mut chunk_start = from_block;
+    while chunk_start <= head {
+        let chunk_end = head.min(chunk_start.saturating_add(MAX_LOG_CHUNK_BLOCKS - 1));
+
+        let mut pool_rows = Vec::new();
+        if let Some(pool_addr) = cfg.pool {
+            let logs = client
+                .get_logs(pool_addr, chunk_start, chunk_end, Some(&pool_topics))
+                .map_err(|e| format!("pool eth_getLogs({chunk_start}..={chunk_end}): {e}"))?;
+            for log in logs {
+                if let Some(decoded) = decode_pool_log(&log)? {
+                    pool_rows.push(PendingPoolRow {
+                        block_number: log.block_number,
+                        log_index: log.log_index,
+                        kind: decoded.kind(),
+                        data_json: decoded.into_data_json(),
+                    });
+                }
+            }
+        }
+
+        let mut raw_challenges = Vec::new();
+        if let Some(adj_addr) = cfg.adjudicator {
+            let logs = client
+                .get_logs(adj_addr, chunk_start, chunk_end, Some(&adj_topics))
+                .map_err(|e| format!("adjudicator eth_getLogs({chunk_start}..={chunk_end}): {e}"))?;
+            for log in logs {
+                if let Some(challenge_turn) = decode_challenge_registered_turn(&log)? {
+                    raw_challenges.push((log.block_number, log.log_index, log.block_hash, challenge_turn));
+                }
+            }
+        }
+
+        let mut parent_hashes: HashMap<u64, String> = HashMap::new();
+        for (block_number, _, _, _) in &raw_challenges {
+            if !parent_hashes.contains_key(block_number) {
+                let parent = match client
+                    .get_block_by_number(*block_number)
+                    .map_err(|e| format!("eth_getBlockByNumber({block_number}): {e}"))?
+                {
+                    Some(hdr) => lower_b256(hdr.parent_hash),
+                    None => lower_b256(B256::ZERO),
+                };
+                parent_hashes.insert(*block_number, parent);
+            }
+        }
+
+        let mut challenges: Vec<PendingChallenge> = raw_challenges
+            .into_iter()
+            .map(|(block_number, log_index, block_hash, challenge_turn)| PendingChallenge {
+                block_number,
+                log_index,
+                block_hash: lower_b256(block_hash),
+                parent_hash: parent_hashes
+                    .get(&block_number)
+                    .cloned()
+                    .unwrap_or_else(|| lower_b256(B256::ZERO)),
+                challenge_turn,
+            })
+            .collect();
+        challenges.sort_by_key(|c| (c.block_number, c.log_index));
+
+        persist_polled_chunk(shared_state, db_path, cfg.chain_id, chunk_end, &pool_rows, &challenges)?;
+
+        total_chunks += 1;
+        if chunk_end == u64::MAX {
+            break;
+        }
+        chunk_start = chunk_end + 1;
+    }
+
+    Ok(total_chunks)
+}
+
+fn persist_polled_chunk(
+    shared_state: &Arc<Mutex<AppState>>,
+    db_path: &Path,
+    chain_id: u64,
+    chunk_end: u64,
+    pool_rows: &[PendingPoolRow],
+    challenges: &[PendingChallenge],
+) -> Result<(), String> {
+    let mut state_guard = match shared_state.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    {
+        let mut conn = store::open(db_path).map_err(|e| e.to_string())?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        for row in pool_rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO pool_event (chain_id, block_number, log_index, event_type, data_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![chain_id as i64, row.block_number as i64, row.log_index as i64, row.kind.as_str(), row.data_json],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "INSERT INTO chain_sync (chain_id, synced_through_block) VALUES (?1, ?2) \
+             ON CONFLICT(chain_id) DO UPDATE SET synced_through_block = MAX(synced_through_block, excluded.synced_through_block)",
+            params![chain_id as i64, chunk_end as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+
+    for ch in challenges {
+        let conn = store::open(db_path).map_err(|e| e.to_string())?;
+        let already_recorded: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM watchtower_response WHERE block_hash = ?1 AND block_number = ?2) \
+                 OR EXISTS(SELECT 1 FROM indexed_event WHERE block_hash = ?1 AND block_number = ?2 AND event_name = 'ChallengeRegistered')",
+                params![ch.block_hash, ch.block_number as i64],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if already_recorded {
+            continue;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO block_progress (block_hash, parent_hash, block_number, canonical) VALUES (?1, ?2, ?3, 1)",
+            params![ch.block_hash, ch.parent_hash, ch.block_number as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO indexed_event (block_hash, block_number, contract, event_name, data_json) \
+             VALUES (?1, ?2, 'ArmadaNitroAdjudicator', 'ChallengeRegistered', ?3)",
+            params![
+                ch.block_hash,
+                ch.block_number as i64,
+                serde_json::json!({ "challenge_turn": ch.challenge_turn }).to_string(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+
+        let effect = apply_challenge_registered(&mut state_guard, ch.challenge_turn).map_err(|e| e.to_string())?;
+        if let ClientEffect::SubmitCheckpoint { channel_id, held_turn } = effect {
+            let wt_conn = store::open(db_path).map_err(|e| e.to_string())?;
+            let exists_wt: bool = wt_conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM watchtower_response WHERE block_hash = ?1 AND block_number = ?2)",
+                    params![ch.block_hash, ch.block_number as i64],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !exists_wt {
+                wt_conn
+                    .execute(
+                        "INSERT INTO watchtower_response (block_hash, block_number, channel_id, held_turn) VALUES (?1, ?2, ?3, ?4)",
+                        params![ch.block_hash, ch.block_number as i64, channel_id as i64, held_turn as i64],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -885,5 +1491,79 @@ mod tests {
         let ranged_commitments: Vec<&str> =
             ranged_body["shields"].as_array().expect("array").iter().map(|s| s["commitment"].as_str().unwrap()).collect();
         assert_eq!(ranged_commitments, vec!["0x02"]);
+    }
+
+    #[test]
+    fn quick_sync_flattens_array_pool_events_while_preserving_single_objects() {
+        let mut state = AppState::open(scratch_db("quick-sync-arrays"), false).expect("open");
+        let genesis = serde_json::json!({"block_hash":"0xg","parent_hash":"0x0","block_number":0,"events":[]});
+        assert_eq!(ingest(&mut state, &genesis).status, 200);
+
+        let block1 = serde_json::json!({
+            "block_hash": "0xa", "parent_hash": "0xg", "block_number": 1,
+            "events": [
+                {
+                    "contract":"ArmadaPool","event_name":"Shield","chain_id":31337,"log_index":0,
+                    "data":[{"position":0,"hash":"01"},{"position":1,"hash":"02"}]
+                },
+                {
+                    "contract":"ArmadaPool","event_name":"Unshield","chain_id":31337,"log_index":1,
+                    "data":{"to":"0xdd"}
+                }
+            ],
+        });
+        assert_eq!(ingest(&mut state, &block1).status, 200);
+
+        let resp = handle(&mut state, &req("GET", "/v2/quick-sync/31337", ""));
+        assert_eq!(resp.status, 200);
+        let body: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
+        let shields = body["shields"].as_array().expect("shields array");
+        assert_eq!(shields.len(), 2);
+        assert_eq!(shields[0]["hash"], "01");
+        assert_eq!(shields[0]["blockNumber"], 1);
+        assert_eq!(shields[1]["hash"], "02");
+        assert_eq!(shields[1]["blockNumber"], 1);
+        assert_eq!(body["unshields"][0]["to"], "0xdd");
+        assert_eq!(body["unshields"][0]["logIndex"], 1);
+    }
+
+    #[test]
+    fn decoders_return_none_on_unknown_topic_and_error_on_truncated_known_abi() {
+        let addr: Address = "0x1111111111111111111111111111111111111111".parse().unwrap();
+        let unknown = Log {
+            address: addr,
+            topics: vec![B256::ZERO],
+            data: vec![],
+            block_number: 1,
+            block_hash: B256::ZERO,
+            transaction_hash: B256::ZERO,
+            log_index: 0,
+        };
+        assert!(decode_pool_log(&unknown).expect("ok none").is_none());
+        assert!(decode_challenge_registered_turn(&unknown).expect("ok none").is_none());
+
+        for topic in [SHIELD_TOPIC0, TRANSACT_TOPIC0, NULLIFIED_TOPIC0, UNSHIELD_TOPIC0] {
+            let bad = Log {
+                address: addr,
+                topics: vec![B256::from(topic)],
+                data: vec![0u8; 4],
+                block_number: 1,
+                block_hash: B256::ZERO,
+                transaction_hash: B256::ZERO,
+                log_index: 0,
+            };
+            assert!(decode_pool_log(&bad).is_err(), "truncated ABI must not fail open");
+        }
+
+        let bad_challenge = Log {
+            address: addr,
+            topics: vec![B256::from(CHALLENGE_REGISTERED_TOPIC0)],
+            data: vec![0u8; 32],
+            block_number: 1,
+            block_hash: B256::ZERO,
+            transaction_hash: B256::ZERO,
+            log_index: 0,
+        };
+        assert!(decode_challenge_registered_turn(&bad_challenge).is_err());
     }
 }

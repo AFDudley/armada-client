@@ -28,7 +28,7 @@ pub mod primitives;
 // `hex`/`zeroize`/`alloy-primitives` as its own direct dependencies —
 // every non-core-model crates.io dependency this workspace vendors offline
 // via Nix lives in exactly one `Cargo.toml`.
-pub use alloy_primitives::{Address, B256, U256};
+pub use alloy_primitives::{keccak256, Address, B256, U256};
 pub use hex;
 pub use rand_chacha;
 pub use zeroize::{Zeroize, Zeroizing};

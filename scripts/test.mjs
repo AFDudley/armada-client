@@ -2850,6 +2850,287 @@ function runVerifyInterfaceRelayer() {
   })();
 }
 
+// Pebble arc-465: background EVM log poller for live /v2/quick-sync and
+// autonomous watchtower. Runs `cargo test --test evm_poller` plus live
+// HTTP checks against the compiled `armada-daemon` binary wired to a real
+// loopback HTTP JSON-RPC server (pure Node `node:http`, zero external npm
+// dependencies).
+function runVerifyEvmPoller() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const cargo_test_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "evm_poller"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    let quicksync_live_ok = false;
+    let watchtower_live_ok = false;
+
+    if (daemon_built_ok) {
+      const http = await import("node:http");
+      const workDir = mkdtempSync(join(tmpdir(), "evm-poller-live-"));
+      const POOL = "0x1111111111111111111111111111111111111111";
+      const ADJ = "0x2222222222222222222222222222222222222222";
+      const SENDER = "0x3333333333333333333333333333333333333333";
+
+      const SHIELD_TOPIC0 = "0x3a5b9dc26075a3801a6ddccf95fec485bb7500a91b44cec1add984c21ee6db3b";
+      const TRANSACT_TOPIC0 = "0x56a618cda1e34057b7f849a5792f6c8587a2dbe11c83d0254e72cb3daffda7d1";
+      const NULLIFIED_TOPIC0 = "0x781745c57906dc2f175fec80a9c691744c91c48a34a83672c41c2604774eb11f";
+      const UNSHIELD_TOPIC0 = "0xd93cf895c7d5b2cd7dc7a098b678b3089f37d91f48d9b83a0800a91cbdf05284";
+      const CHALLENGE_TOPIC0 = "0x0aa12461ee6c137332989aa12cec79f4772ab2c1a8732a382aada7e9f3ec9d34";
+
+      const wordU = (n) => BigInt(n).toString(16).padStart(64, "0");
+      const wordAddr = (a) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+
+      const shieldData =
+        "0x" +
+        [
+          wordU(0), // treeNumber
+          wordU(0), // startPosition
+          wordU(160), // commitments offset
+          wordU(352), // shieldCiphertext offset (160 + 32 + 160)
+          wordU(512), // fees offset (352 + 32 + 128)
+          wordU(1), // commitments.len
+          wordU(1), // npk = 1
+          wordU(0), // tokenType = 0 (ERC20)
+          wordAddr("0x5fbdb2315678afecb367f032d93f642f64180aa3"),
+          wordU(0), // tokenSubID
+          wordU(1000000), // value
+          wordU(1), // shieldCiphertext.len
+          "aa".repeat(32),
+          "bb".repeat(32),
+          "cc".repeat(32),
+          "dd".repeat(32),
+          wordU(0), // fees.len
+        ].join("");
+
+      const transactData =
+        "0x" +
+        [
+          wordU(0), // treeNumber
+          wordU(1), // startPosition
+          wordU(128), // hash offset
+          wordU(192), // ciphertext offset
+          wordU(1), // hash.len
+          "ef".repeat(32),
+          wordU(1), // ciphertext.len
+          wordU(32), // elem[0] offset rel to array data
+          // elem[0] (8 head words = 256 bytes)
+          "01".repeat(32),
+          "02".repeat(32),
+          "03".repeat(32),
+          "04".repeat(32),
+          "05".repeat(32),
+          "06".repeat(32),
+          wordU(256), // annotationData offset
+          wordU(288), // memo offset
+          wordU(0), // annotationData len
+          wordU(0), // memo len
+        ].join("");
+
+      const nullifiedData = "0x" + [wordU(0), wordU(64), wordU(1), wordU(42)].join("");
+
+      const unshieldData =
+        "0x" +
+        [
+          wordAddr("0x4444444444444444444444444444444444444444"),
+          wordU(0),
+          wordAddr("0x5fbdb2315678afecb367f032d93f642f64180aa3"),
+          wordU(0),
+          wordU(500000),
+          wordU(500),
+        ].join("");
+
+      const challengeData =
+        "0x" +
+        [
+          wordU(1234), // finalizesAt
+          wordU(96), // proof offset
+          wordU(128), // candidate offset
+          wordU(0), // proof.len
+          wordU(64), // variablePart offset rel to candidate
+          wordU(256), // sigs offset rel to candidate
+          wordU(128), // outcome offset rel to vp
+          wordU(160), // appData offset rel to vp
+          wordU(1), // turnNum = 1
+          wordU(0), // isFinal = false
+          wordU(0), // outcome.len
+          wordU(0), // appData.len
+          wordU(0), // sigs.len
+        ].join("");
+
+      let headBlock = 2;
+      const rpcLogs = [
+        {
+          address: POOL,
+          topics: [SHIELD_TOPIC0],
+          data: shieldData,
+          blockNumber: "0x2",
+          blockHash: "0x" + wordU(0x1002),
+          transactionHash: "0x" + "11".repeat(32),
+          logIndex: "0x0",
+        },
+        {
+          address: POOL,
+          topics: [TRANSACT_TOPIC0],
+          data: transactData,
+          blockNumber: "0x2",
+          blockHash: "0x" + wordU(0x1002),
+          transactionHash: "0x" + "22".repeat(32),
+          logIndex: "0x1",
+        },
+        {
+          address: POOL,
+          topics: [NULLIFIED_TOPIC0],
+          data: nullifiedData,
+          blockNumber: "0x2",
+          blockHash: "0x" + wordU(0x1002),
+          transactionHash: "0x" + "33".repeat(32),
+          logIndex: "0x2",
+        },
+        {
+          address: POOL,
+          topics: [UNSHIELD_TOPIC0],
+          data: unshieldData,
+          blockNumber: "0x2",
+          blockHash: "0x" + wordU(0x1002),
+          transactionHash: "0x" + "44".repeat(32),
+          logIndex: "0x3",
+        },
+      ];
+
+      const rpcServer = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          let result = null;
+          if (body.method === "eth_accounts") result = [SENDER];
+          else if (body.method === "eth_chainId") result = "0x7a69";
+          else if (body.method === "eth_blockNumber") result = "0x" + headBlock.toString(16);
+          else if (body.method === "eth_getBlockByNumber") {
+            const raw = body.params?.[0] ?? "0x0";
+            const num = raw === "latest" ? headBlock : parseInt(raw, 16);
+            const parent = num === 0 ? 0 : num - 1;
+            result = {
+              number: "0x" + num.toString(16),
+              hash: "0x" + wordU(0x1000 + num),
+              parentHash: "0x" + wordU(0x1000 + parent),
+              timestamp: "0x67000000",
+            };
+          } else if (body.method === "eth_getLogs") {
+            const filter = body.params?.[0] ?? {};
+            const addr = (filter.address ?? "").toLowerCase();
+            const fromB = parseInt(filter.fromBlock ?? "0x0", 16);
+            const toB = parseInt(filter.toBlock ?? "0x0", 16);
+            const t0Raw = filter.topics?.[0];
+            const t0List = Array.isArray(t0Raw)
+              ? t0Raw.map((x) => x.toLowerCase())
+              : typeof t0Raw === "string"
+                ? [t0Raw.toLowerCase()]
+                : null;
+            result = rpcLogs.filter((l) => {
+              const bn = parseInt(l.blockNumber, 16);
+              const t0Ok = t0List === null || t0List.includes(l.topics[0].toLowerCase());
+              return l.address.toLowerCase() === addr && bn >= fromB && bn <= toB && t0Ok;
+            });
+          }
+          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
+          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          res.end(payload);
+        });
+      });
+
+      let daemon = null;
+      try {
+        await new Promise((resolve) => rpcServer.listen(0, "127.0.0.1", resolve));
+        const rpcPort = rpcServer.address().port;
+        const rpcUrl = `http://127.0.0.1:${rpcPort}`;
+
+        daemon = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "poller.sqlite3"),
+          "--evm-rpc-url",
+          rpcUrl,
+          "--pool",
+          POOL,
+          "--adjudicator",
+          ADJ,
+          "--chain-id",
+          "31337",
+          "--poll-interval-ms",
+          "50",
+          "--deploy-block",
+          "1",
+        ]);
+
+        const qsDeadline = Date.now() + 10000;
+        while (Date.now() < qsDeadline) {
+          const qsRes = await fetch(`${daemon.baseUrl}/v2/quick-sync/31337`);
+          const qs = await qsRes.json();
+          if (qs.syncedThroughBlock >= 2 && (qs.shields?.length ?? 0) === 1) {
+            quicksync_live_ok =
+              qs.schemaVersion === 1 &&
+              qs.shields[0].hash === "09dfe038a8e24ca7e324730f864faa87bf078140b8eab5425755e9839ef5418f" &&
+              qs.transacts?.length === 1 &&
+              qs.nullifiers?.length === 1 &&
+              qs.nullifiers[0].nullifier === "42" &&
+              qs.unshields?.length === 1;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+
+        await postJson(daemon.baseUrl, "/action", { type: "Shield", amount: 100 });
+        await postJson(daemon.baseUrl, "/action", { type: "OpenYieldChannel", channel_id: 1, amount: 100 });
+        await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 1 });
+        await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 1 });
+
+        rpcLogs.push({
+          address: ADJ,
+          topics: [CHALLENGE_TOPIC0, "0x" + wordU(1)],
+          data: challengeData,
+          blockNumber: "0x3",
+          blockHash: "0x" + wordU(0x1003),
+          transactionHash: "0x" + "55".repeat(32),
+          logIndex: "0x0",
+        });
+        headBlock = 3;
+
+        const wtDeadline = Date.now() + 10000;
+        while (Date.now() < wtDeadline) {
+          const wtRes = await fetch(`${daemon.baseUrl}/watchtower/responses`);
+          const wt = await wtRes.json();
+          if ((wt.responses?.length ?? 0) === 1) {
+            watchtower_live_ok = wt.responses[0].channel_id === 1 && wt.responses[0].held_turn === 3;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      } catch {
+        // Leave flags false on unexpected failure.
+      } finally {
+        if (daemon) await stopStage0Daemon(daemon.child);
+        rpcServer.close();
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const passed = daemon_built_ok && cargo_test_ok && quicksync_live_ok && watchtower_live_ok;
+    process.stdout.write(
+      `${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, quicksync_live_ok, watchtower_live_ok })}\n`,
+    );
+    process.exit(passed ? 0 : 1);
+  })();
+}
+
 // Raw-TCP concurrency proof (requirement 2): a connection that sends its
 // request line, waits, then finishes its headers must never block a
 // concurrent fast connection from being accepted/answered — the same
@@ -4745,6 +5026,12 @@ if (args.includes("--verify-interface-relayer")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-evm-poller")) {
+  runVerifyEvmPoller().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -4771,7 +5058,8 @@ if (
   !args.includes("--verify-hub-custodian-evm") &&
   !args.includes("--verify-hub-custodian-contracts") &&
   !args.includes("--verify-interface-quicksync") &&
-  !args.includes("--verify-interface-relayer")
+  !args.includes("--verify-interface-relayer") &&
+  !args.includes("--verify-evm-poller")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
