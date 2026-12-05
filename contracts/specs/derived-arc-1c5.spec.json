@@ -1,0 +1,90 @@
+{
+  "id": "derived-arc-1c5",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a relayer validates a calldata then the relayer submits the calldata.\nWhat holds now? Describe the current, observed state. armada-daemon rejects gasless shield, vault yield adapter, and client-chain relay calls with 400 INVALID_TARGET or INVALID_CHAIN, prices crossContract and shield fees at zero, and returns 404 for GET /cctp-status/:messageHash.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The multi-chain relayer verification output reports passed equal to true after confirming that GET /fees quotes hub and configured client chains with non-zero fee tiers, POST /relay accepts GaslessShieldWrapper, ArmadaYieldAdapter, and client-chain GaslessShieldWrapperClient payloads, GET /status/:txHash supports ?chainId= routing, and GET /cctp-status/:messageHash returns typed CCTP delivery status.\nWhat constraints apply? State them in plain prose. Use scripts/test.mjs with interpreter node and args [\"--verify-interface-relayer-multichain\"] as the behavior oracle with timeout_seconds 180 (run cargo test --manifest-path crates/daemon/Cargo.toml --test interface_relayer_multichain plus live HTTP checks against the compiled armada-daemon binary; exclude --verify-interface-relayer-multichain in the final default-runner if-condition of scripts/test.mjs). Zero new Cargo crates (offline Nix cargoVendor), preserve #![forbid(unsafe_code)], keep 100% compatibility with all existing tests (--verify-interface-relayer, --verify-relay, --verify-daemon, --verify-stage1-unified, cargo test).\n\nExact requirements:\n1. CLI flags in crates/daemon/src/main.rs & Config in crates/daemon/src/lib.rs:\n   - --gasless-wrapper <0xaddr> (optional hub GaslessShieldWrapper address)\n   - --yield-adapter <0xaddr> (optional hub ArmadaYieldAdapter address)\n   - --client-chain <spec> (repeatable; format \"<chainId>=<rpcUrl>|<poolAddr>|<gaslessWrapperClientAddr>\", e.g. \"31338=http://127.0.0.1:8546|0x...|0x...\")\n2. Expanded target & function-selector allowlist in crates/daemon/src/relay.rs:\n   - Hub chain (configured --chain-id):\n     * --pool: 0x407ae1b2 (transact), 0xcd6a3d7f (shield)\n     * --adjudicator: 0x10a87540 (depositFromNote)\n     * --gasless-wrapper (when configured): 0x6e53fbcb (gaslessShield)\n     * --yield-adapter (when configured): 0x11dd9dcf (lendAndShield), 0x4ad454fa (redeemAndShield)\n   - Each configured --client-chain <chainId>:\n     * client poolAddr: 0x407ae1b2 (transact), 0xcd6a3d7f (shield)\n     * client gaslessWrapperClientAddr: 0xd34e1968 (gaslessCrossChainShield)\n   - Keep strict target-to-selector pairing (e.g. gaslessShield selector only allowed on gasless_wrapper, lendAndShield/redeemAndShield only allowed on yield_adapter, unknown target -> 400 INVALID_TARGET, unknown selector -> 400 INVALID_DATA, unknown chainId -> 400 INVALID_CHAIN).\n3. Multi-chain /fees, /relay, /status/:txHash, /health:\n   - GET /fees[?chainId=<u64>]: accept hub chainId OR any configured client chainId (400 INVALID_CHAIN otherwise); return non-zero decimal USDC base-unit strings for all armada-interface tiers: transfer (\"5000\"), unshield (\"5000\"), crossContract (\"5000\"), crossChainShield (\"5000\"), crossChainUnshield (\"5000\"), shield (\"5000\"), shieldXchain (\"5000\") while preserving all legacy fields.\n   - POST /relay: route eth_sendTransaction to the matching chain HubCustodianRpcClient (hub or client chain, resolving sender via --relayer-sender or eth_accounts()[0] per chain), recording tx_hash -> chain_id in RelayShared so GET /status/:txHash works both with and without ?chainId=<u64>.\n   - GET /status/:txHash[?chainId=<u64>]: query eth_getTransactionReceipt on the matching chain RPC (prefer ?chainId= if given, else recorded chain_id for txHash, else hub).\n   - GET /health: include a chain entry in chains[] for the hub plus every configured client chain (with live eth_blockNumber chainHead when RPC is configured).\n4. GET /cctp-status/:messageHash (matching armada-interface src/lib/relayer.ts::fetchCctpDeliveryStatus):\n   - Route GET /cctp-status/:messageHash in server.rs (404 when relayer disabled).\n   - Validate 0x + 64 hex chars (400 INVALID_DATA otherwise).\n   - Return JSON { \"status\": \"pending\" | \"delivered\" | \"failed\", \"destTxHash\"?: \"0x...\", \"amount\"?: \"...\", \"feeExecuted\"?: \"...\", \"error\"?: \"...\" } (defaulting unknown valid messageHash to 200 { \"status\": \"pending\" } when not yet recorded, or returning recorded delivery state if tracked via RelayShared).\n5. Tests & Oracle:\n   - Add crates/daemon/tests/interface_relayer_multichain.rs verifying hub gaslessShield, yield lendAndShield/redeemAndShield, selector-target mismatch rejection (400 INVALID_DATA), multi-chain client relay + /fees?chainId=31338 + /status/:txHash?chainId=31338 against two mock TCP JSON-RPC servers, /health multi-chain chains[], and GET /cctp-status/:messageHash.\n   - Add --verify-interface-relayer-multichain to scripts/test.mjs running cargo test --manifest-path crates/daemon/Cargo.toml --test interface_relayer_multichain and live HTTP checks against the compiled daemon, outputting JSON {\"passed\": true, ...}.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/lib.rs, crates/daemon/src/main.rs, crates/daemon/src/relay.rs, crates/daemon/src/server.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: wire-adapter-only\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: wire-adapter-only\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: wire-adapter-only\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: multi-chain-relayer-allowlist-and-cctp\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: wire-adapter-only\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: verify-interface-relayer-multichain-passes",
+  "restatement": "If a relayer X1 validates a calldata X2 then the relayer X1 submits the calldata X2.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a relayer X1 validates a calldata X2 then the relayer X1 submits the calldata X2."
+    }
+  ],
+  "goal": "If a relayer X1 validates a calldata X2 then the relayer X1 submits the calldata X2.",
+  "acceptance_criteria": [
+    "If a relayer X1 validates a calldata X2 then the relayer X1 submits the calldata X2. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a relayer X1 validates a calldata X2 then the relayer X1 submits the calldata X2. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a relayer X1 validates a calldata X2 then the relayer X1 submits the calldata X2. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a relayer X1 validates a calldata X2 then the relayer X1 submits the calldata X2. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "passed",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-interface-relayer-multichain"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "wire-adapter-only"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "wire-adapter-only"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "wire-adapter-only"
+    },
+    {
+      "acceptance": "multi-chain-relayer-allowlist-and-cctp",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_5",
+      "reason": "wire-adapter-only"
+    },
+    {
+      "acceptance": "verify-interface-relayer-multichain-passes",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-003",
+    "AC-012"
+  ]
+}
