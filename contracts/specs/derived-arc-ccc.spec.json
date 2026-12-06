@@ -1,0 +1,129 @@
+{
+  "id": "derived-arc-ccc",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a relayer validates a calldata then the relayer verifies a fee-schedule.\nWhat holds now? Describe the current, observed state. The daemon relayer rejects uppercase hex selectors on valid allowlisted targets, accepts relay requests with omitted declared value without checking calldata fees, submits reverting transactions without prior gas estimation, returns synthetic transaction hashes and confirmed status when no EVM RPC is configured, evicts one chain's fee quote when another chain is quoted, and blocks concurrent health and quick-sync requests while a relay submission is in flight.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The live EVM relayer verification output reports ok equal to true, typed_allowlist_ok equal to true, calldata_fee_verified_ok equal to true, gas_estimate_fail_closed_ok equal to true, per_chain_quotes_ok equal to true, zero_offline_stubs_ok equal to true, and non_blocking_rpc_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-relayer-cbc returning single-line JSON {ok, typed_allowlist_ok, calldata_fee_verified_ok, gas_estimate_fail_closed_ok, per_chain_quotes_ok, zero_offline_stubs_ok, non_blocking_rpc_ok} (exit 0 iff ok===true) with timeout_seconds 180 and included in the default npm run check sweep (NEVER excluded from default sweep). Zero new Cargo crates (offline Nix cargoVendor), preserve #![forbid(unsafe_code)]. Coordinate cleanly with open pebble arc-551 on crates/daemon/src/relay.rs so RelayConfig keeps clean extensibility for typed extra targets: (1) Parse RelayConfig and ClientChainConfig addresses once at CLI/config boundary into armada_crypto::Address and 4-byte [u8; 4] Selector constants (derived via keccak256 of canonical ABI signatures, verified against compiled artifacts in packages/contracts/abi/); parse RelayRequest { chain_id: u64, to: Address, data: Vec<u8> (selector: [u8; 4]) } once at the HTTP edge (case-insensitive hex, zero .to_lowercase()/.get(0..10) string matching). (2) Delete the offline synthetic tx-hash generator and fake confirmed blockNumber:1 status fallback from production relay.rs (moving any offline test helpers strictly into #[cfg(test)] / tests/); starting --enable-relayer without a real --evm-rpc-url fails fast at startup. (3) Enforce AC-003 and AC-012 fail-closed fee verification in step 5: when declared_value is omitted, decode the real transact/depositFromNote/lendAndShield calldata and verify the broadcaster fee obligation instead of skipping step 5; reject insufficient or malformed fee payloads with 402 FEE_INSUFFICIENT / FEE_TOO_LOW. (4) Make fee quotes per-chain (HashMap<u64, QuoteRing>) so quoting one chain never evicts another chain's quote. (5) Implement real eth_estimateGas in hub_custodian_rpc.rs and run it at step 7 (failing closed on reverting calldata before broadcast). (6) Replace manual relay.busy: bool with a per-chain RAII lock guard and release the AppState mutex around blocking JSON-RPC calls (eth_estimateGas, eth_sendTransaction, eth_getTransactionReceipt, eth_blockNumber) so concurrent /health and /v2/quick-sync requests never stall behind RPC I/O. (7) Verify against a real live anvil instance (AC-010, no mock_rpc acceptance) in crates/daemon/tests/relayer_cbc_anvil.rs and scripts/test.mjs --verify-relayer-cbc. Use scripts/test.mjs with interpreter node and args ['--verify-relayer-cbc'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/relay.rs, crates/daemon/src/hub_custodian_rpc.rs, crates/daemon/src/server.rs, crates/daemon/src/lib.rs, crates/daemon/tests/relayer_cbc_anvil.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing relayer, calldata, and fee-schedule vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Replace raw String addresses, string-sliced selectors, manual busy bool, global quote slot, and optional offline broadcast with closed Rust domain types and per-chain RAII locking.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-003, AC-004, AC-005, and AC-012 fail-closed fee verification, real gas estimation, and zero production stubs.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse Address, Selector, Bytes, and MessageHash once at the CLI and HTTP boundaries.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile Rust workspace under #![forbid(unsafe_code)] and pass cargo test and npm run build.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run scripts/test.mjs --verify-relayer-cbc against real live anvil inside the standing npm run check gate with zero excluded checks.",
+  "restatement": "If a relayer X1 validates a calldata then the relayer X1 verifies a fee-schedule.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a relayer X1 validates a calldata then the relayer X1 verifies a fee-schedule."
+    }
+  ],
+  "goal": "If a relayer X1 validates a calldata then the relayer X1 verifies a fee-schedule.",
+  "acceptance_criteria": [
+    "If a relayer X1 validates a calldata then the relayer X1 verifies a fee-schedule. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a relayer X1 validates a calldata then the relayer X1 verifies a fee-schedule. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a relayer X1 validates a calldata then the relayer X1 verifies a fee-schedule. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a relayer X1 validates a calldata then the relayer X1 verifies a fee-schedule. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "typed_allowlist_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "calldata_fee_verified_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "gas_estimate_fail_closed_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "per_chain_quotes_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "zero_offline_stubs_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "non_blocking_rpc_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-relayer-cbc"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing relayer, calldata, and fee-schedule vocabulary."
+    },
+    {
+      "acceptance": "Replace raw String addresses, string-sliced selectors, manual busy bool, global quote slot, and optional offline broadcast with closed Rust domain types and per-chain RAII locking.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-003, AC-004, AC-005, and AC-012 fail-closed fee verification, real gas estimation, and zero production stubs.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse Address, Selector, Bytes, and MessageHash once at the CLI and HTTP boundaries.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile Rust workspace under #![forbid(unsafe_code)] and pass cargo test and npm run build.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run scripts/test.mjs --verify-relayer-cbc against real live anvil inside the standing npm run check gate with zero excluded checks.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-003",
+    "AC-004",
+    "AC-005",
+    "AC-010",
+    "AC-012"
+  ]
+}
