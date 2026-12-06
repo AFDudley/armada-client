@@ -1,0 +1,109 @@
+{
+  "id": "derived-arc-7da",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a relayer verifies a fee then the relayer validates a calldata.\nWhat holds now? Describe the current, observed state. Supplying declaredValue in POST /relay skips calldata decoding entirely and accepts 4-byte stub data, and omitting declaredValue on TRANSACT_V2, gaslessShield, gaslessCrossChainShield, lendAndShield, redeemAndShield, or atomicCrossChainUnshield unconditionally passes step 5 without inspecting the calldata.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The fee verification check outputs ok equal to true, declared_value_bypass_closed_ok equal to true, gasless_poseidon_fee_ok equal to true, and v2_calldata_decode_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-relayer-fee-cbc returning single-line JSON {ok, declared_value_bypass_closed_ok, gasless_poseidon_fee_ok, v2_calldata_decode_ok} (exit 0 iff ok===true). (1) In crates/daemon/src/relay.rs step 5, delete the caller-supplied declaredValue/declared_value fee-verification bypass so every POST /relay call MUST pass real calldata verification regardless of whether declaredValue is present (reject 4-byte stub calldata with 402 FEE_INSUFFICIENT/FEE_TOO_LOW). (2) Add --relayer-mpk <0x32-byte> to lib.rs/RelayConfig (with a deterministic default for tests) and accept feeShieldRandom on RelayRequest; in crates/daemon/src/transact_abi.rs + relay.rs, ABI-decode GaslessShieldWrapper.gaslessShield (0x6e53fbcb) shieldRequests[] and GaslessShieldWrapperClient.gaslessCrossChainShield (0xd34e1968) feeNote, derive expected_npk = poseidon2(relayer_mpk, feeShieldRandom) via crates/daemon/src/poseidon.rs, and fail closed unless a note matches expected_npk, tokenAddress == usdc (for hub), and value >= advertised_fee. (3) Fail-closed ABI-decode v2 Transaction call shapes (TRANSACT_V2 0xd8ae136a, lendAndShield 0x11dd9dcf/0xf2987ad1, redeemAndShield 0x4ad454fa/0x7e220759, atomicCrossChainUnshield 0x2bcba06a), verifying boundParams.chainID == request.chain_id and non-empty nullifiers, commitments, and commitmentCiphertext (rejecting malformed or truncated calldata). (4) Update existing tests in crates/daemon/src/relay.rs and scripts/test.mjs (--verify-relayer-cbc) to send real ABI-encoded calldata rather than 4-byte stubs. (5) Add crates/daemon/tests/relayer_fee_cbc_anvil.rs (live anvil per AC-010, zero mock_rpc) and wire --verify-relayer-fee-cbc in scripts/test.mjs. Zero new Cargo crates; preserve #![forbid(unsafe_code)]. Use scripts/test.mjs with interpreter node and args ['--verify-relayer-fee-cbc'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/relay.rs, crates/daemon/src/transact_abi.rs, crates/daemon/src/lib.rs, crates/daemon/src/poseidon.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing relayer, fee, and calldata vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed GaslessFeeNote and V2TransactionSummary decoded structs in transact_abi.rs with zero untyped bypass.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Enforces existing AC-003, AC-012, and AC-039 without modifying invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse --relayer-mpk and feeShieldRandom as typed B256/U256 at the CLI and HTTP boundaries.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-relayer-fee-cbc passes against live anvil with zero mock_rpc.",
+  "restatement": "If a relayer X1 verifies a fee then the relayer X1 validates a calldata.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a relayer X1 verifies a fee then the relayer X1 validates a calldata."
+    }
+  ],
+  "goal": "If a relayer X1 verifies a fee then the relayer X1 validates a calldata.",
+  "acceptance_criteria": [
+    "If a relayer X1 verifies a fee then the relayer X1 validates a calldata. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a relayer X1 verifies a fee then the relayer X1 validates a calldata. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a relayer X1 verifies a fee then the relayer X1 validates a calldata. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a relayer X1 verifies a fee then the relayer X1 validates a calldata. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "declared_value_bypass_closed_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "gasless_poseidon_fee_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "v2_calldata_decode_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-relayer-fee-cbc"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing relayer, fee, and calldata vocabulary."
+    },
+    {
+      "acceptance": "Define typed GaslessFeeNote and V2TransactionSummary decoded structs in transact_abi.rs with zero untyped bypass.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "Enforces existing AC-003, AC-012, and AC-039 without modifying invariants.ir.json."
+    },
+    {
+      "acceptance": "Parse --relayer-mpk and feeShieldRandom as typed B256/U256 at the CLI and HTTP boundaries.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-relayer-fee-cbc passes against live anvil with zero mock_rpc.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-003",
+    "AC-012",
+    "AC-039"
+  ]
+}
