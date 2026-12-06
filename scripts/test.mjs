@@ -4280,6 +4280,7 @@ function runVerifyMetalexCyberraise() {
     }
 
     const daemon_built_ok = buildStage0Daemon(cwd);
+    ensureContractsBuilt(cwd);
 
     // `scripts/metalex-fixturenet-cyberraise.mjs` fails loud without a
     // manifest — run it with `FIXTURENET_MANIFEST` explicitly unset,
