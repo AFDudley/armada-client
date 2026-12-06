@@ -1,0 +1,107 @@
+{
+  "id": "derived-arc-8fb",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a watcher monitors a chain then the watcher reports a status.\nWhat holds now? Describe the current, observed state. GET /health hardcodes top-level status to healthy even when one or more entries in chains[] report status degraded or stale.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The top-level health verification output reports ok equal to true, healthy_when_all_healthy_ok equal to true, unhealthy_when_chain_degraded_ok equal to true, and stale_when_chain_stale_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-health-status-cbc returning single-line JSON {ok, healthy_when_all_healthy_ok, unhealthy_when_chain_degraded_ok, stale_when_chain_stale_ok} (exit 0 iff ok===true). (1) In crates/daemon/src/server.rs::health, compute top-level status as a pure function of all ChainHealth entries (hub + every client chain): return 'unhealthy' if any chain is 'degraded', else 'stale' if any chain is 'stale', else 'healthy' (matching armada-interface useRelayerHealth.ts which branches on data.status === 'unhealthy'). (2) Add unit tests in server.rs and a live-anvil test in crates/daemon/tests/poller_cbc_anvil.rs proving top-level status transitions healthy -> unhealthy when a chain RPC stops, and expose --verify-health-status-cbc in scripts/test.mjs. Zero new Cargo crates; preserve #![forbid(unsafe_code)]. Use scripts/test.mjs with interpreter node and args ['--verify-health-status-cbc'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/server.rs, crates/daemon/tests/poller_cbc_anvil.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing watcher, chain, and status vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed aggregate_health_status over ChainHealth states in server.rs.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Enforces existing AC-030 without modifying invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Emit accurate top-level status (healthy, stale, unhealthy) on GET /health.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-health-status-cbc passes against live anvil.",
+  "restatement": "If a watcher X1 monitors a chain then the watcher X1 reports a status.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a watcher X1 monitors a chain then the watcher X1 reports a status."
+    }
+  ],
+  "goal": "If a watcher X1 monitors a chain then the watcher X1 reports a status.",
+  "acceptance_criteria": [
+    "If a watcher X1 monitors a chain then the watcher X1 reports a status. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a watcher X1 monitors a chain then the watcher X1 reports a status. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a watcher X1 monitors a chain then the watcher X1 reports a status. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a watcher X1 monitors a chain then the watcher X1 reports a status. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "healthy_when_all_healthy_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "unhealthy_when_chain_degraded_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "stale_when_chain_stale_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-health-status-cbc"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing watcher, chain, and status vocabulary."
+    },
+    {
+      "acceptance": "Define typed aggregate_health_status over ChainHealth states in server.rs.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "Enforces existing AC-030 without modifying invariants.ir.json."
+    },
+    {
+      "acceptance": "Emit accurate top-level status (healthy, stale, unhealthy) on GET /health.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-health-status-cbc passes against live anvil.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-030"
+  ]
+}
