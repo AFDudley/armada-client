@@ -56,10 +56,11 @@ pub struct Config {
     /// real `eth_sendTransaction`/`eth_getTransactionReceipt` broadcast.
     /// Backward-compatible default: `None` (those routes answer `404`).
     /// `None` together with `enable_relayer` is a HARD startup error
-    /// (`parse_args` below) UNLESS `allow_offline_relayer` was also
-    /// given — pebble arc-ccc: a real daemon silently serving synthetic
-    /// tx hashes because an operator forgot `--evm-rpc-url` is the bug
-    /// this flag pairing closes.
+    /// (`parse_args` below) — pebble arc-994: `--enable-relayer`
+    /// unconditionally requires a real `--evm-rpc-url` at CLI startup, no
+    /// opt-in bypass. Pebble arc-ccc: a real daemon silently serving
+    /// synthetic tx hashes because an operator forgot `--evm-rpc-url` is
+    /// the bug this closes.
     pub evm_rpc_url: Option<String>,
     /// Optional deployed `HubCustodian` contract address the
     /// `/hub-custodian/*` routes act against. Required together with
@@ -125,14 +126,6 @@ pub struct Config {
     /// mainnet deployment), mirroring every other target override's
     /// absent-means-default convention.
     pub metalex_targets: Vec<Address>,
-    /// Pebble arc-ccc: an explicit, visible opt-in required to start
-    /// `--enable-relayer` WITHOUT a real `--evm-rpc-url` — absent that
-    /// flag, that combination is a hard startup error (see
-    /// `evm_rpc_url`'s own doc comment). Exists for test/offline
-    /// harnesses that deliberately exercise the pipeline without a live
-    /// chain (this crate's own `#[cfg(test)]` suite does not go through
-    /// CLI parsing at all and is unaffected either way).
-    pub allow_offline_relayer: bool,
     /// Pebble arc-dc6 (AC-006/AC-008): zero or more repeatable
     /// `--cctp-message-transmitter <chainId>=<0xaddr>` flags — each
     /// names a real `MessageTransmitter.sol` deployment on an already-
@@ -160,9 +153,9 @@ fn parse_address_flag(flag: &str, value: &str) -> Result<Address, CliError> {
 /// <0xaddr>` / `--broadcaster-address <0xaddr>` / `--relayer-sender
 /// <0xaddr>` relayer overrides (absent means the historical hardcoded
 /// defaults — see `relay::RelayConfig::default`), and (pebble arc-ccc)
-/// `--usdc-address <0xaddr>` / `--relayer-npk <0x32-byte>` / the explicit
-/// `--allow-offline-relayer` opt-in — every new flag here is
-/// backward-compatible with every existing CLI invocation. Every address-
+/// `--usdc-address <0xaddr>` / `--relayer-npk <0x32-byte>` — every new
+/// flag here is backward-compatible with every existing CLI invocation.
+/// Every address-
 /// or npk-shaped flag is parsed into its typed `armada_crypto::Address`/
 /// `B256` HERE, once, at the CLI boundary — never re-parsed from a
 /// `String` later.
@@ -186,7 +179,6 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut yield_adapter: Option<Address> = None;
     let mut client_chains: Vec<relay::ClientChainConfig> = Vec::new();
     let mut metalex_targets: Vec<Address> = Vec::new();
-    let mut allow_offline_relayer = false;
     let mut cctp_message_transmitters: Vec<(u64, Address)> = Vec::new();
 
     let mut i = 0;
@@ -204,10 +196,6 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
             }
             "--enable-relayer" => {
                 enable_relayer = true;
-                i += 1;
-            }
-            "--allow-offline-relayer" => {
-                allow_offline_relayer = true;
                 i += 1;
             }
             "--evm-rpc-url" => {
@@ -334,15 +322,14 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         }
     }
 
-    // Pebble arc-ccc: `--enable-relayer` without a real `--evm-rpc-url`
-    // used to silently serve synthetic tx hashes forever — a real
-    // production invocation that forgot the flag never found out. Fail
-    // fast, before the listener ever binds, unless the operator
-    // explicitly opted into offline mode.
-    if enable_relayer && evm_rpc_url.is_none() && !allow_offline_relayer {
-        return Err(CliError(
-            "--enable-relayer requires --evm-rpc-url (a real daemon must broadcast against a real chain); pass --allow-offline-relayer to explicitly run the relayer without one".to_string(),
-        ));
+    // Pebble arc-ccc/arc-994: `--enable-relayer` without a real
+    // `--evm-rpc-url` used to silently serve synthetic tx hashes forever
+    // — a real production invocation that forgot the flag never found
+    // out. Fail fast, before the listener ever binds, unconditionally:
+    // there is no opt-in bypass (the deleted `--allow-offline-relayer`)
+    // for a real CLI-started daemon.
+    if enable_relayer && evm_rpc_url.is_none() {
+        return Err(CliError("--enable-relayer requires --evm-rpc-url (a real daemon must broadcast against a real chain)".to_string()));
     }
 
     Ok(Config {
@@ -365,7 +352,6 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         yield_adapter,
         client_chains,
         metalex_targets,
-        allow_offline_relayer,
         cctp_message_transmitters,
     })
 }
@@ -701,27 +687,30 @@ mod tests {
         assert!(!config.enable_relayer);
     }
 
+    /// Pebble arc-994: `--allow-offline-relayer` is deleted entirely —
+    /// an operator who passes it gets the same `unknown flag` rejection
+    /// as any other typo, never a silent no-op.
     #[test]
-    fn parse_args_accepts_enable_relayer_flag_with_explicit_offline_opt_in() {
-        let config = parse_args(&[
+    fn parse_args_rejects_allow_offline_relayer_as_an_unknown_flag() {
+        let result = parse_args(&[
             "--listen".to_string(),
             "127.0.0.1:0".to_string(),
             "--db".to_string(),
             "x.sqlite3".to_string(),
             "--enable-relayer".to_string(),
             "--allow-offline-relayer".to_string(),
-        ])
-        .expect("parses");
-        assert!(config.enable_relayer);
-        assert!(config.allow_offline_relayer);
+        ]);
+        let err = result.err().expect("must fail").0;
+        assert!(err.contains("unknown flag"), "{err}");
     }
 
-    /// Pebble arc-ccc: `--enable-relayer` alone, with neither a real
-    /// `--evm-rpc-url` nor the explicit `--allow-offline-relayer` opt-in,
-    /// must fail fast at parse time — never silently start a daemon that
-    /// will serve synthetic tx hashes forever.
+    /// Pebble arc-994: `--enable-relayer` alone, with no real
+    /// `--evm-rpc-url`, must fail fast at parse time — never silently
+    /// start a daemon that will serve synthetic tx hashes forever, and
+    /// (unlike pebble arc-ccc's prior design) with no opt-in bypass at
+    /// all.
     #[test]
-    fn parse_args_rejects_enable_relayer_without_evm_rpc_url_or_explicit_offline_opt_in() {
+    fn parse_args_rejects_enable_relayer_without_evm_rpc_url() {
         let result = parse_args(&[
             "--listen".to_string(),
             "127.0.0.1:0".to_string(),
@@ -729,11 +718,12 @@ mod tests {
             "x.sqlite3".to_string(),
             "--enable-relayer".to_string(),
         ]);
-        assert!(result.is_err());
+        let err = result.err().expect("must fail").0;
+        assert!(err.contains("--evm-rpc-url"), "{err}");
     }
 
     #[test]
-    fn parse_args_accepts_enable_relayer_with_a_real_evm_rpc_url_and_no_explicit_opt_in() {
+    fn parse_args_accepts_enable_relayer_with_a_real_evm_rpc_url() {
         let config = parse_args(&[
             "--listen".to_string(),
             "127.0.0.1:0".to_string(),
@@ -745,7 +735,7 @@ mod tests {
         ])
         .expect("parses");
         assert!(config.enable_relayer);
-        assert!(!config.allow_offline_relayer);
+        assert_eq!(config.evm_rpc_url.as_deref(), Some("http://127.0.0.1:8545"));
     }
 
     #[test]

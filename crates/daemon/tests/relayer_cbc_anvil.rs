@@ -20,9 +20,10 @@
 //!    real spawned `armada-daemon` binary while both drive the SAME
 //!    `anvil` RPC peer.
 //!
-//! A fourth test proves the CLI-level fail-fast: a real spawned
-//! `armada-daemon --enable-relayer` with no `--evm-rpc-url` and no
-//! `--allow-offline-relayer` exits nonzero before ever binding a port.
+//! A fourth test proves the CLI-level fail-fast (pebble arc-994: no
+//! opt-in bypass exists anymore): a real spawned `armada-daemon
+//! --enable-relayer` with no `--evm-rpc-url` exits nonzero before ever
+//! binding a port.
 
 mod support;
 
@@ -294,12 +295,13 @@ fn post(base_url: &str, path: &str, body: &str) -> (u16, String) {
     (status, resp_body)
 }
 
-/// Pebble arc-ccc: a real spawned `armada-daemon --enable-relayer` with no
-/// `--evm-rpc-url` and no `--allow-offline-relayer` must fail fast — exit
-/// nonzero before ever binding a port, never silently serve synthetic tx
-/// hashes.
+/// Pebble arc-ccc/arc-994: a real spawned `armada-daemon --enable-relayer`
+/// with no `--evm-rpc-url` must fail fast — exit nonzero before ever
+/// binding a port, never silently serve synthetic tx hashes. No opt-in
+/// bypass exists (`--allow-offline-relayer` is deleted): this is now
+/// unconditional.
 #[test]
-fn real_daemon_process_fails_fast_when_enable_relayer_has_no_real_rpc_or_explicit_opt_in() {
+fn real_daemon_process_fails_fast_when_enable_relayer_has_no_real_rpc() {
     let bin = env!("CARGO_BIN_EXE_armada-daemon");
     let db = scratch_db("fail-fast-no-rpc");
     let output = Command::new(bin)

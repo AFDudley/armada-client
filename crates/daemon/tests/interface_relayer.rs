@@ -53,6 +53,24 @@ fn enabled_state(name: &str) -> AppState {
     AppState::open(scratch_db(name), true).expect("open")
 }
 
+/// `enabled_state` wired to a real (mock-backed — see this file's own
+/// doc comment on why `mock_rpc` stands in for `anvil` here) chain-31337
+/// `ChainBroadcast`. Pebble arc-994 deleted the offline synthetic
+/// tx-hash fallback `prepare_relay` used to fall back to with no
+/// `evm_by_chain` entry wired — every test below whose claim depends on
+/// an actual successful submission (dedup, idempotency replay, a real
+/// status lookup) now needs a real chain wired, never a bare
+/// `enabled_state`.
+fn enabled_state_with_broadcast(name: &str, sender: &str) -> (AppState, mock_rpc::MockRpc) {
+    let rpc = mock_rpc::spawn(sender);
+    let mut state = enabled_state(name);
+    state.relay.configure(RelayConfig::default());
+    let client = HubCustodianRpcClient::new(&rpc.base_url).expect("mock rpc client");
+    let sender_address: armada_crypto::Address = sender.parse().expect("valid address");
+    state.relay.set_evm_broadcast(31337, client, sender_address);
+    (state, rpc)
+}
+
 fn json(resp: &armada_daemon::http::Response) -> serde_json::Value {
     serde_json::from_str(&resp.body).expect("valid json response body")
 }
@@ -90,9 +108,12 @@ fn fees_rejects_a_mismatched_chain_id_query_param_with_400_invalid_chain() {
 
 /// CRITICAL (armada-interface never sends declaredValue): an omitted
 /// `declaredValue`/`declared_value` succeeds with `200`, never a `402`.
+/// Pebble arc-994: this now needs a real (mock-backed) chain wired —
+/// the deleted offline fallback used to let this pass with no
+/// `evm_by_chain` entry at all.
 #[test]
 fn relay_succeeds_with_camel_case_fields_and_omitted_declared_value() {
-    let mut state = enabled_state("relay-camel-omitted");
+    let (mut state, _rpc) = enabled_state_with_broadcast("relay-camel-omitted", "0x5555555555555555555555555555555555555555");
     let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
     let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
 
@@ -105,7 +126,7 @@ fn relay_succeeds_with_camel_case_fields_and_omitted_declared_value() {
     })
     .to_string();
     let resp = handle(&mut state, &req("POST", "/relay", &body));
-    assert_eq!(resp.status, 200);
+    assert_eq!(resp.status, 200, "{}", resp.body);
     let parsed = json(&resp);
     assert!(parsed["txHash"].as_str().is_some());
     assert!(parsed["tx_hash"].as_str().is_some());
@@ -134,9 +155,13 @@ fn relay_rejects_an_explicit_low_declared_value_with_fee_too_low_and_legacy_erro
     assert_eq!(parsed["code"], "FEE_TOO_LOW");
 }
 
+/// Pebble arc-994: a real (mock-backed) chain must be wired for this to
+/// mean anything — with no `evm_by_chain` entry, BOTH calls now answer
+/// the SAME `503 RELAYER_UNAVAILABLE` and this assertion would pass
+/// vacuously, proving nothing about the idempotency replay it names.
 #[test]
 fn relay_idempotency_key_replay_returns_the_original_tx_hash_without_resubmitting() {
-    let mut state = enabled_state("relay-idempotency");
+    let (mut state, _rpc) = enabled_state_with_broadcast("relay-idempotency", "0x6666666666666666666666666666666666666666");
     let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
     let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
 
@@ -146,9 +171,11 @@ fn relay_idempotency_key_replay_returns_the_original_tx_hash_without_resubmittin
         "data": TRANSACT_SELECTOR,
         "feesCacheId": cache_id,
         "idempotencyKey": "idem-1",
+        "declaredValue": "5000",
     })
     .to_string();
     let first = json(&handle(&mut state, &req("POST", "/relay", &body)));
+    assert!(first["txHash"].as_str().is_some(), "{first}");
     let replay = json(&handle(&mut state, &req("POST", "/relay", &body)));
     assert_eq!(replay["txHash"], first["txHash"]);
     assert_eq!(replay["tx_hash"], first["tx_hash"]);
@@ -157,9 +184,11 @@ fn relay_idempotency_key_replay_returns_the_original_tx_hash_without_resubmittin
 /// The SAME calldata resubmitted under a DIFFERENT idempotencyKey is a
 /// conflicting resubmission (409), distinct from
 /// `relay_idempotency_key_replay_...` above (SAME key -> 200 replay).
+/// Pebble arc-994: needs a real (mock-backed) chain wired for the FIRST
+/// submission to genuinely succeed and record a real `prior_tx_hash`.
 #[test]
 fn relay_duplicate_calldata_under_a_different_idempotency_key_is_409() {
-    let mut state = enabled_state("relay-duplicate");
+    let (mut state, _rpc) = enabled_state_with_broadcast("relay-duplicate", "0x7777777777777777777777777777777777777777");
     let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
     let cache_id = fees["cache_id"].as_str().expect("cache_id").to_string();
 
@@ -168,13 +197,14 @@ fn relay_duplicate_calldata_under_a_different_idempotency_key_is_409() {
     })
     .to_string();
     let first = json(&handle(&mut state, &req("POST", "/relay", &first_body)));
+    assert!(first["tx_hash"].as_str().is_some(), "{first}");
 
     let second_body = serde_json::json!({
         "chain_id": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "cache_id": cache_id, "idempotency_key": "dup-b", "declared_value": "5000",
     })
     .to_string();
     let second = handle(&mut state, &req("POST", "/relay", &second_body));
-    assert_eq!(second.status, 409);
+    assert_eq!(second.status, 409, "{}", second.body);
     let second_json = json(&second);
     assert_eq!(second_json["error"], "DUPLICATE_TX");
     assert_eq!(second_json["code"], "DUPLICATE_TX");
@@ -200,31 +230,6 @@ fn relay_invalid_target_is_400_with_matching_error_and_code() {
     let parsed = json(&resp);
     assert_eq!(parsed["error"], "INVALID_TARGET");
     assert_eq!(parsed["code"], "INVALID_TARGET");
-}
-
-#[test]
-fn status_offline_known_tx_is_confirmed_and_unknown_tx_is_404_not_found() {
-    let mut state = enabled_state("status-offline");
-    let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
-    let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
-
-    let body = serde_json::json!({
-        "chainId": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id, "declaredValue": "5000",
-    })
-    .to_string();
-    let submit = json(&handle(&mut state, &req("POST", "/relay", &body)));
-    let tx_hash = submit["txHash"].as_str().expect("txHash").to_string();
-
-    let status_resp = handle(&mut state, &req("GET", &format!("/status/{tx_hash}"), ""));
-    assert_eq!(status_resp.status, 200);
-    let status_json = json(&status_resp);
-    assert_eq!(status_json["status"], "confirmed");
-    assert_eq!(status_json["blockNumber"], 1);
-
-    let unknown_resp = handle(&mut state, &req("GET", "/status/0xdoesnotexist", ""));
-    assert_eq!(unknown_resp.status, 404);
-    let unknown_json = json(&unknown_resp);
-    assert_eq!(unknown_json["code"], "NOT_FOUND");
 }
 
 #[test]
@@ -303,6 +308,14 @@ fn relay_broadcasts_a_real_eth_send_transaction_and_status_reflects_the_real_rec
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["blockNumber"], 8);
     assert_eq!(failed["error"], "Transaction reverted");
+
+    // Pebble arc-994: a malformed (not real hex/wrong-length) txHash on
+    // a chain with a real `ChainBroadcast` wired is still a `404` — the
+    // ONLY `404` `status_onchain` can produce, never a `503` (this
+    // chain IS wired; the hash itself just cannot name a real receipt).
+    let unknown_resp = handle(&mut state, &req("GET", "/status/0xdoesnotexist", ""));
+    assert_eq!(unknown_resp.status, 404);
+    assert_eq!(json(&unknown_resp)["code"], "NOT_FOUND");
 }
 
 /// Pebble arc-ccc (AC-012 step 7): a real `eth_estimateGas` failure

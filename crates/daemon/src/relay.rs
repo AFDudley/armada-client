@@ -64,18 +64,20 @@
 //! - `submit_now` calls a real `eth_estimateGas` (step 7) BEFORE ever
 //!   broadcasting, failing closed (`GAS_ESTIMATION_FAILED`) on calldata
 //!   that would revert — never a deterministic stand-in.
-//! - A real daemon process can only ever reach the no-RPC-configured
-//!   branches of `submit_now`'s caller and `status`/`chain_head` when
-//!   `--allow-offline-relayer` was explicitly passed at startup
-//!   (`lib.rs::parse_args`) — `--enable-relayer` alone, with no
-//!   `--evm-rpc-url`, fails fast before the listener ever binds. Those
-//!   branches stay reachable (never deleted) because this crate's own
-//!   long-standing whitebox unit tests below, and several cross-crate
-//!   `tests/*.rs` integration tests, construct an `AppState`/`RelayShared`
-//!   directly (never through CLI parsing) specifically to exercise the
-//!   pipeline without a live chain — an offline MODE is legitimate test
-//!   infrastructure; an offline DEFAULT silently reachable by a
-//!   misconfigured production invocation is the bug this pebble closes.
+//! - `prepare_relay`/`relay_metalex`/`status` never fabricate a result
+//!   when no live chain is wired: a `chain_id` that is configured
+//!   (`is_known_chain`) but has no entry in `evm_by_chain` (no real
+//!   `--evm-rpc-url`/`--client-chain` RPC for it) is a `503
+//!   RELAYER_UNAVAILABLE`, not a synthetic tx hash or a synthetic
+//!   `confirmed` receipt. Pebble arc-994 deleted the zero-padded
+//!   synthetic-counter tx-hash fallback and the CLI opt-in flag
+//!   that used to gate it (`lib.rs::parse_args`) — `--enable-relayer`
+//!   now unconditionally requires `--evm-rpc-url` at CLI startup. This
+//!   crate's own whitebox unit tests below exercise every step-0-through-5
+//!   validation gate without a live chain (those steps never touch
+//!   `evm_by_chain`); the final real-broadcast/real-status claims are
+//!   proved against a genuine `anvil` chain by `tests/relayer_cbc_anvil.rs`
+//!   instead, never by a synthetic stand-in.
 //!
 //! `RelayShared` is a plain field on `AppState`, no outer lock of its
 //! own: `lib.rs::run`'s accept loop still holds the single shared
@@ -85,7 +87,7 @@
 //! exception: the ONLY path that needs the AppState mutex released around
 //! a blocking JSON-RPC round trip.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -492,25 +494,25 @@ struct QuoteRing {
 /// above: the dedup cache catches the SAME calldata resubmitted under a
 /// DIFFERENT idempotency key; this map catches the SAME idempotency key
 /// resubmitted, answering the original result without re-running the
-/// pipeline), submitted transaction hashes for `GET /status/:txHash`'s
-/// offline (no RPC configured for that chain) fallback, `evm_by_chain`
-/// (pebble arc-1c5: one real broadcast target per configured chain, hub
-/// included, keyed by chain id — the single place `submit`/`chain_head`/
-/// `status` resolve "which chain's RPC"; pebble arc-ccc: each value is an
-/// `Arc<ChainBroadcast>` so `relay_live` can clone one out from under the
-/// `AppState` mutex without holding it for the RPC round trip),
-/// `tx_chain` (pebble arc-1c5: which chain a given txHash was submitted
-/// on, so `GET /status/:txHash` without `?chainId=` still asks the right
-/// chain), and `cctp_status` (pebble arc-1c5: recorded real CCTP
-/// delivery outcomes for `GET /cctp-status/:messageHash`).
+/// pipeline), `evm_by_chain` (pebble arc-1c5: one real broadcast target
+/// per configured chain, hub included, keyed by chain id — the single
+/// place `submit`/`chain_head`/`status` resolve "which chain's RPC," and
+/// (pebble arc-994) the ONLY source of truth `status`/`prepare_relay`/
+/// `relay_metalex` ever consult: a `chain_id` absent from this map fails
+/// closed `503 RELAYER_UNAVAILABLE`, never a synthetic local record;
+/// pebble arc-ccc: each value is an `Arc<ChainBroadcast>` so `relay_live`
+/// can clone one out from under the `AppState` mutex without holding it
+/// for the RPC round trip), `tx_chain` (pebble arc-1c5: which chain a
+/// given txHash was submitted on, so `GET /status/:txHash` without
+/// `?chainId=` still asks the right chain), and `cctp_status` (pebble
+/// arc-1c5: recorded real CCTP delivery outcomes for
+/// `GET /cctp-status/:messageHash`).
 #[derive(Default)]
 pub struct RelayShared {
     counter: u64,
     quotes: HashMap<u64, QuoteRing>,
     dedup: HashMap<(u64, Address, u64), String>,
     idempotency: HashMap<String, String>,
-    tx_counter: u64,
-    submissions: HashSet<String>,
     config: RelayConfig,
     evm_by_chain: HashMap<u64, Arc<ChainBroadcast>>,
     tx_chain: HashMap<String, u64>,
@@ -653,6 +655,16 @@ fn error_response(status: u16, error: &str, code: &str) -> Response {
 
 fn bad_request(message: &str) -> Response {
     json_response(400, &serde_json::json!({ "error": message }))
+}
+
+/// Pebble arc-994: `prepare_relay`/`relay_metalex`/`status` all answer
+/// this, never a synthetic tx hash or synthetic receipt, when
+/// `request.chain_id` is configured (`is_known_chain`) but
+/// `RelayShared::evm_by_chain` has no live `ChainBroadcast` wired for it
+/// — a real daemon must broadcast against a real chain or say so
+/// honestly, never fabricate a result.
+fn relayer_unavailable_response() -> Response {
+    error_response(503, "RELAYER_UNAVAILABLE", "RELAYER_UNAVAILABLE")
 }
 
 /// `GET /fees`: issues a fresh `FeeQuote`, shifting the previous `current`
@@ -980,27 +992,12 @@ fn prepare_relay(relay: &mut RelayShared, body: &[u8]) -> PrepareOutcome {
         return PrepareOutcome::Responded(duplicate_tx_response(&prior_tx_hash));
     }
 
-    // 9's resolution: a real chain or the test/offline fallback (see this
-    // module's own doc comment on why the latter still exists and who
-    // can still reach it).
+    // 9's resolution: fail closed (pebble arc-994) when this chain has
+    // no live `ChainBroadcast` wired — never a synthetic stand-in tx
+    // hash. The dedup/idempotency maps stay untouched: nothing was
+    // submitted, so there is nothing to remember.
     let Some(chain_broadcast) = resolve_chain_broadcast(relay, request.chain_id) else {
-        let tx_hash = format!("0x{:064x}", relay.tx_counter);
-        relay.tx_counter += 1;
-        relay.dedup.insert(dedup_key, tx_hash.clone());
-        relay.submissions.insert(tx_hash.clone());
-        relay.tx_chain.insert(tx_hash.clone(), request.chain_id);
-        if let Some(k) = request.idempotency_key.clone() {
-            relay.idempotency.insert(k, tx_hash.clone());
-        }
-        return PrepareOutcome::Responded(json_response(
-            200,
-            &serde_json::json!({
-                "txHash": tx_hash,
-                "tx_hash": tx_hash,
-                "status": "pending",
-                "declared_value": request.declared_value,
-            }),
-        ));
+        return PrepareOutcome::Responded(relayer_unavailable_response());
     };
 
     PrepareOutcome::Submit(PendingSubmission {
@@ -1023,7 +1020,6 @@ fn finalize_relay(relay: &mut RelayShared, pending: PendingSubmission, result: R
         Err(failure) => return submit_failure_response(failure),
     };
     relay.dedup.insert(pending.dedup_key, tx_hash.clone());
-    relay.submissions.insert(tx_hash.clone());
     relay.tx_chain.insert(tx_hash.clone(), pending.chain_id);
     if let Some(k) = pending.idempotency_key {
         relay.idempotency.insert(k, tx_hash.clone());
@@ -1164,32 +1160,29 @@ pub fn relay_metalex(relay: &mut RelayShared, body: &[u8]) -> Response {
     }
 
     let Some(chain_broadcast) = resolve_chain_broadcast(relay, request.chain_id) else {
-        let tx_hash = format!("0x{:064x}", relay.tx_counter);
-        relay.tx_counter += 1;
-        relay.submissions.insert(tx_hash.clone());
-        relay.tx_chain.insert(tx_hash.clone(), request.chain_id);
-        return json_response(200, &serde_json::json!({ "txHash": tx_hash, "tx_hash": tx_hash, "status": "pending" }));
+        return relayer_unavailable_response();
     };
 
     let tx_hash = match submit_now(&chain_broadcast, request.to, &request.data) {
         Ok(hash) => hash,
         Err(failure) => return submit_failure_response(failure),
     };
-    relay.submissions.insert(tx_hash.clone());
     relay.tx_chain.insert(tx_hash.clone(), request.chain_id);
     json_response(200, &serde_json::json!({ "txHash": tx_hash, "tx_hash": tx_hash, "status": "pending" }))
 }
 
 /// `GET /status/:txHash[?chainId=<u64>]`: a real `eth_getTransactionReceipt`
-/// poll against the resolved chain's RPC when one is configured
-/// (never-mined -> `pending`, `status: 0x1` -> `confirmed`, `status: 0x0`
-/// -> `failed`), else a local lookup against this process's own
-/// submitted-tx set (known -> `confirmed` at the synthetic
-/// `blockNumber: 1` every offline submission shares, unknown -> `404`).
-/// Chain resolution order (pebble arc-1c5): an explicit `?chainId=`
-/// (validated against `is_known_chain`, `400 INVALID_CHAIN` otherwise),
-/// else the chain `txHash` was actually submitted on (`tx_chain`), else
-/// the hub.
+/// poll against the resolved chain's RPC (never-mined -> `pending`,
+/// `status: 0x1` -> `confirmed`, `status: 0x0` -> `failed`). Chain
+/// resolution order (pebble arc-1c5): an explicit `?chainId=` (validated
+/// against `is_known_chain`, `400 INVALID_CHAIN` otherwise), else the
+/// chain `txHash` was actually submitted on (`tx_chain`), else the hub.
+/// Pebble arc-994: a resolved chain with no live `ChainBroadcast` wired
+/// is `503 RELAYER_UNAVAILABLE` — this daemon can never honestly answer
+/// "pending/confirmed/failed/unknown" about a chain it has no real RPC
+/// connection to, so it says so instead of guessing off its own
+/// in-memory submission bookkeeping (the deleted synthetic
+/// `blockNumber: 1`/`confirmed` stub).
 pub fn status(relay: &RelayShared, path: &str, query: &str) -> Response {
     let tx_hash = path.strip_prefix("/status/").unwrap_or("");
 
@@ -1202,15 +1195,10 @@ pub fn status(relay: &RelayShared, path: &str, query: &str) -> Response {
         None => relay.tx_chain.get(tx_hash).copied().unwrap_or(relay.config.chain_id),
     };
 
-    if let Some(chain_broadcast) = relay.evm_by_chain.get(&chain_id) {
-        return status_onchain(chain_broadcast, tx_hash);
-    }
-
-    if relay.submissions.contains(tx_hash) {
-        json_response(200, &serde_json::json!({ "status": "confirmed", "blockNumber": 1, "txHash": tx_hash }))
-    } else {
-        error_response(404, "unknown txHash", "NOT_FOUND")
-    }
+    let Some(chain_broadcast) = relay.evm_by_chain.get(&chain_id) else {
+        return relayer_unavailable_response();
+    };
+    status_onchain(chain_broadcast, tx_hash)
 }
 
 fn status_onchain(chain_broadcast: &ChainBroadcast, tx_hash: &str) -> Response {
@@ -1381,16 +1369,22 @@ mod tests {
     }
 
     /// Pebble arc-ccc: an uppercase-hex selector on an otherwise-valid
-    /// allowlisted target must succeed identically to its lowercase form
-    /// — the bug this pebble closes (`request.data.get(0..10)` string
-    /// slicing against a lowercase-only allowlist used to reject this).
+    /// allowlisted target must be accepted identically to its lowercase
+    /// form — the bug this pebble closes (`request.data.get(0..10)`
+    /// string slicing against a lowercase-only allowlist used to reject
+    /// this). Pebble arc-994: with no live chain wired in this unit
+    /// test, "accepted" means reaching the fail-closed
+    /// `RELAYER_UNAVAILABLE` stage, never `INVALID_DATA` — proving the
+    /// uppercase selector matched the allowlist exactly like its
+    /// lowercase form would.
     #[test]
     fn step4_uppercase_hex_selector_is_accepted_identically_to_lowercase() {
         let mut relay = RelayShared::default();
         let cache_id = seed_quote(&mut relay);
         let body = serde_json::json!({"chain_id": CHAIN_ID, "to": POOL, "data": "0x407AE1B2", "cache_id": cache_id, "declared_value": "5000"}).to_string();
         let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 200, "{}", resp.body);
+        assert_eq!(resp.status, 503, "{}", resp.body);
+        assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
     }
 
     /// CRITICAL (pebble arc-28e): `armada-interface` never sends
@@ -1398,8 +1392,13 @@ mod tests {
     /// on a `depositFromNote` selector now runs the REAL calldata fee
     /// verification instead of an automatic pass — a REAL ABI-encoded
     /// fixture (`crate::transact_abi::fixtures`) with a sufficient USDC
-    /// fee output still succeeds (200), proving the omitted-value path
-    /// is "verify the real fee," never "skip the check."
+    /// fee output reaches the fail-closed `RELAYER_UNAVAILABLE` stage
+    /// (pebble arc-994: no live chain is wired in this unit test), never
+    /// `FEE_INSUFFICIENT` — proving the omitted-value path is "verify
+    /// the real fee," never "skip the check." The real broadcast this
+    /// implies is proved against a genuine `anvil` chain by
+    /// `tests/relayer_cbc_anvil.rs`'s own
+    /// `real_anvil_fee_verification_and_broadcast_succeed_and_status_confirms`.
     #[test]
     fn step5_omitted_declared_value_runs_real_calldata_fee_verification_and_succeeds() {
         let mut relay = RelayShared::default();
@@ -1407,10 +1406,8 @@ mod tests {
         let data = transact_abi::fixtures::SUFFICIENT_5000;
         let body = serde_json::json!({"chainId": CHAIN_ID, "to": ADJUDICATOR, "data": data, "feesCacheId": cache_id}).to_string();
         let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 200);
-        let parsed: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
-        assert_eq!(parsed["status"], "pending");
-        assert!(parsed["declared_value"].is_null());
+        assert_eq!(resp.status, 503, "{}", resp.body);
+        assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
     }
 
     /// Pebble arc-ccc: the SAME omitted-`declared_value` path fails
@@ -1496,55 +1493,65 @@ mod tests {
     /// historical numeric-compare path on a `transact`-selector request,
     /// never the real-calldata decode — `armada-client`'s own short,
     /// non-ABI-encoded test calldata must keep working byte-for-byte.
+    /// Pebble arc-994: reaching `RELAYER_UNAVAILABLE` (never
+    /// `FEE_INSUFFICIENT`) proves the explicit value satisfied the fee
+    /// check even with no live chain wired.
     #[test]
     fn step5_explicit_declared_value_bypasses_real_decode_even_on_a_transact_selector() {
         let mut relay = RelayShared::default();
         let cache_id = seed_quote(&mut relay);
         let body = valid_request_json(&cache_id, "5000");
         let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 200, "{}", resp.body);
+        assert_eq!(resp.status, 503, "{}", resp.body);
+        assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
     }
 
+    /// Pebble arc-994: duplicate detection (step 8) is a pure read
+    /// against `RelayShared::dedup`, checked BEFORE a chain broadcast is
+    /// ever resolved — seeded directly here (the exact `(chain_id, to,
+    /// hash_data(data))` key a real successful submission would have
+    /// written) rather than depending on a live chain to produce a real
+    /// first entry.
     #[test]
     fn step8_duplicate_tx() {
         let mut relay = RelayShared::default();
+        let data = armada_crypto::hex::decode(TRANSACT_SELECTOR.strip_prefix("0x").unwrap()).expect("valid hex");
+        relay.dedup.insert((CHAIN_ID, addr(POOL), hash_data(&data)), "0xpriorhash".to_string());
+
         let cache_id = seed_quote(&mut relay);
         let body = valid_request_json(&cache_id, "5000");
-        let first = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(first.status, 200);
-        let second = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(second.status, 409);
-        assert!(second.body.contains("DUPLICATE_TX"));
-        assert!(second.body.contains("prior_tx_hash"));
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 409);
+        assert!(resp.body.contains("DUPLICATE_TX"));
+        assert!(resp.body.contains("0xpriorhash"));
     }
 
-    /// A resubmission carrying the SAME `idempotencyKey` (and the same
-    /// calldata, exactly a client retry) replays the ORIGINAL txHash with
-    /// `200`, never the `409 DUPLICATE_TX` a different-idempotencyKey
-    /// resubmission of the same calldata gets (`step8_duplicate_tx`
-    /// above).
+    /// A resubmission carrying the SAME `idempotencyKey` replays the
+    /// ORIGINAL txHash with `200`, never the `409 DUPLICATE_TX` a
+    /// different-idempotencyKey resubmission of the same calldata gets
+    /// (`step8_duplicate_tx` above). Pebble arc-994: the replay check
+    /// (step 0) is a pure read against `RelayShared::idempotency`,
+    /// checked before any chain/selector/fee validation — seeded
+    /// directly here rather than depending on a live chain to produce a
+    /// real first entry.
     #[test]
     fn idempotency_key_replay_returns_the_original_tx_hash() {
         let mut relay = RelayShared::default();
-        let cache_id = seed_quote(&mut relay);
+        relay.idempotency.insert("key-1".to_string(), "0xpriorhash".to_string());
         let body = serde_json::json!({
             "chainId": CHAIN_ID,
             "to": POOL,
             "data": TRANSACT_SELECTOR,
-            "feesCacheId": cache_id,
+            "feesCacheId": "irrelevant-cache-id",
             "idempotencyKey": "key-1",
             "declaredValue": "5000",
         })
         .to_string();
-        let first = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(first.status, 200);
-        let first_json: serde_json::Value = serde_json::from_str(&first.body).expect("valid json");
-
-        let replay = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(replay.status, 200);
-        let replay_json: serde_json::Value = serde_json::from_str(&replay.body).expect("valid json");
-        assert_eq!(replay_json["txHash"], first_json["txHash"]);
-        assert_eq!(replay_json["tx_hash"], first_json["tx_hash"]);
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 200);
+        let parsed: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
+        assert_eq!(parsed["txHash"], "0xpriorhash");
+        assert_eq!(parsed["tx_hash"], "0xpriorhash");
     }
 
     /// `GET /fees` must carry both the camelCase fields `armada-interface`
@@ -1619,7 +1626,7 @@ mod tests {
 
         let body = valid_request_json(&hub_cache_id, "5000");
         let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 200, "hub quote must still resolve: {}", resp.body);
+        assert_eq!(resp.status, 503, "hub quote must still resolve: {}", resp.body);
     }
 
     #[test]
@@ -1635,7 +1642,7 @@ mod tests {
         })
         .to_string();
         let gasless_resp = super::relay(&mut relay, gasless_body.as_bytes());
-        assert_eq!(gasless_resp.status, 200, "{}", gasless_resp.body);
+        assert_eq!(gasless_resp.status, 503, "{}", gasless_resp.body);
 
         let cache_id = seed_quote(&mut relay);
         let lend_body = serde_json::json!({
@@ -1643,7 +1650,7 @@ mod tests {
         })
         .to_string();
         let lend_resp = super::relay(&mut relay, lend_body.as_bytes());
-        assert_eq!(lend_resp.status, 200, "{}", lend_resp.body);
+        assert_eq!(lend_resp.status, 503, "{}", lend_resp.body);
 
         let cache_id = seed_quote(&mut relay);
         let redeem_body = serde_json::json!({
@@ -1651,7 +1658,7 @@ mod tests {
         })
         .to_string();
         let redeem_resp = super::relay(&mut relay, redeem_body.as_bytes());
-        assert_eq!(redeem_resp.status, 200, "{}", redeem_resp.body);
+        assert_eq!(redeem_resp.status, 503, "{}", redeem_resp.body);
 
         // Strict pairing: gaslessShield's selector is INVALID_DATA on the
         // yield adapter target, never silently accepted there.
@@ -1686,7 +1693,7 @@ mod tests {
         })
         .to_string();
         let transact_resp = super::relay(&mut relay, transact_body.as_bytes());
-        assert_eq!(transact_resp.status, 200, "{}", transact_resp.body);
+        assert_eq!(transact_resp.status, 503, "{}", transact_resp.body);
 
         let cache_id = seed_quote_for(&mut relay, 31338);
         let cross_chain_body = serde_json::json!({
@@ -1694,7 +1701,7 @@ mod tests {
         })
         .to_string();
         let cross_chain_resp = super::relay(&mut relay, cross_chain_body.as_bytes());
-        assert_eq!(cross_chain_resp.status, 200, "{}", cross_chain_resp.body);
+        assert_eq!(cross_chain_resp.status, 503, "{}", cross_chain_resp.body);
 
         // An unconfigured chain id is INVALID_CHAIN, never silently
         // routed to the hub or another client chain.
@@ -1716,28 +1723,28 @@ mod tests {
         cache_id
     }
 
+    /// Pebble arc-994: no live chain is wired for the default chain id in
+    /// this unit test — `relay` and `status` both fail closed with `503
+    /// RELAYER_UNAVAILABLE`, never a synthetic tx hash or a synthetic
+    /// `confirmed` receipt. The real success + real status-confirms path
+    /// this replaces is proved against a genuine `anvil` chain by
+    /// `tests/relayer_cbc_anvil.rs`'s own
+    /// `real_anvil_fee_verification_and_broadcast_succeed_and_status_confirms`.
     #[test]
-    fn full_success_path_then_status_lookup() {
+    fn relay_and_status_fail_closed_with_no_live_chain_broadcast_configured() {
         let mut relay = RelayShared::default();
         let cache_id = seed_quote(&mut relay);
         let body = valid_request_json(&cache_id, "5000");
         let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 200);
-        let parsed: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
-        let tx_hash = parsed["tx_hash"].as_str().expect("tx_hash present").to_string();
-        assert_eq!(parsed["status"], "pending");
+        assert_eq!(resp.status, 503, "{}", resp.body);
+        assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
 
-        // Offline (no RPC configured for this chain): a known submission
-        // reports `confirmed` immediately — this daemon never tracked a
-        // separate "still pending" state for its own synthetic tx
-        // hashes.
-        let status_resp = super::status(&relay, &format!("/status/{tx_hash}"), "");
-        assert_eq!(status_resp.status, 200);
-        assert!(status_resp.body.contains("confirmed"));
-
-        let unknown_resp = super::status(&relay, "/status/0xdoesnotexist", "");
-        assert_eq!(unknown_resp.status, 404);
-        assert!(unknown_resp.body.contains("NOT_FOUND"));
+        // Nothing was ever recorded as submitted (fail-closed, never a
+        // synthetic bookkeeping entry) — `status` fails the same way for
+        // an arbitrary tx hash on this chain, never a `404`/`200` guess.
+        let status_resp = super::status(&relay, "/status/0xdoesnotexist", "");
+        assert_eq!(status_resp.status, 503, "{}", status_resp.body);
+        assert!(status_resp.body.contains("RELAYER_UNAVAILABLE"));
     }
 
     #[test]
@@ -1794,7 +1801,7 @@ mod tests {
             })
             .to_string();
             let resp = super::relay_metalex(&mut relay, body.as_bytes());
-            assert_eq!(resp.status, 200, "{selector:?}: {}", resp.body);
+            assert_eq!(resp.status, 503, "{selector:?}: {}", resp.body);
         }
     }
 
@@ -1864,27 +1871,6 @@ mod tests {
         })
         .to_string();
         let custom_resp = super::relay_metalex(&mut relay, custom_body.as_bytes());
-        assert_eq!(custom_resp.status, 200, "{}", custom_resp.body);
-    }
-
-    /// `relay_metalex` reuses `submit_now`'s exact tx-hash/`tx_chain`
-    /// bookkeeping (requirement 3's "reusing `RelayShared::evm_by_chain`"),
-    /// so `GET /status/:txHash` resolves a MetaLeX submission exactly like
-    /// any standard `/relay` one.
-    #[test]
-    fn metalex_relay_tx_hash_resolves_through_status() {
-        let mut relay = RelayShared::default();
-        let body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": DEFAULT_METALEX_TARGET, "data": METALEX_GNOSIS_SAFE_EXEC_TRANSACTION_SELECTOR,
-        })
-        .to_string();
-        let resp = super::relay_metalex(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 200);
-        let parsed: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
-        let tx_hash = parsed["txHash"].as_str().expect("txHash present").to_string();
-
-        let status_resp = super::status(&relay, &format!("/status/{tx_hash}"), "");
-        assert_eq!(status_resp.status, 200);
-        assert!(status_resp.body.contains("confirmed"));
+        assert_eq!(custom_resp.status, 503, "{}", custom_resp.body);
     }
 }

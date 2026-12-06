@@ -48,6 +48,20 @@ fn enabled_state(name: &str) -> AppState {
     AppState::open(scratch_db(name), true).expect("open")
 }
 
+/// `enabled_state` wired to a real (mock-backed, mirroring
+/// `tests/interface_relayer.rs`'s own helper of the same shape)
+/// chain-31337 `ChainBroadcast` — pebble arc-994 deleted the offline
+/// synthetic tx-hash fallback these hub gasless/yield-adapter tests used
+/// to lean on with no `evm_by_chain` entry wired.
+fn enabled_state_with_broadcast(name: &str, sender: &str) -> AppState {
+    let rpc = mock_rpc::spawn(sender);
+    let mut state = enabled_state(name);
+    let client = HubCustodianRpcClient::new(&rpc.base_url).expect("mock rpc client");
+    let sender_address: armada_crypto::Address = sender.parse().expect("valid address");
+    state.relay.set_evm_broadcast(31337, client, sender_address);
+    state
+}
+
 fn json(resp: &armada_daemon::http::Response) -> serde_json::Value {
     serde_json::from_str(&resp.body).expect("valid json response body")
 }
@@ -61,7 +75,7 @@ fn current_cache_id(state: &mut AppState, query: &str) -> String {
 
 #[test]
 fn hub_gasless_shield_relays_through_a_configured_gasless_wrapper() {
-    let mut state = enabled_state("hub-gasless-shield");
+    let mut state = enabled_state_with_broadcast("hub-gasless-shield", "0x0000000000000000000000000000000000008001");
     let gasless_wrapper = "0x0000000000000000000000000000000000000031";
     state.relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper.parse().unwrap()), ..RelayConfig::default() });
 
@@ -81,7 +95,7 @@ fn hub_gasless_shield_relays_through_a_configured_gasless_wrapper() {
 
 #[test]
 fn hub_yield_adapter_relays_both_lend_and_shield_and_redeem_and_shield() {
-    let mut state = enabled_state("hub-yield-adapter");
+    let mut state = enabled_state_with_broadcast("hub-yield-adapter", "0x0000000000000000000000000000000000008002");
     let yield_adapter = "0x0000000000000000000000000000000000000032";
     state.relay.configure(RelayConfig { yield_adapter: Some(yield_adapter.parse().unwrap()), ..RelayConfig::default() });
 
