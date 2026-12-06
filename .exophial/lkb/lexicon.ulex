@@ -71,6 +71,18 @@ noun_sg('block-progress', 'block-progress', neutr).
 noun_pl('block-progresses', 'block-progress', neutr).
 noun_sg('gluing-invariant', 'gluing-invariant', neutr).
 noun_pl('gluing-invariants', 'gluing-invariant', neutr).
+noun_sg('lean-core', 'lean-core', neutr).
+noun_pl('lean-cores', 'lean-core', neutr).
+noun_sg('lean-proof', 'lean-proof', neutr).
+noun_pl('lean-proofs', 'lean-proof', neutr).
+noun_sg('hub-custodian', 'hub-custodian', neutr).
+noun_pl('hub-custodians', 'hub-custodian', neutr).
+noun_sg(shield, shield, neutr).
+noun_pl(shields, shield, neutr).
+noun_sg(stratum, stratum, neutr).
+noun_pl(strata, stratum, neutr).
+noun_sg('parent-hash', 'parent-hash', neutr).
+noun_pl('parent-hashes', 'parent-hash', neutr).
 
 tv_finsg(reserves, reserve).
 tv_infpl(reserve, reserve).
@@ -132,3 +144,24 @@ tv_pp(generated, generate).
 tv_finsg(exports, export).
 tv_infpl(export, export).
 tv_pp(exported, export).
+tv_finsg(emits, emit).
+tv_infpl(emit, emit).
+tv_pp(emitted, emit).
+tv_finsg(consumes, consume).
+tv_infpl(consume, consume).
+tv_pp(consumed, consume).
+tv_finsg(yields, yield).
+tv_infpl(yield, yield).
+tv_pp(yielded, yield).
+tv_finsg(glues, glue).
+tv_infpl(glue, glue).
+tv_pp(glued, glue).
+tv_finsg(tracks, track).
+tv_infpl(track, track).
+tv_pp(tracked, track).
+tv_finsg(monitors, monitor).
+tv_infpl(monitor, monitor).
+tv_pp(monitored, monitor).
+tv_finsg(loads, load).
+tv_infpl(load, load).
+tv_pp(loaded, load).

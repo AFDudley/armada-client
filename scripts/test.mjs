@@ -194,27 +194,84 @@ function verifyDocsPresent() {
   );
 }
 
+function parseLexiconDeclarations(lexiconContent) {
+  const nouns = new Set();
+  const verbs = new Set();
+  const wordPattern = /^(noun_sg|noun_pl|tv_finsg|tv_infpl|tv_pp)\(\s*'?([a-z][a-z0-9-]*)'?\s*,/;
+  for (const rawLine of lexiconContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const m = wordPattern.exec(line);
+    if (!m) continue;
+    const [, predicate, word] = m;
+    if (predicate === "noun_sg" || predicate === "noun_pl") {
+      nouns.add(word);
+    } else {
+      verbs.add(word);
+    }
+  }
+  return { nouns, verbs };
+}
+
+function parseSvoSentence(line) {
+  const m = /^Every ([a-z][a-z0-9-]*) ([a-z]+) (?:a|an) ([a-z][a-z0-9-]*)\.$/.exec(
+    line,
+  );
+  if (!m) return null;
+  const [, subject, verb, object] = m;
+  return { subject, verb, object };
+}
+
 function verifyLkb() {
   const glossaryPath = ".exophial/lkb/glossary.txt";
   const lexiconPath = ".exophial/lkb/lexicon.ulex";
   if (!existsSync(glossaryPath) || !existsSync(lexiconPath)) {
-    return false;
+    return { ok: false, glossaryLexiconClosed: false, missingLexiconTerms: null };
   }
   const lexiconContent = readFileSync(lexiconPath, "utf8").trim();
   if (lexiconContent.length === 0) {
-    return false;
+    return { ok: false, glossaryLexiconClosed: false, missingLexiconTerms: null };
   }
   const lines = readFileSync(glossaryPath, "utf8")
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   if (lines.length < 20) {
-    return false;
+    return { ok: false, glossaryLexiconClosed: false, missingLexiconTerms: null };
   }
-  return lines.every(
+  const wellFormed = lines.every(
     (line) =>
       PURE_SVO_LINE_PATTERN.test(line) && !FORBIDDEN_PREP_OR_CONJ.test(line),
   );
+
+  const { nouns, verbs } = parseLexiconDeclarations(lexiconContent);
+  const missingTerms = new Set();
+  for (const line of lines) {
+    const parsed = parseSvoSentence(line);
+    if (!parsed) {
+      missingTerms.add(`unparsed-sentence: ${line}`);
+      continue;
+    }
+    const { subject, verb, object } = parsed;
+    if (!nouns.has(subject)) missingTerms.add(subject);
+    if (!verbs.has(verb)) missingTerms.add(verb);
+    if (!nouns.has(object)) missingTerms.add(object);
+  }
+
+  const glossaryLexiconClosed = missingTerms.size === 0;
+  const ok = wellFormed && glossaryLexiconClosed;
+  return { ok, glossaryLexiconClosed, missingLexiconTerms: missingTerms.size };
+}
+
+function runVerifyLkb() {
+  const { ok, glossaryLexiconClosed, missingLexiconTerms } = verifyLkb();
+  process.stdout.write(
+    `${JSON.stringify({
+      ok,
+      glossary_lexicon_closed: glossaryLexiconClosed,
+      missing_lexicon_terms: missingLexiconTerms,
+    })}\n`,
+  );
+  process.exit(ok ? 0 : 1);
 }
 
 function verifyToolchain() {
@@ -2231,7 +2288,7 @@ function runVerifyCoreModel() {
 function runVerifyRegistry() {
   const { irOk, count, rootId, drift_count } = validateIrAndEmitter();
   const docsPresent = verifyDocsPresent();
-  const lkbOk = verifyLkb();
+  const lkbOk = verifyLkb().ok;
   const process_doc_ok = verifyProcessDoc();
   const ok = irOk && docsPresent && lkbOk && process_doc_ok;
 
@@ -5437,6 +5494,9 @@ if (process.argv.slice(2).includes("--verify-toolchain")) {
 }
 if (process.argv.slice(2).includes("--verify-registry")) {
   runVerifyRegistry();
+}
+if (process.argv.slice(2).includes("--verify-lkb")) {
+  runVerifyLkb();
 }
 const args = process.argv.slice(2);
 if (args.includes("--verify-config")) {
