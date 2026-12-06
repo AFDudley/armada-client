@@ -35,3 +35,15 @@ export {
   encodeAgreements,
   decodeAgreements,
 } from "./metalex/cybersign.js";
+export {
+  GASLESS_SHIELD_SELECTOR,
+  ARMADA_GASLESS_SHIELD_DOMAIN_NAME,
+  ARMADA_GASLESS_SHIELD_DOMAIN_VERSION,
+  SHIELD_INTENT_EIP712_TYPES,
+  PERMIT_EIP712_TYPES,
+  type ShieldIntentV1,
+  type PermitV1,
+  shieldIntentDigest,
+  permitDigest,
+  encodeGaslessShield,
+} from "./metalex/gasless_shield.js";

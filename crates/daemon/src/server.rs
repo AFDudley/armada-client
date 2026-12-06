@@ -144,6 +144,20 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 crate::metalex::sign_and_relay(&state.db_path, &state.relay, &request.body)
             }
         }
+        ("POST", "/metalex/fund-from-pool") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                crate::metalex_funding::fund_from_pool(&state.db_path, &state.relay, state.hub_custodian.as_ref(), &request.body)
+            }
+        }
+        ("POST", "/metalex/return-to-pool") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                crate::metalex_funding::return_to_pool(&state.db_path, &state.relay, &request.body)
+            }
+        }
         ("POST", "/watcher/ingest-block") => crate::watcher::ingest_block(state, &request.body),
         ("GET", "/v1/logs") => crate::watcher::get_logs(state, &request.query),
         ("GET", "/watchtower/responses") => crate::watcher::get_watchtower_responses(state),

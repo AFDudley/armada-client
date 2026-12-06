@@ -3930,6 +3930,289 @@ function runVerifyMetalexCybersign() {
   })();
 }
 
+// Pebble arc-2dc (M6): proves AC-038 pool-funding/pool-return wiring —
+// `packages/wallet/src/wallet.ts`'s live `unshieldToCleanAddress`/
+// `gaslessShieldReturn` (replacing the deleted `makeTransactionStruct`
+// stub), `crates/daemon/src/metalex_funding.rs`'s two HTTP routes, and
+// `scripts/metalex-fixturenet-funding.mjs`'s fail-loud-without-manifest
+// behavior.
+function runVerifyMetalexFunding() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    if (process.env.FIXTURENET_MANIFEST) {
+      // Live path: drive the real runner against the real fixturenet and
+      // relay its own verdict straight through — this oracle never
+      // re-derives a second, independent judgment of a live chain result.
+      const r = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-funding.mjs")], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
+      process.stdout.write(`${r.stdout ?? ""}`);
+      process.stderr.write(`${r.stderr ?? ""}`);
+      process.exit(r.status ?? 1);
+      return;
+    }
+
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    // `scripts/metalex-fixturenet-funding.mjs` fails loud without a
+    // manifest — run it with `FIXTURENET_MANIFEST` explicitly unset,
+    // regardless of whatever this process's own env carries.
+    const withoutManifestEnv = { ...process.env };
+    delete withoutManifestEnv.FIXTURENET_MANIFEST;
+    const withoutManifest = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-funding.mjs")], {
+      cwd,
+      encoding: "utf8",
+      env: withoutManifestEnv,
+    });
+    const fixturenet_manifest_required_ok = withoutManifest.status !== 0;
+
+    // The deleted `DefaultPort`/`makeTransactionStruct` placeholder stub —
+    // atomic deletion, never left behind alongside the live replacement.
+    const walletSource = readFileSync(join(cwd, "packages/wallet/src/wallet.ts"), "utf8");
+    const stubs_deleted_ok = !/\bfunction\s+makeTransactionStruct\b/.test(walletSource);
+
+    // `cargo test --test metalex_funding` — real TCP JSON-RPC mock
+    // (`tests/mock_rpc`), zero anvil contract deployment. Confirms
+    // non-derived-target rejection, AC-038 positive + tainted-source
+    // provenance, outbound `0zk`/`External` classification, and
+    // restart-safe `Funded`/`Returned` state, all against the SAME
+    // `armada_daemon::server::handle` entrypoint the compiled binary
+    // itself dispatches through.
+    const cargo_test_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "metalex_funding"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    // The live `packages/wallet` TS surface: `unshieldToCleanAddress`
+    // (through a real, un-injected `DefaultPort`) and `gaslessShieldReturn`
+    // (real EIP-712 signing + ABI encoding, independently cross-checked
+    // against `packages/contracts`'s own digest builders — the SAME
+    // known-answer vectors `crates/armada-crypto/src/metalex_eip712.rs`'s
+    // unit tests pin).
+    let unshield_to_clean_address_ok = false;
+    let gasless_shield_return_ok = false;
+    try {
+      ensureConfigBuilt(cwd);
+      ensureContractsBuilt(cwd);
+      ensureWalletBuilt(cwd);
+      const { openWallet } = await import("../packages/wallet/dist/index.js");
+      const { shieldIntentDigest, GASLESS_SHIELD_SELECTOR } = await import("../packages/contracts/dist/index.js");
+      const { parseConfig } = await import("../packages/config/dist/index.js");
+      const { projectManifest } = await import("./config-from-manifest.mjs");
+      const { Wallet } = await import("ethers");
+
+      const manifestPath = join(cwd, "scripts/fixtures/fixturenet.manifest.json");
+      const manifest = JSON.parse(readFileSync(manifestPath));
+      const dir = mkdtempSync(join(tmpdir(), "metalex-funding-wallet-"));
+      const config = parseConfig(projectManifest(manifest, { host: true }), dir);
+      const rootSecret = new Uint8Array(64);
+      const w = await openWallet(config, rootSecret, "metalex-return", { dataDir: dir });
+
+      const cleanAddress = `0x${"77".repeat(20)}`;
+      const amount = 123456n;
+      const unshieldResult = await w.unshieldToCleanAddress({ amount, cleanAddress });
+      const tx = unshieldResult.transaction;
+      unshield_to_clean_address_ok =
+        tx.boundParams.adaptContract.toLowerCase() === cleanAddress.toLowerCase() &&
+        tx.unshieldPreimage.value === amount &&
+        tx.unshieldPreimage.token.tokenAddress.toLowerCase() === config.armada.usdc.toLowerCase();
+
+      const signer = new Wallet(`0x${"11".repeat(32)}`);
+      const chainId = 1;
+      const commitment = `0x${"aa".repeat(32)}`;
+      const gaslessAmount = 750000000000000000n;
+      const gReturn = await w.gaslessShieldReturn({
+        signer,
+        chainId,
+        pool: config.armada.pool,
+        commitment,
+        amount: gaslessAmount,
+        nonce: 42n,
+        deadline: 1999999999n,
+        permitSpender: config.armada.pool,
+        permitValue: gaslessAmount,
+        permitNonce: 0n,
+        permitDeadline: 1999999999n,
+        permitTokenName: "ArmadaShieldedUSD",
+        permitTokenVersion: "1",
+      });
+      const owner = await signer.getAddress();
+      const expectedDigest = shieldIntentDigest(chainId, config.armada.pool, {
+        owner,
+        pool: config.armada.pool,
+        commitment,
+        amount: gaslessAmount,
+        nonce: 42n,
+        deadline: 1999999999n,
+      });
+      gasless_shield_return_ok =
+        gReturn.data.startsWith(GASLESS_SHIELD_SELECTOR) &&
+        gReturn.to.toLowerCase() === config.armada.pool.toLowerCase() &&
+        gReturn.shieldIntentDigest === expectedDigest;
+
+      await w.close();
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // A judge never fails open: a mid-sequence failure leaves both
+      // flags at their honest `false` default.
+    }
+
+    // Real loopback JSON-RPC mock + the COMPILED `armada-daemon` binary —
+    // mirrors `runVerifyMetalexCybersign`'s own pattern. Zero anvil
+    // contract deployment.
+    let http_provenance_accepted_ok = false;
+    let http_provenance_tainted_ok = false;
+    let http_non_derived_rejected_ok = false;
+    if (daemon_built_ok) {
+      const http = await import("node:http");
+      const workDir = mkdtempSync(join(tmpdir(), "metalex-funding-http-"));
+      const SENDER = "0x3333333333333333333333333333333333333333";
+      const POOL = "0x0000000000000000000000000000000000000001";
+      const USDC = "0x0000000000000000000000000000000000000002";
+      const CHAIN_ID = 31337;
+      const TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+      let configuredLogs = [];
+
+      const paddedTopic = (hex40) => `0x${"0".repeat(24)}${hex40}`;
+      const transferLog = (fromHex40, toHex40) => ({
+        address: USDC,
+        topics: [TRANSFER_TOPIC0, paddedTopic(fromHex40), paddedTopic(toHex40)],
+        data: `0x${"0".repeat(64)}`,
+        blockNumber: "0x1",
+        blockHash: `0x${"11".repeat(32)}`,
+        transactionHash: `0x${"22".repeat(32)}`,
+        logIndex: "0x0",
+      });
+
+      const rpc = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          let result = null;
+          if (body.method === "eth_accounts") result = [SENDER];
+          else if (body.method === "eth_blockNumber") result = "0x2a";
+          else if (body.method === "eth_getLogs") result = configuredLogs;
+          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
+          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          res.end(payload);
+        });
+      });
+
+      let daemonA = null;
+      let daemonB = null;
+      try {
+        await new Promise((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+        const rpcUrl = `http://127.0.0.1:${rpc.address().port}`;
+        const daemonArgs = (dbName) => [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, dbName),
+          "--enable-relayer",
+          "--chain-id",
+          String(CHAIN_ID),
+          "--evm-rpc-url",
+          rpcUrl,
+          "--pool",
+          POOL,
+          "--usdc-address",
+          USDC,
+        ];
+        const rootSecretHex = `0x${"ab".repeat(32)}`;
+        const poolHex40 = POOL.slice(2).toLowerCase();
+
+        // Daemon A: the ACCEPTED case (real inbound transfer from the
+        // configured pool), plus the non-derived-target rejection (which
+        // needs no prior engagement at all to be true).
+        daemonA = await spawnStage0DaemonArgs(cwd, daemonArgs("funding-accept.sqlite3"));
+        const e1 = await postJson(daemonA.baseUrl, "/metalex/engagements", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          kind: "ephemeral",
+          index: 1,
+        });
+        const cleanAddress1 = e1.json?.address;
+        const clean1Hex40 = (cleanAddress1 ?? "").replace(/^0x/, "").toLowerCase();
+
+        configuredLogs = [transferLog(poolHex40, clean1Hex40)];
+        const fundResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
+          chain_id: CHAIN_ID,
+          target_address: cleanAddress1,
+          source: "privacy_pool",
+        });
+        http_provenance_accepted_ok = fundResp.status === 200 && fundResp.json?.accepted === true;
+
+        const foreignResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
+          chain_id: CHAIN_ID,
+          target_address: "0x9999999999999999999999999999999999999999",
+          source: "privacy_pool",
+        });
+        http_non_derived_rejected_ok = foreignResp.status === 422 && foreignResp.json?.rejection === "target_not_derived";
+
+        // Daemon B: a FRESH engagement lifecycle (the pure core's
+        // `EngagementState` is one single lifecycle per daemon instance,
+        // `crates/daemon/src/metalex.rs`'s own documented invariant) for
+        // the tainted-source rejection — the SAME scenario Daemon A's
+        // engagement is now ineligible for (already `Funded`).
+        daemonB = await spawnStage0DaemonArgs(cwd, daemonArgs("funding-tainted.sqlite3"));
+        const e2 = await postJson(daemonB.baseUrl, "/metalex/engagements", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          kind: "ephemeral",
+          index: 1,
+        });
+        const cleanAddress2 = e2.json?.address;
+        const clean2Hex40 = (cleanAddress2 ?? "").replace(/^0x/, "").toLowerCase();
+        const taintedHex40 = "5555555555555555555555555555555555555555";
+        configuredLogs = [transferLog(taintedHex40, clean2Hex40)];
+        const taintedResp = await postJson(daemonB.baseUrl, "/metalex/fund-from-pool", {
+          chain_id: CHAIN_ID,
+          target_address: cleanAddress2,
+          source: "privacy_pool",
+        });
+        http_provenance_tainted_ok = taintedResp.status === 422 && taintedResp.json?.rejection === "provenance_rejected";
+      } catch {
+        // A judge never fails open: a mid-sequence failure leaves every
+        // flag above at its honest `false` default.
+      } finally {
+        if (daemonA) await stopStage0Daemon(daemonA.child);
+        if (daemonB) await stopStage0Daemon(daemonB.child);
+        rpc.close();
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const provenance_assertion_ok = cargo_test_ok && http_provenance_accepted_ok && http_provenance_tainted_ok;
+    const non_derived_target_rejected_ok = cargo_test_ok && http_non_derived_rejected_ok;
+
+    const ok =
+      fixturenet_manifest_required_ok &&
+      stubs_deleted_ok &&
+      cargo_test_ok &&
+      unshield_to_clean_address_ok &&
+      gasless_shield_return_ok &&
+      provenance_assertion_ok &&
+      non_derived_target_rejected_ok;
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        unshield_to_clean_address_ok,
+        gasless_shield_return_ok,
+        provenance_assertion_ok,
+        non_derived_target_rejected_ok,
+        fixturenet_manifest_required_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
 
 // Pebble arc-465: background EVM log poller for live /v2/quick-sync and
 // autonomous watchtower. Runs `cargo test --test evm_poller` plus live
@@ -6306,6 +6589,12 @@ if (args.includes("--verify-metalex-cybersign")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-metalex-funding")) {
+  runVerifyMetalexFunding().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("--verify-relayer-cbc")) {
   runVerifyRelayerCbc().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -6345,6 +6634,7 @@ if (
   !args.includes("--verify-metalex-digests") &&
   !args.includes("--verify-metalex-relay") &&
   !args.includes("--verify-metalex-cybersign") &&
+  !args.includes("--verify-metalex-funding") &&
   !args.includes("--verify-relayer-cbc")
 ) {
   const files = [];

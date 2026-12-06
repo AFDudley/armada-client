@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS metalex_engagement (
   encrypted_meta_blob BLOB NOT NULL,
   PRIMARY KEY (state_id, idx)
 );
+CREATE TABLE IF NOT EXISTS metalex_funding_event (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  state_id INTEGER NOT NULL REFERENCES state(id) ON DELETE CASCADE,
+  event_json TEXT NOT NULL
+);
 ";
 const IDLE_MODE_JSON: &str = "{\"type\":\"Idle\"}";
 
@@ -217,6 +222,43 @@ pub fn wipe_metalex_engagements(db_path: &Path) -> Result<(), StoreError> {
     let conn = open(db_path)?;
     conn.execute("DELETE FROM metalex_engagement", [])?;
     Ok(())
+}
+
+/// One persisted `metalex_funding_event` row (M6, AC-038) — the caller
+/// (`crate::metalex_funding`) encodes/decodes `event_json` as a small typed
+/// `FundInbound`/`ReturnOutbound` wire shape, exactly as `history`'s own
+/// `event_json`/`effect_json` columns are decoded by `server.rs` rather
+/// than trusted as opaque text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetalexFundingEventRow {
+    pub event_json: String,
+}
+
+/// Appends one `metalex_funding_event` row under the singleton `state`
+/// row — `crate::metalex_funding::current_funding_state` replays every
+/// row in `seq` order through `core_model::engagement_step`, exactly as
+/// `crate::metalex::current_state` replays `metalex_engagement` rows, so a
+/// restart resumes the identical funded/returned state (AC-007).
+pub fn put_metalex_funding_event(db_path: &Path, event_json: &str) -> Result<(), StoreError> {
+    let conn = open(db_path)?;
+    conn.execute(
+        "INSERT INTO metalex_funding_event (state_id, event_json) VALUES (1, ?1)",
+        params![event_json],
+    )?;
+    Ok(())
+}
+
+/// Every `metalex_funding_event` row, oldest first — the replay order
+/// `current_funding_state` requires.
+pub fn metalex_funding_events(db_path: &Path) -> Result<Vec<MetalexFundingEventRow>, StoreError> {
+    let conn = open(db_path)?;
+    let mut stmt = conn.prepare("SELECT event_json FROM metalex_funding_event ORDER BY seq ASC")?;
+    let rows = stmt.query_map([], |row| Ok(MetalexFundingEventRow { event_json: row.get(0)? }))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 /// Length-prefixed, big-endian-`u32`-delimited encoding of every

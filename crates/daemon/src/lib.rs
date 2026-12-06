@@ -18,6 +18,7 @@ pub mod http;
 pub mod hub_custodian_rpc;
 pub mod json;
 pub mod metalex;
+pub mod metalex_funding;
 pub mod poseidon;
 pub mod relay;
 pub mod routes;

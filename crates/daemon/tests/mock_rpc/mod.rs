@@ -28,6 +28,9 @@ pub struct MockRpc {
     /// `eth_getBalance`'s configured wei balance, as a `0x`-prefixed hex
     /// quantity — `"0x0"` until `set_balance` is called.
     balance: Arc<Mutex<String>>,
+    /// `eth_blockNumber`'s configured chain head, as a `0x`-prefixed hex
+    /// quantity — `"0x0"` until `set_block_number` is called.
+    block_number: Arc<Mutex<String>>,
     /// `eth_getLogs`'s configured result array — empty until `set_logs`
     /// is called, matching a real node's honest "nothing matched" answer.
     logs: Arc<Mutex<Vec<serde_json::Value>>>,
@@ -75,6 +78,13 @@ impl MockRpc {
         *self.balance.lock().expect("balance lock") = hex_quantity.to_string();
     }
 
+    /// `eth_blockNumber`'s configured chain head, as a `0x`-prefixed hex
+    /// quantity.
+    #[allow(dead_code)]
+    pub fn set_block_number(&self, hex_quantity: &str) {
+        *self.block_number.lock().expect("block_number lock") = hex_quantity.to_string();
+    }
+
     /// `eth_getLogs`'s result array.
     pub fn set_logs(&self, logs: Vec<serde_json::Value>) {
         *self.logs.lock().expect("logs lock") = logs;
@@ -107,12 +117,14 @@ pub fn spawn(account: &str) -> MockRpc {
     let receipts: Arc<Mutex<HashMap<String, serde_json::Value>>> = Arc::new(Mutex::new(HashMap::new()));
     let eth_call_result: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let balance: Arc<Mutex<String>> = Arc::new(Mutex::new("0x0".to_string()));
+    let block_number: Arc<Mutex<String>> = Arc::new(Mutex::new("0x0".to_string()));
     let logs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
     let last_send_transaction_data: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let receipts_for_thread = Arc::clone(&receipts);
     let eth_call_result_for_thread = Arc::clone(&eth_call_result);
     let balance_for_thread = Arc::clone(&balance);
+    let block_number_for_thread = Arc::clone(&block_number);
     let logs_for_thread = Arc::clone(&logs);
     let last_send_transaction_data_for_thread = Arc::clone(&last_send_transaction_data);
     let fail_gas_estimate = Arc::new(AtomicBool::new(false));
@@ -171,6 +183,9 @@ pub fn spawn(account: &str) -> MockRpc {
                 "eth_getBalance" => {
                     serde_json::json!(balance_for_thread.lock().expect("balance lock").clone())
                 }
+                "eth_blockNumber" => {
+                    serde_json::json!(block_number_for_thread.lock().expect("block_number lock").clone())
+                }
                 "eth_getLogs" => {
                     serde_json::json!(logs_for_thread.lock().expect("logs lock").clone())
                 }
@@ -181,5 +196,5 @@ pub fn spawn(account: &str) -> MockRpc {
         }
     });
 
-    MockRpc { base_url, receipts, eth_call_result, balance, logs, last_send_transaction_data, fail_gas_estimate }
+    MockRpc { base_url, receipts, eth_call_result, balance, block_number, logs, last_send_transaction_data, fail_gas_estimate }
 }

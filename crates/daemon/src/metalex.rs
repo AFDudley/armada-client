@@ -46,15 +46,15 @@ use crate::http::Response;
 use crate::relay::RelayShared;
 use crate::store::{self, MetalexEngagementRow};
 
-fn json_response(status: u16, body: &impl Serialize) -> Response {
+pub(crate) fn json_response(status: u16, body: &impl Serialize) -> Response {
     Response::json(status, serde_json::to_string(body).expect("every response type here is infallibly serializable"))
 }
 
-fn bad_request(message: &str) -> Response {
+pub(crate) fn bad_request(message: &str) -> Response {
     json_response(400, &serde_json::json!({ "error": message }))
 }
 
-fn internal_error(message: &str) -> Response {
+pub(crate) fn internal_error(message: &str) -> Response {
     json_response(500, &serde_json::json!({ "error": message }))
 }
 
@@ -80,7 +80,7 @@ fn parse_persona_kind(s: &str) -> Option<PersonaKind> {
     }
 }
 
-fn encode_rejection(reason: EngagementRejection) -> &'static str {
+pub(crate) fn encode_rejection(reason: EngagementRejection) -> &'static str {
     match reason {
         EngagementRejection::EphemeralIndexNotMonotonic => "ephemeral_index_not_monotonic",
         EngagementRejection::EngagementKindMismatch => "engagement_kind_mismatch",
@@ -109,7 +109,7 @@ fn parse_durable_row_kind(kind: &str) -> Option<PersonaKind> {
 /// order — the identical discipline `server::AppState::mode` already uses
 /// for `core_model::ClientMode`, so a restart resumes the exact same
 /// state with no separate recovery path.
-fn current_state(rows: &[MetalexEngagementRow]) -> EngagementState {
+pub(crate) fn current_state(rows: &[MetalexEngagementRow]) -> EngagementState {
     let mut state = EngagementState::Fresh;
     for row in rows {
         if row.kind == EPHEMERAL_ROW_KIND {
