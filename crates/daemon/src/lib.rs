@@ -95,6 +95,11 @@ pub struct Config {
     /// decoded fee output against. `None` falls back to
     /// `RelayConfig::default().relayer_npk`.
     pub relayer_npk: Option<B256>,
+    /// Pebble arc-7da (requirement 2): override for the relayer's own
+    /// master public key — `relay::verify_gasless_fee_note` derives
+    /// `expected_npk = poseidon2(relayer_mpk, feeShieldRandom)` from
+    /// this. `None` falls back to `RelayConfig::default().relayer_mpk`.
+    pub relayer_mpk: Option<B256>,
     /// Pebble arc-28e: the EVM sender address for the relayer's real
     /// `eth_sendTransaction` calls when `evm_rpc_url` is configured.
     /// `None` means fetch `eth_accounts()[0]` from the RPC ONCE at
@@ -173,6 +178,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut broadcaster_address: Option<String> = None;
     let mut usdc_address: Option<Address> = None;
     let mut relayer_npk: Option<B256> = None;
+    let mut relayer_mpk: Option<B256> = None;
     let mut relayer_sender: Option<Address> = None;
     let mut poll_interval_ms: Option<u64> = None;
     let mut deploy_block: u64 = 0;
@@ -244,6 +250,12 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--relayer-npk requires a value".to_string()))?;
                 relayer_npk =
                     Some(value.parse().map_err(|e| CliError(format!("--relayer-npk: invalid 32-byte hex '{value}': {e}")))?);
+                i += 2;
+            }
+            "--relayer-mpk" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--relayer-mpk requires a value".to_string()))?;
+                relayer_mpk =
+                    Some(value.parse().map_err(|e| CliError(format!("--relayer-mpk: invalid 32-byte hex '{value}': {e}")))?);
                 i += 2;
             }
             "--relayer-sender" => {
@@ -346,6 +358,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         broadcaster_address,
         usdc_address,
         relayer_npk,
+        relayer_mpk,
         relayer_sender,
         poll_interval_ms,
         deploy_block,
@@ -389,6 +402,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
         broadcaster_address: config.broadcaster_address.unwrap_or(relay_defaults.broadcaster_address),
         usdc: config.usdc_address.unwrap_or(relay_defaults.usdc),
         relayer_npk: config.relayer_npk.unwrap_or(relay_defaults.relayer_npk),
+        relayer_mpk: config.relayer_mpk.unwrap_or(relay_defaults.relayer_mpk),
         gasless_wrapper: config.gasless_wrapper,
         yield_adapter: config.yield_adapter,
         client_chains: config.client_chains.clone(),

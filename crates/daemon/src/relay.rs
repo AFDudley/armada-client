@@ -45,14 +45,21 @@
 //!   at the HTTP edge (`RelayRequest`'s `deserialize_with`s) — a
 //!   mixed-case selector or target is handled identically to a lowercase
 //!   one, never a second `.get(0..10)`/`.to_lowercase()` string check.
-//! - Step 5 decodes the REAL `transact`/`depositFromNote` calldata
-//!   (`crate::transact_abi`) and verifies the embedded USDC fee output
-//!   whenever `declaredValue`/`declared_value` is OMITTED (the
-//!   `armada-interface` calling convention) — fail-closed on a decode
-//!   error or an insufficient/mismatched fee output, never an automatic
-//!   pass. An EXPLICIT `declared_value` (the `armada-client` calling
-//!   convention) still takes the historical numeric-compare path
-//!   byte-for-byte, on every selector.
+//! - Step 5 decodes the REAL calldata for every selector and verifies
+//!   it — pebble arc-7da deleted the `declaredValue`/`declared_value`
+//!   bypass this bullet used to describe: an EXPLICIT value no longer
+//!   substitutes for the real check on ANY selector (it is accepted on
+//!   the wire for `armada-client` compatibility and echoed back in the
+//!   response, nothing more). `transact`/`depositFromNote` verify the
+//!   embedded USDC `publicOutputs` fee output (`verify_calldata_fee`);
+//!   `gaslessShield`/`gaslessCrossChainShield` verify a `ShieldIntent`
+//!   fee-shield note against `poseidon2(relayer_mpk, feeShieldRandom)`
+//!   (`verify_gasless_fee_note`); every remaining selector structurally
+//!   decodes the upstream v2 `Transaction[]` shape and checks
+//!   `boundParams.chainID` plus non-empty `nullifiers`/`commitments`/
+//!   `commitmentCiphertext` (`verify_v2_calldata`) — fail-closed on a
+//!   decode error, a 4-byte stub, or a mismatched/insufficient fee,
+//!   never an automatic pass.
 //! - `RelayShared::quotes` is `HashMap<u64, QuoteRing>`: quoting one
 //!   chain's fees never evicts another chain's one-deep retention.
 //! - `ChainBroadcast::submit_lock` is a per-chain `Mutex<()>` (never a
@@ -97,6 +104,7 @@ use serde::Deserialize;
 
 use crate::http::Response;
 use crate::hub_custodian_rpc::HubCustodianRpcClient;
+use crate::poseidon;
 use crate::transact_abi;
 
 /// Default chain id / target allowlist — `pub(crate)` so `lib.rs::run` can
@@ -117,6 +125,14 @@ pub(crate) const DEFAULT_USDC_ADDRESS: &str = "0x0000000000000000000000000000000
 /// different wire type entirely; see this module's doc comment on "parse,
 /// don't validate").
 const DEFAULT_RELAYER_NPK_BYTES: [u8; 32] = [0x0d; 32];
+/// Pebble arc-7da: the relayer's own master public key —
+/// `verify_gasless_fee_note` derives `expected_npk =
+/// poseidon2(relayer_mpk, feeShieldRandom)` from this and the caller's
+/// one-time randomness, never reused/padded from `relayer_npk` (a
+/// DIFFERENT identity: `relayer_npk` is the fixed npk a
+/// `transact`/`depositFromNote` fee output must match; `relayer_mpk`
+/// derives a FRESH npk per gasless-shield request).
+const DEFAULT_RELAYER_MPK_BYTES: [u8; 32] = [0x0e; 32];
 
 #[cfg(test)]
 const TRANSACT_SELECTOR: &str = "0x407ae1b2";
@@ -342,6 +358,12 @@ pub struct RelayConfig {
     /// against — a real `bytes32`, never reused from `broadcaster_address`
     /// (a 20-byte EVM address is a different wire type entirely).
     pub relayer_npk: B256,
+    /// Pebble arc-7da (requirement 2): the relayer's own master public
+    /// key — `verify_gasless_fee_note` derives `expected_npk =
+    /// poseidon2(relayer_mpk, feeShieldRandom)` from this and the
+    /// caller's own one-time randomness, never reused from `relayer_npk`
+    /// (see `DEFAULT_RELAYER_MPK_BYTES`'s own doc comment).
+    pub relayer_mpk: B256,
     pub gasless_wrapper: Option<Address>,
     pub yield_adapter: Option<Address>,
     pub client_chains: Vec<ClientChainConfig>,
@@ -363,6 +385,7 @@ impl Default for RelayConfig {
             broadcaster_address: DEFAULT_BROADCASTER_ADDRESS.to_string(),
             usdc: parse_default_address(DEFAULT_USDC_ADDRESS),
             relayer_npk: B256::from(DEFAULT_RELAYER_NPK_BYTES),
+            relayer_mpk: B256::from(DEFAULT_RELAYER_MPK_BYTES),
             gasless_wrapper: None,
             yield_adapter: None,
             client_chains: Vec::new(),
@@ -765,6 +788,35 @@ where
     armada_crypto::hex::decode(stripped).map_err(|e| serde::de::Error::custom(format!("invalid hex '{raw}': {e}")))
 }
 
+/// Decodes an optional 1..=32 byte hex string (with or without `0x`) into a
+/// right-aligned `B256` (`feeShieldRandom`): absent stays `None`;
+/// present-but-malformed (empty, odd length, non-hex, or >32 bytes) fails closed
+/// at the HTTP edge. Supports both 16-byte unprefixed strings from `@armada/sdk`
+/// (`armada-interface`) and 32-byte `0x`-prefixed values.
+fn deserialize_optional_fee_shield_random<'de, D>(deserializer: D) -> Result<Option<B256>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<String> = Option::deserialize(deserializer)?;
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let stripped = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s.as_str());
+            if stripped.is_empty() {
+                return Err(serde::de::Error::custom("empty feeShieldRandom"));
+            }
+            let bytes = armada_crypto::hex::decode(stripped)
+                .map_err(|e| serde::de::Error::custom(format!("invalid feeShieldRandom '{s}': {e}")))?;
+            if bytes.len() > 32 {
+                return Err(serde::de::Error::custom(format!("feeShieldRandom exceeds 32 bytes: '{}'", s)));
+            }
+            let mut padded = [0u8; 32];
+            padded[32 - bytes.len()..].copy_from_slice(&bytes);
+            Ok(Some(B256::from(padded)))
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct RelayRequest {
     #[serde(alias = "chainId")]
@@ -775,24 +827,29 @@ struct RelayRequest {
     data: Vec<u8>,
     #[serde(alias = "feesCacheId", alias = "fees_cache_id")]
     cache_id: String,
-    /// CRITICAL: `armada-interface` never sends `declaredValue` /
-    /// `declared_value` — an OMITTED value on a `transact`/
-    /// `depositFromNote` selector now runs the REAL calldata fee
-    /// verification (step 5, `verify_calldata_fee`) instead of an
-    /// automatic pass; on every other selector it still satisfies the
-    /// quoted fee (those targets have no calldata-embedded fee shape of
-    /// their own yet). Only an EXPLICIT value below the advertised fee
-    /// (or unparseable) fails closed — unchanged, on every selector, for
-    /// backward compatibility with `armada-client`.
+    /// Pebble arc-7da requirement 1: accepted on the wire for
+    /// `armada-client` backward compatibility (and echoed back in the
+    /// response), but NEVER substitutes for real calldata verification —
+    /// step 5 decodes every selector's own real shape regardless of
+    /// whether this is present. Kept as `Option<String>` (never parsed
+    /// into a typed fee amount) purely so existing `armada-client`
+    /// callers that still send it are not broken at the HTTP boundary.
     #[serde(default, alias = "declaredValue")]
     declared_value: Option<String>,
     /// Re-submitting the same `idempotencyKey` replays the original
     /// result (step 0 below) instead of re-running the pipeline.
     #[serde(default, alias = "idempotencyKey")]
     idempotency_key: Option<String>,
-    // `feeShieldRandom` (armada-interface) carries no meaning for this
-    // daemon's pipeline and is accepted-but-ignored by `serde`'s default
-    // "unknown fields are ignored" behavior — no field needed here.
+    /// Pebble arc-7da requirement 2: the one-time randomness the
+    /// shielding party mixes with the relayer's own `relayer_mpk` to
+    /// produce the npk its `gaslessShield`/`gaslessCrossChainShield` fee
+    /// note's `commitment` must match (`verify_gasless_fee_note`) —
+    /// required (fail-closed `None`) on those two selectors, ignored by
+    /// every other selector's own step-5 verification. A present-but-
+    /// unparseable value fails the whole request closed at the HTTP edge
+    /// (`deserialize_optional_b256`), exactly like a malformed `to`/`data`.
+    #[serde(default, alias = "feeShieldRandom", deserialize_with = "deserialize_optional_fee_shield_random")]
+    fee_shield_random: Option<B256>,
 }
 
 /// AC-003/AC-004 fail-closed calldata fee verification: decodes the real
@@ -813,6 +870,85 @@ fn verify_calldata_fee(config: &RelayConfig, selector: [u8; 4], data: &[u8], adv
             .any(|o| o.token_address == config.usdc && o.npk == config.relayer_npk && o.value >= advertised as u128),
         Err(_) => false,
     }
+}
+
+fn derive_relayer_fee_npk(config: &RelayConfig, fee_shield_random: B256) -> B256 {
+    let npk =
+        poseidon::poseidon2(U256::from_be_slice(config.relayer_mpk.as_slice()), U256::from_be_slice(fee_shield_random.as_slice()));
+    B256::from(npk.to_be_bytes::<32>())
+}
+
+/// Verifies `GaslessShieldWrapper.gaslessShield` (`0x6e53fbcb`) calldata:
+/// at least one `ShieldRequest` must carry `npk == poseidon2(relayer_mpk, feeShieldRandom)`,
+/// `tokenType == 0` (ERC-20), `tokenAddress == config.usdc`, and `value >= advertised`.
+fn verify_gasless_shield_calldata(config: &RelayConfig, data: &[u8], fee_shield_random: Option<B256>, advertised: u64) -> bool {
+    let Some(fee_shield_random) = fee_shield_random else { return false };
+    let Some(args) = data.get(4..) else { return false };
+    let Ok(requests) = transact_abi::decode_gasless_shield_requests(args) else { return false };
+    let expected_npk = derive_relayer_fee_npk(config, fee_shield_random);
+    requests.iter().any(|r| {
+        r.npk == expected_npk && r.token_type == 0 && r.token_address == config.usdc && r.value >= advertised as u128
+    })
+}
+
+/// Verifies `GaslessShieldWrapperClient.gaslessCrossChainShield` (`0xd34e1968`) calldata:
+/// `feeNote.npk == poseidon2(relayer_mpk, feeShieldRandom)` and `feeNote.amount >= advertised`.
+fn verify_gasless_xchain_calldata(config: &RelayConfig, data: &[u8], fee_shield_random: Option<B256>, advertised: u64) -> bool {
+    let Some(fee_shield_random) = fee_shield_random else { return false };
+    let Some(args) = data.get(4..) else { return false };
+    let Ok(note) = transact_abi::decode_gasless_cross_chain_fee_note(args) else { return false };
+    note.amount >= advertised as u128 && note.npk == derive_relayer_fee_npk(config, fee_shield_random)
+}
+
+fn verify_v2_summary_ok(summary: transact_abi::V2TransactionSummary, chain_id: u64) -> bool {
+    summary.chain_id == chain_id
+        && summary.nullifiers_len > 0
+        && summary.commitments_len > 0
+        && summary.commitment_ciphertext_len > 0
+}
+
+/// Fail-closed ABI decode & verification for upstream `armada-poc` /
+/// `@armada/sdk` selectors routed on `/relay`.
+fn verify_v2_selector_calldata(
+    config: &RelayConfig,
+    selector: [u8; 4],
+    data: &[u8],
+    fee_shield_random: Option<B256>,
+    chain_id: u64,
+    advertised: u64,
+) -> bool {
+    let Some(args) = data.get(4..) else { return false };
+    if selector == TRANSACT_V2_SELECTOR_BYTES {
+        return transact_abi::decode_v2_transaction_summary(args).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
+    }
+    if selector == LEND_AND_SHIELD_V2_SELECTOR_BYTES || selector == LEND_AND_SHIELD_SELECTOR_BYTES {
+        return transact_abi::decode_v2_single_tx_summary(args, 6).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
+    }
+    if selector == ATOMIC_XCHAIN_UNSHIELD_SELECTOR_BYTES {
+        return transact_abi::decode_v2_single_tx_summary(args, 5).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
+    }
+    if selector == REDEEM_AND_SHIELD_V2_SELECTOR_BYTES {
+        let Some(fee_shield_random) = fee_shield_random else { return false };
+        let Ok(summary) = transact_abi::decode_v2_single_tx_summary(args, 12) else { return false };
+        let Ok(fee) = transact_abi::decode_redeem_fee_fields(args) else { return false };
+        return verify_v2_summary_ok(summary, chain_id)
+            && fee.fee_amount >= advertised as u128
+            && fee.fee_npk == derive_relayer_fee_npk(config, fee_shield_random);
+    }
+    if selector == REDEEM_AND_SHIELD_SELECTOR_BYTES {
+        return transact_abi::decode_v2_single_tx_summary(args, 6).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
+    }
+    if selector == SHIELD_SELECTOR_BYTES {
+        return transact_abi::decode_shield_request_count(args).is_ok_and(|n| n > 0);
+    }
+    if selector == CROSS_CHAIN_SHIELD_SELECTOR_BYTES {
+        return transact_abi::decode_cross_chain_shield_amount(args).is_ok_and(|amt| amt > 0);
+    }
+    if selector == CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR_BYTES {
+        return transact_abi::decode_cross_chain_shield_with_fee_values(args)
+            .is_ok_and(|(user_amt, fee_amt)| user_amt > 0 && fee_amt >= advertised as u128);
+    }
+    false
 }
 
 /// Every real failure `submit_now` (steps 6/7/9) can answer — a `[u8; 4]`
@@ -971,20 +1107,28 @@ fn prepare_relay(relay: &mut RelayShared, body: &[u8]) -> PrepareOutcome {
         return PrepareOutcome::Responded(error_response(400, "INVALID_DATA", "INVALID_DATA"));
     }
 
-    // 5. fail-closed fee verification (AC-003/AC-004).
-    let fee_ok = match &request.declared_value {
-        Some(raw) => raw.parse::<u64>().map(|v| v >= advertised_fee()).unwrap_or(false),
-        None => {
-            if selector == transact_abi::TRANSACT_SELECTOR || selector == transact_abi::DEPOSIT_FROM_NOTE_SELECTOR {
-                verify_calldata_fee(&relay.config, selector, &request.data, advertised_fee())
-            } else {
-                // No calldata-embedded fee shape exists yet for this
-                // target kind (gasless/yield-adapter/cross-chain client
-                // selectors) — `GET /fees` already priced this tier, and
-                // `armada-interface` never sends `declaredValue` at all.
-                true
-            }
-        }
+    // 5. fail-closed fee verification (AC-003/AC-004, pebble arc-7da
+    // requirement 1): `declared_value`/`declaredValue` is accepted on
+    // the wire (armada-client backward compatibility, echoed back in
+    // the response) but NEVER substitutes for real calldata
+    // verification — every selector below decodes its OWN real shape
+    // and fails closed on a decode error, a 4-byte stub, or an
+    // insufficient/mismatched fee. The three branches here exhaustively
+    // cover every selector `allowed_selectors` can ever let reach this
+    // point: the fork's own fee-output shape (`transact`/
+    // `depositFromNote`), the gasless fee-note shape (`gaslessShield`/
+    // `gaslessCrossChainShield`), and the upstream v2 `Transaction[]`
+    // shape (every remaining selector — `TRANSACT_V2`, `SHIELD`,
+    // `ATOMIC_XCHAIN_UNSHIELD`, `CROSS_CHAIN_SHIELD`(_WITH_FEE),
+    // `LEND_AND_SHIELD`(_V2), `REDEEM_AND_SHIELD`(_V2)).
+    let fee_ok = if selector == TRANSACT_SELECTOR_BYTES || selector == DEPOSIT_FROM_NOTE_SELECTOR_BYTES {
+        verify_calldata_fee(&relay.config, selector, &request.data, advertised_fee())
+    } else if selector == GASLESS_SHIELD_SELECTOR_BYTES {
+        verify_gasless_shield_calldata(&relay.config, &request.data, request.fee_shield_random, advertised_fee())
+    } else if selector == GASLESS_CROSS_CHAIN_SHIELD_SELECTOR_BYTES {
+        verify_gasless_xchain_calldata(&relay.config, &request.data, request.fee_shield_random, advertised_fee())
+    } else {
+        verify_v2_selector_calldata(&relay.config, selector, &request.data, request.fee_shield_random, request.chain_id, advertised_fee())
     };
     if !fee_ok {
         return PrepareOutcome::Responded(error_response(402, "FEE_INSUFFICIENT", "FEE_TOO_LOW"));
@@ -1304,15 +1448,29 @@ mod tests {
         assert_eq!(bytes_of(METALEX_GNOSIS_SAFE_EXEC_TRANSACTION_SELECTOR), METALEX_SELECTORS[5]);
     }
 
+    /// Pebble arc-7da requirement 4: real ABI-encoded `transact` calldata
+    /// (never the historical 4-byte `TRANSACT_SELECTOR` stub) — step 5
+    /// now decodes every selector regardless of `declared_value`, so a
+    /// stub payload fails closed on every test that expects success.
     fn valid_request_json(cache_id: &str, declared_value: &str) -> String {
         serde_json::json!({
             "chain_id": CHAIN_ID,
             "to": POOL,
-            "data": TRANSACT_SELECTOR,
+            "data": transact_abi::fixtures::TRANSACT_SUFFICIENT_5000,
             "cache_id": cache_id,
             "declared_value": declared_value,
         })
         .to_string()
+    }
+
+    /// Swaps calldata's leading 4-byte selector for `new_selector` —
+    /// `verify_v2_calldata`/`verify_gasless_fee_note` decode purely by
+    /// shape (the caller, `allowed_selectors`, is the sole selector
+    /// authority), so a fixture built for one selector in a shared
+    /// family is reused verbatim for a sibling selector in the same
+    /// family by this rebase alone.
+    fn with_selector(data: &str, new_selector: &str) -> String {
+        format!("0x{}{}", new_selector.trim_start_matches("0x"), &data[10..])
     }
 
     fn seed_quote(relay: &mut RelayShared) -> String {
@@ -1386,7 +1544,8 @@ mod tests {
     fn step4_uppercase_hex_selector_is_accepted_identically_to_lowercase() {
         let mut relay = RelayShared::default();
         let cache_id = seed_quote(&mut relay);
-        let body = serde_json::json!({"chain_id": CHAIN_ID, "to": POOL, "data": "0x407AE1B2", "cache_id": cache_id, "declared_value": "5000"}).to_string();
+        let data = transact_abi::fixtures::TRANSACT_SUFFICIENT_5000.to_uppercase().replace("0X", "0x");
+        let body = serde_json::json!({"chain_id": CHAIN_ID, "to": POOL, "data": data, "cache_id": cache_id}).to_string();
         let resp = super::relay(&mut relay, body.as_bytes());
         assert_eq!(resp.status, 503, "{}", resp.body);
         assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
@@ -1473,42 +1632,57 @@ mod tests {
     }
 
     #[test]
-    fn step5_fee_insufficient_declared_value_non_numeric() {
+    fn step5_a_nonsense_declared_value_no_longer_gates_anything_real_calldata_still_decides() {
+        // Pebble arc-7da requirement 1: `declared_value` is accepted on
+        // the wire but never parsed into a fee amount any more — a
+        // non-numeric value no longer fails the request on its own; the
+        // REAL (sufficient) calldata underneath is what decides. Pebble
+        // arc-994: with no live chain wired in this unit test, "decides"
+        // means reaching the fail-closed `RELAYER_UNAVAILABLE` stage,
+        // never `FEE_INSUFFICIENT`.
         let mut relay = RelayShared::default();
         let cache_id = seed_quote(&mut relay);
         let body = valid_request_json(&cache_id, "not-a-number");
         let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 402);
-        assert!(resp.body.contains("FEE_INSUFFICIENT"));
-        assert!(resp.body.contains("FEE_TOO_LOW"));
-    }
-
-    #[test]
-    fn step5_fee_insufficient_declared_value_below_advertised_fee() {
-        let mut relay = RelayShared::default();
-        let cache_id = seed_quote(&mut relay);
-        let body = valid_request_json(&cache_id, "1");
-        let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 402);
-        assert!(resp.body.contains("FEE_INSUFFICIENT"));
-        assert!(resp.body.contains("FEE_TOO_LOW"));
-    }
-
-    /// Pebble arc-ccc: an EXPLICIT `declared_value` still takes the
-    /// historical numeric-compare path on a `transact`-selector request,
-    /// never the real-calldata decode — `armada-client`'s own short,
-    /// non-ABI-encoded test calldata must keep working byte-for-byte.
-    /// Pebble arc-994: reaching `RELAYER_UNAVAILABLE` (never
-    /// `FEE_INSUFFICIENT`) proves the explicit value satisfied the fee
-    /// check even with no live chain wired.
-    #[test]
-    fn step5_explicit_declared_value_bypasses_real_decode_even_on_a_transact_selector() {
-        let mut relay = RelayShared::default();
-        let cache_id = seed_quote(&mut relay);
-        let body = valid_request_json(&cache_id, "5000");
-        let resp = super::relay(&mut relay, body.as_bytes());
         assert_eq!(resp.status, 503, "{}", resp.body);
         assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
+    }
+
+    /// Pebble arc-7da requirement 1 (the bug statement's own words:
+    /// "Supplying declaredValue in POST /relay skips calldata decoding
+    /// entirely and accepts 4-byte stub data") — an explicit,
+    /// comfortably-sufficient `declared_value` alongside a bare 4-byte
+    /// stub `data` (no real calldata body at all) MUST fail closed now:
+    /// the numeric `declared_value` bypass is gone, every selector's
+    /// real shape is decoded regardless.
+    #[test]
+    fn declared_value_bypass_is_closed_a_4_byte_stub_fails_even_with_a_sufficient_declared_value() {
+        let mut relay = RelayShared::default();
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chain_id": CHAIN_ID, "to": POOL, "data": TRANSACT_SELECTOR, "cache_id": cache_id, "declared_value": "999999",
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        assert!(resp.body.contains("FEE_TOO_LOW"));
+    }
+
+    /// The SAME stub-with-high-declared-value request on the real
+    /// `depositFromNote` calling convention (`armada-client`'s OTHER
+    /// selector family) fails closed identically — the bypass is closed
+    /// on every selector, not just `transact`.
+    #[test]
+    fn declared_value_bypass_is_closed_on_deposit_from_note_too() {
+        let mut relay = RelayShared::default();
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chain_id": CHAIN_ID, "to": ADJUDICATOR, "data": DEPOSIT_FROM_NOTE_SELECTOR, "cache_id": cache_id, "declared_value": "999999",
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        assert!(resp.body.contains("FEE_TOO_LOW"));
     }
 
     /// Pebble arc-994: duplicate detection (step 8) is a pure read
@@ -1520,7 +1694,7 @@ mod tests {
     #[test]
     fn step8_duplicate_tx() {
         let mut relay = RelayShared::default();
-        let data = armada_crypto::hex::decode(TRANSACT_SELECTOR.strip_prefix("0x").unwrap()).expect("valid hex");
+        let data = armada_crypto::hex::decode(transact_abi::fixtures::TRANSACT_SUFFICIENT_5000.strip_prefix("0x").unwrap()).expect("valid hex");
         relay.dedup.insert((CHAIN_ID, addr(POOL), hash_data(&data)), "0xpriorhash".to_string());
 
         let cache_id = seed_quote(&mut relay);
@@ -1549,7 +1723,6 @@ mod tests {
             "data": TRANSACT_SELECTOR,
             "feesCacheId": "irrelevant-cache-id",
             "idempotencyKey": "key-1",
-            "declaredValue": "5000",
         })
         .to_string();
         let resp = super::relay(&mut relay, body.as_bytes());
@@ -1643,7 +1816,11 @@ mod tests {
 
         let cache_id = seed_quote(&mut relay);
         let gasless_body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": addr_lower(gasless_wrapper), "data": "0x6e53fbcb", "feesCacheId": cache_id,
+            "chainId": CHAIN_ID,
+            "to": addr_lower(gasless_wrapper),
+            "data": transact_abi::fixtures::GASLESS_VALID,
+            "feesCacheId": cache_id,
+            "feeShieldRandom": "1a".repeat(16),
         })
         .to_string();
         let gasless_resp = super::relay(&mut relay, gasless_body.as_bytes());
@@ -1651,7 +1828,10 @@ mod tests {
 
         let cache_id = seed_quote(&mut relay);
         let lend_body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": addr_lower(yield_adapter), "data": "0x11dd9dcf", "feesCacheId": cache_id,
+            "chainId": CHAIN_ID,
+            "to": addr_lower(yield_adapter),
+            "data": transact_abi::fixtures::V2_LEND_31337,
+            "feesCacheId": cache_id,
         })
         .to_string();
         let lend_resp = super::relay(&mut relay, lend_body.as_bytes());
@@ -1659,14 +1839,20 @@ mod tests {
 
         let cache_id = seed_quote(&mut relay);
         let redeem_body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": addr_lower(yield_adapter), "data": "0x4ad454fa", "feesCacheId": cache_id,
+            "chainId": CHAIN_ID,
+            "to": addr_lower(yield_adapter),
+            "data": transact_abi::fixtures::V2_REDEEM_31337,
+            "feesCacheId": cache_id,
+            "feeShieldRandom": "1a".repeat(16),
         })
         .to_string();
         let redeem_resp = super::relay(&mut relay, redeem_body.as_bytes());
         assert_eq!(redeem_resp.status, 503, "{}", redeem_resp.body);
 
         // Strict pairing: gaslessShield's selector is INVALID_DATA on the
-        // yield adapter target, never silently accepted there.
+        // yield adapter target, never silently accepted there — this is
+        // step 4 (target/selector pairing), reached BEFORE step 5, so a
+        // bare selector with no body is still the right fixture here.
         let cache_id = seed_quote(&mut relay);
         let mismatch_body = serde_json::json!({
             "chainId": CHAIN_ID, "to": addr_lower(yield_adapter), "data": "0x6e53fbcb", "feesCacheId": cache_id,
@@ -1675,6 +1861,117 @@ mod tests {
         let mismatch_resp = super::relay(&mut relay, mismatch_body.as_bytes());
         assert_eq!(mismatch_resp.status, 400);
         assert!(mismatch_resp.body.contains("INVALID_DATA"));
+    }
+
+    /// Pebble arc-7da requirement 2: an omitted `feeShieldRandom` on a
+    /// `gaslessShield` request fails closed at step 5 — there is nothing
+    /// to derive `expected_npk` from, never a silently-skipped check.
+    #[test]
+    fn gasless_shield_fails_closed_without_fee_shield_random() {
+        let gasless_wrapper = addr("0x0000000000000000000000000000000000000031");
+        let mut relay = RelayShared::default();
+        relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper), ..RelayConfig::default() });
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": addr_lower(gasless_wrapper), "data": transact_abi::fixtures::GASLESS_VALID, "feesCacheId": cache_id,
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        assert!(resp.body.contains("FEE_TOO_LOW"));
+    }
+
+    /// Pebble arc-7da requirement 2: an insufficient gasless fee-note
+    /// amount (below the advertised fee) fails closed even with a
+    /// perfectly matching commitment.
+    #[test]
+    fn gasless_shield_fails_closed_on_an_insufficient_fee_note_amount() {
+        let gasless_wrapper = addr("0x0000000000000000000000000000000000000031");
+        let mut relay = RelayShared::default();
+        relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper), ..RelayConfig::default() });
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID,
+            "to": addr_lower(gasless_wrapper),
+            "data": transact_abi::fixtures::GASLESS_INSUFFICIENT,
+            "feesCacheId": cache_id,
+            "feeShieldRandom": "1a".repeat(16),
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        assert!(resp.body.contains("FEE_TOO_LOW"));
+    }
+
+    /// Pebble arc-7da requirement 2: a mismatched fee-note commitment (not
+    /// derived from THIS relayer's `relayer_mpk`/the caller's own
+    /// `feeShieldRandom`) fails closed even with a sufficient amount.
+    #[test]
+    fn gasless_shield_fails_closed_on_a_mismatched_fee_note_commitment() {
+        let gasless_wrapper = addr("0x0000000000000000000000000000000000000031");
+        let mut relay = RelayShared::default();
+        relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper), ..RelayConfig::default() });
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID,
+            "to": addr_lower(gasless_wrapper),
+            "data": transact_abi::fixtures::GASLESS_MISMATCHED,
+            "feesCacheId": cache_id,
+            "feeShieldRandom": format!("0x{}", "1a".repeat(16)),
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        assert!(resp.body.contains("FEE_TOO_LOW"));
+    }
+
+    /// Pebble arc-7da requirement 3: a `TRANSACT_V2` payload whose
+    /// embedded `boundParams.chainID` does not match the request's own
+    /// `chain_id` fails closed — never a bare "did it decode" check.
+    #[test]
+    fn transact_v2_fails_closed_on_a_mismatched_chain_id() {
+        let mut relay = RelayShared::default();
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": POOL, "data": transact_abi::fixtures::V2_WRONG_CHAIN, "feesCacheId": cache_id,
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        assert!(resp.body.contains("FEE_TOO_LOW"));
+    }
+
+    /// Pebble arc-7da requirement 3: a `TRANSACT_V2` payload with an
+    /// empty `nullifiers` array fails closed.
+    #[test]
+    fn transact_v2_fails_closed_on_empty_nullifiers() {
+        let mut relay = RelayShared::default();
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": POOL, "data": transact_abi::fixtures::V2_EMPTY_NULLIFIERS, "feesCacheId": cache_id,
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        assert!(resp.body.contains("FEE_TOO_LOW"));
+    }
+
+    /// Pebble arc-7da requirement 3: a well-formed `TRANSACT_V2` payload
+    /// bound to the right chain, with non-empty arrays, succeeds. Pebble
+    /// arc-994: with no live chain wired in this unit test, "succeeds"
+    /// means reaching the fail-closed `RELAYER_UNAVAILABLE` stage, never
+    /// `FEE_INSUFFICIENT`.
+    #[test]
+    fn transact_v2_succeeds_on_a_well_formed_payload() {
+        let mut relay = RelayShared::default();
+        let cache_id = seed_quote(&mut relay);
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": POOL, "data": transact_abi::fixtures::V2_VALID, "feesCacheId": cache_id,
+        })
+        .to_string();
+        let resp = super::relay(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 503, "{}", resp.body);
+        assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
     }
 
     #[test]
@@ -1694,7 +1991,10 @@ mod tests {
 
         let cache_id = seed_quote_for(&mut relay, 31338);
         let transact_body = serde_json::json!({
-            "chainId": 31338, "to": addr_lower(client_pool), "data": TRANSACT_SELECTOR, "feesCacheId": cache_id, "declaredValue": "5000",
+            "chainId": 31338,
+            "to": addr_lower(client_pool),
+            "data": transact_abi::fixtures::TRANSACT_SUFFICIENT_5000,
+            "feesCacheId": cache_id,
         })
         .to_string();
         let transact_resp = super::relay(&mut relay, transact_body.as_bytes());
@@ -1702,7 +2002,11 @@ mod tests {
 
         let cache_id = seed_quote_for(&mut relay, 31338);
         let cross_chain_body = serde_json::json!({
-            "chainId": 31338, "to": addr_lower(client_gasless), "data": "0xd34e1968", "feesCacheId": cache_id,
+            "chainId": 31338,
+            "to": addr_lower(client_gasless),
+            "data": transact_abi::fixtures::GASLESS_XCHAIN_VALID,
+            "feesCacheId": cache_id,
+            "feeShieldRandom": "1a".repeat(16),
         })
         .to_string();
         let cross_chain_resp = super::relay(&mut relay, cross_chain_body.as_bytes());
