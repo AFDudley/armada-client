@@ -1,0 +1,108 @@
+{
+  "id": "derived-arc-994",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon loads a config then the daemon validates a relayer.\nWhat holds now? Describe the current, observed state. Production relay.rs compiles synthetic zero-padded tx hashes and blockNumber 1 receipts in prepare_relay, relay_metalex, and status, and lib.rs exposes an --allow-offline-relayer flag permitting relayer startup without --evm-rpc-url.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The offline stub deletion check outputs ok equal to true, offline_flag_deleted_ok equal to true, production_stub_deleted_ok equal to true, and live_anvil_relayer_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-no-offline-stub returning single-line JSON {ok, offline_flag_deleted_ok, production_stub_deleted_ok, live_anvil_relayer_ok} (exit 0 iff ok===true). (1) Delete --allow-offline-relayer from crates/daemon/src/lib.rs and crates/daemon/src/main.rs so --enable-relayer unconditionally requires --evm-rpc-url at CLI startup. (2) Delete the synthetic 0x{:064x} tx_counter offline fallback branches in crates/daemon/src/relay.rs (prepare_relay, relay_metalex, and the offline blockNumber: 1 fallback in status), failing closed (503 RELAYER_UNAVAILABLE) if evm_by_chain has no live ChainBroadcast for the target chain, and remove dead tx_counter/submissions fields from RelayShared. (3) Migrate all crates/daemon unit/integration tests and scripts/test.mjs callers (--verify-stage1-unified, --verify-interface-relayer, --verify-production-pack) that spawned --enable-relayer without --evm-rpc-url to use live anvil. (4) Add --verify-no-offline-stub to scripts/test.mjs verifying --allow-offline-relayer is rejected as unknown flag, production relay.rs contains zero synthetic tx_counter/0x{:064x} stub code, and live anvil relayer broadcast + status works end to end. Zero new Cargo crates; preserve #![forbid(unsafe_code)]. Use scripts/test.mjs with interpreter node and args ['--verify-no-offline-stub'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/relay.rs, crates/daemon/src/lib.rs, crates/daemon/src/main.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing daemon, config, and relayer vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Remove offline synthetic tx_counter and submissions fields from RelayShared so missing ChainBroadcast cannot fabricate tx hashes.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Enforces existing AC-009 and AC-012 without modifying invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Reject --allow-offline-relayer and require --evm-rpc-url whenever --enable-relayer is passed.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-no-offline-stub and --verify-stage1-unified pass against live anvil.",
+  "restatement": "If a daemon X1 loads a config then the daemon X1 validates a relayer.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 loads a config then the daemon X1 validates a relayer."
+    }
+  ],
+  "goal": "If a daemon X1 loads a config then the daemon X1 validates a relayer.",
+  "acceptance_criteria": [
+    "If a daemon X1 loads a config then the daemon X1 validates a relayer. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 loads a config then the daemon X1 validates a relayer. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 loads a config then the daemon X1 validates a relayer. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 loads a config then the daemon X1 validates a relayer. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "offline_flag_deleted_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "production_stub_deleted_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "live_anvil_relayer_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-no-offline-stub"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing daemon, config, and relayer vocabulary."
+    },
+    {
+      "acceptance": "Remove offline synthetic tx_counter and submissions fields from RelayShared so missing ChainBroadcast cannot fabricate tx hashes.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "Enforces existing AC-009 and AC-012 without modifying invariants.ir.json."
+    },
+    {
+      "acceptance": "Reject --allow-offline-relayer and require --evm-rpc-url whenever --enable-relayer is passed.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-no-offline-stub and --verify-stage1-unified pass against live anvil.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-009",
+    "AC-012"
+  ]
+}
