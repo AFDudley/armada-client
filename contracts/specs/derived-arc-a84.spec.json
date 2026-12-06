@@ -1,0 +1,107 @@
+{
+  "id": "derived-arc-a84",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry verifies a manifest.\nWhat holds now? Describe the current, observed state. The multichain relayer and EVM poller acceptance checks in scripts/test.mjs execute against simulated RPC responses rather than live EVM chains.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The real-anvil oracle verification output reports ok equal to true, multichain_anvil_ok equal to true, evm_poller_anvil_ok equal to true, and zero_relayer_poller_mock_rpc_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-no-relayer-poller-mocks returning single-line JSON {ok, multichain_anvil_ok, evm_poller_anvil_ok, zero_relayer_poller_mock_rpc_ok} (exit 0 iff ok===true). (1) In scripts/test.mjs, replace the fake Node http.createServer spawnMockRpc harnesses inside runVerifyInterfaceRelayerMultichain and runVerifyEvmPoller with real live anvil instances (two independent anvil processes for hub 31337 and client 31338 in runVerifyInterfaceRelayerMultichain, and one live anvil emitting real pool/challenge logs via deployed tiny emitter bytecode in runVerifyEvmPoller, mirroring crates/daemon/tests/poller_cbc_anvil.rs). (2) Do NOT touch MetaLeX oracles (--verify-metalex-cybersign, --verify-metalex-relay, --verify-metalex-nitro-funding) so open MetaLeX pebbles arc-da3 and arc-622d remain untouched. (3) Add --verify-no-relayer-poller-mocks in scripts/test.mjs verifying both runVerifyInterfaceRelayerMultichain and runVerifyEvmPoller contain zero http.createServer/spawnMockRpc fakes and both pass live against anvil. Use scripts/test.mjs with interpreter node and args ['--verify-no-relayer-poller-mocks'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing registry, invariant, and manifest vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Test harness replacement only; no domain type changes.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Enforces AC-010 without modifying invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No daemon HTTP or CLI boundary changed.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No TypeScript or Rust compiler changes required.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-no-relayer-poller-mocks, --verify-interface-relayer-multichain, and --verify-evm-poller pass against live anvil.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 verifies a manifest.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 verifies a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "multichain_anvil_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "evm_poller_anvil_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "zero_relayer_poller_mock_rpc_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-no-relayer-poller-mocks"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing registry, invariant, and manifest vocabulary."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "Test harness replacement only; no domain type changes."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "Enforces AC-010 without modifying invariants.ir.json."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_3",
+      "reason": "No daemon HTTP or CLI boundary changed."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_5",
+      "reason": "No TypeScript or Rust compiler changes required."
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-no-relayer-poller-mocks, --verify-interface-relayer-multichain, and --verify-evm-poller pass against live anvil.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-010"
+  ]
+}
