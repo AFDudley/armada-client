@@ -1,7 +1,7 @@
-// Generated from canonical InvariantIRRegistry (root=AC-000, count=35).
+// Generated from canonical InvariantIRRegistry (root=AC-000, count=36).
 // Do not hand-edit.
 // source_target=npm:@armada-client/core
-// provenance_sha256=522396f961412d691a85788f287ae6bc9bb63d8ae939bb12c6487583f1482235
+// provenance_sha256=c5cce37b2268e1ceb3a84b3233d43dd3a5564be332acc84fe3ebe968babe75cc
 
 export const INVARIANT_IDS = [
   "AC-000",
@@ -39,6 +39,7 @@ export const INVARIANT_IDS = [
   "AC-036",
   "AC-037",
   "AC-038",
+  "AC-039",
 ] as const;
 
 export type InvariantId = (typeof INVARIANT_IDS)[number];
@@ -369,6 +370,15 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
     rung: "check",
     stage: "phase-3",
     module: "docs/SPEC.md",
+    proofRef: null,
+  },
+  "AC-039": {
+    id: "AC-039",
+    ace: "Every relayer validates configured hub targets (PrivacyPool, ArmadaNitroAdjudicator, GaslessShieldWrapper, ArmadaYieldAdapter) and configured client-chain targets (PrivacyPoolClient, GaslessShieldWrapperClient) using typed Address and artifact-derived 4-byte Selector pairing, rejecting unlisted chains, unlisted targets, or mismatched selectors.",
+    parent: "AC-004",
+    rung: "construction",
+    stage: "phase-2",
+    module: "docs/tasks/P1-07-relay.md",
     proofRef: null,
   },
 };

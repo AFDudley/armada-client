@@ -315,6 +315,15 @@
       "proof_ref": null,
       "module": "docs/SPEC.md",
       "stage": "phase-3"
+    },
+    {
+      "id": "AC-039",
+      "parent": "AC-004",
+      "ace": "Every relayer validates configured hub targets (PrivacyPool, ArmadaNitroAdjudicator, GaslessShieldWrapper, ArmadaYieldAdapter) and configured client-chain targets (PrivacyPoolClient, GaslessShieldWrapperClient) using typed Address and artifact-derived 4-byte Selector pairing, rejecting unlisted chains, unlisted targets, or mismatched selectors.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/tasks/P1-07-relay.md",
+      "stage": "phase-2"
     }
   ]
 }

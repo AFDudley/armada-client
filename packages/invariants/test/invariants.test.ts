@@ -15,12 +15,12 @@ import {
 } from "../src/index.js";
 
 describe("@armada-client/invariants", () => {
-  it("verifies the canonical single-root AC-000..AC-038 registry", () => {
+  it("verifies the canonical single-root AC-000..AC-039 registry", () => {
     const result = verifyInvariantRegistry();
     assert.equal(result.ok, true);
     assert.equal(result.rootId, "AC-000");
     assert.equal(result.count, INVARIANT_IDS.length);
-    assert.equal(result.count, 35);
+    assert.equal(result.count, 36);
     assert.equal(lookupInvariantById("AC-000").parent, null);
     assert.equal(lookupInvariantById("AC-001").parent, "AC-000");
     assert.equal(lookupInvariantById("AC-007").parent, "AC-000");
@@ -53,6 +53,7 @@ describe("@armada-client/invariants", () => {
         ["AC-036", "AC-000"],
         ["AC-037", "AC-036"],
         ["AC-038", "AC-036"],
+        ["AC-039", "AC-004"],
       ];
 
     for (const [id, parent] of expectedParents) {

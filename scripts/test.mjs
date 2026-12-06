@@ -15,7 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { extractTarGz } from "./tar-mini.mjs";
 
-const EXPECTED_COUNT = 35;
+const EXPECTED_COUNT = 36;
 const EXPECTED_ROOT_ID = "AC-000";
 const REQUIRED_DOCS = [
   "docs/SPEC.md",
