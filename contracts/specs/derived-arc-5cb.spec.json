@@ -1,0 +1,114 @@
+{
+  "id": "derived-arc-5cb",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry checks a manifest.\nWhat holds now? Describe the current, observed state. Running npm run check executes node scripts/test.mjs with no flags, which skips verifyLkb, verifyRegistry, cargo test --workspace for crates/daemon, and the relayer, poller, watchtower, and CCTP CbC checks.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The standing check verification output reports ok equal to true, npm_run_check_ok equal to true, lkb_in_default_ok equal to true, registry_in_default_ok equal to true, and daemon_cbc_in_default_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-standing-check returning single-line JSON {ok, npm_run_check_ok, lkb_in_default_ok, registry_in_default_ok, daemon_cbc_in_default_ok} (exit 0 iff ok===true). (1) Update the default no-flag sweep in scripts/test.mjs (invoked by npm test and npm run check) so it ALWAYS runs: (a) verifyLkb() failing closed if missing_lexicon_terms > 0, (b) validateIrAndEmitter() failing closed if drift_count > 0 or count !== EXPECTED_COUNT, (c) existing TS packages/*/test + apps/*/test suites, (d) cargo test --workspace (covering crates/core-model, crates/armada-crypto, crates/daemon including all live-anvil *_cbc_anvil tests) plus packages/rust-core. Do NOT pull MetaLeX fixturenet-manifest flags (--verify-metalex-*) into the default sweep so open MetaLeX pebbles arc-da3 and arc-622d remain unaffected. (2) Add --verify-standing-check to scripts/test.mjs that runs npm run check in a subprocess (or inspects its exit code and verifies LKB, registry, and crates/daemon tests executed in default sweep) and reports {ok, npm_run_check_ok, lkb_in_default_ok, registry_in_default_ok, daemon_cbc_in_default_ok}. Use scripts/test.mjs with interpreter node and args ['--verify-standing-check'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) scripts/test.mjs, package.json\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing registry, invariant, and manifest vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No domain type changes required; wires existing verifiers into default sweep.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Enforces AC-000 zero skipped checks and AC-010 without modifying invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No HTTP or CLI daemon boundary modified.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep npm run build and cargo test --workspace green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-standing-check confirms npm run check executes LKB, registry, and crates/daemon CbC tests.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 checks a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 checks a manifest."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 checks a manifest.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 checks a manifest. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 checks a manifest. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 checks a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 checks a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "npm_run_check_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lkb_in_default_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "registry_in_default_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "daemon_cbc_in_default_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-standing-check"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing registry, invariant, and manifest vocabulary."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "No domain type changes required; wires existing verifiers into default sweep."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "Enforces AC-000 zero skipped checks and AC-010 without modifying invariants.ir.json."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_3",
+      "reason": "No HTTP or CLI daemon boundary modified."
+    },
+    {
+      "acceptance": "Keep npm run build and cargo test --workspace green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-standing-check confirms npm run check executes LKB, registry, and crates/daemon CbC tests.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-000",
+    "AC-010"
+  ]
+}
