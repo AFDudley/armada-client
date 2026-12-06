@@ -1,0 +1,107 @@
+{
+  "id": "derived-arc-e27",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a watcher indexes a log then the watcher decodes a payload.\nWhat holds now? Describe the current, observed state. crates/daemon/src/cctp.rs decodes CCTP V1 MessageReceived(address,uint32,uint64,bytes32,bytes), a 116-byte V1 message header, and a 132-byte V1 burn body with hardcoded fee_executed zero, and ignores CCTP V2 MessageReceived(address,uint32,bytes32,bytes32,uint32,bytes) and 148-byte MessageV2 envelopes.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The CCTP V2 verification output reports ok equal to true, cctp_v2_header_ok equal to true, cctp_v2_fee_executed_ok equal to true, and cctp_v2_two_chain_anvil_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-cctp-v2-cbc returning single-line JSON {ok, cctp_v2_header_ok, cctp_v2_fee_executed_ok, cctp_v2_two_chain_anvil_ok} (exit 0 iff ok===true). (1) In crates/daemon/src/cctp.rs, replace CCTP V1 decoding with Circle CCTP V2: MessageSent(bytes) and MessageReceived(address,uint32,bytes32,bytes32,uint32,bytes) where topics[2] is bytes32 nonce, topics[3] is uint32 finalityThresholdExecuted, and data[0..32] is uint32 sourceDomain. (2) Decode the 148-byte MessageV2 header: version(4)@0, sourceDomain(4)@4, destinationDomain(4)@8, nonce(32 B256)@12, sender(32)@44, recipient(32)@76, destinationCaller(32)@108, minFinalityThreshold(4)@140, finalityThresholdExecuted(4)@144, messageBody@148. (3) Decode BurnMessageV2 (>=228 bytes): version(4)@0, burnToken(32)@4, mintRecipient(32)@36, amount(32)@68, messageSender(32)@100, maxFee(32)@132, feeExecuted(32)@164, expirationBlock(32)@196, hookData@228 \u2014 extracting BOTH real amount AND real feeExecuted (never hardcoded zero). (4) Key RelayShared::cctp_pending by (u32, B256) (sourceDomain, bytes32 nonce) and populate CctpDeliveryState::Delivered with the real decoded amount and fee_executed. (5) Update crates/daemon/tests/watchtower_cctp_anvil.rs to emit real CCTP V2 MessageSent and MessageReceived logs across two live anvil chains, asserting GET /cctp-status/:messageHash transitions pending -> delivered with exact destTxHash, amount, and non-zero feeExecuted, and expose --verify-cctp-v2-cbc in scripts/test.mjs. Zero new Cargo crates; preserve #![forbid(unsafe_code)]. Use scripts/test.mjs with interpreter node and args ['--verify-cctp-v2-cbc'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/cctp.rs, crates/daemon/src/relay.rs, crates/daemon/tests/watchtower_cctp_anvil.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing watcher, log, and payload vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed CCTP V2 CctpMessageV2Header (B256 nonce, finality fields) and BurnMessageV2Amounts (amount, fee_executed) in cctp.rs.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Enforces existing AC-030 without modifying invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Decode real CCTP V2 MessageSent and MessageReceived logs fail-closed at the RPC log boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-cctp-v2-cbc and --verify-watchtower-cctp-cbc pass across two live anvil chains.",
+  "restatement": "If a watcher X1 indexes a log then the watcher X1 decodes a payload.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a watcher X1 indexes a log then the watcher X1 decodes a payload."
+    }
+  ],
+  "goal": "If a watcher X1 indexes a log then the watcher X1 decodes a payload.",
+  "acceptance_criteria": [
+    "If a watcher X1 indexes a log then the watcher X1 decodes a payload. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a watcher X1 indexes a log then the watcher X1 decodes a payload. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a watcher X1 indexes a log then the watcher X1 decodes a payload. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a watcher X1 indexes a log then the watcher X1 decodes a payload. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cctp_v2_header_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cctp_v2_fee_executed_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cctp_v2_two_chain_anvil_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-cctp-v2-cbc"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing watcher, log, and payload vocabulary."
+    },
+    {
+      "acceptance": "Define typed CCTP V2 CctpMessageV2Header (B256 nonce, finality fields) and BurnMessageV2Amounts (amount, fee_executed) in cctp.rs.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "Enforces existing AC-030 without modifying invariants.ir.json."
+    },
+    {
+      "acceptance": "Decode real CCTP V2 MessageSent and MessageReceived logs fail-closed at the RPC log boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-cctp-v2-cbc and --verify-watchtower-cctp-cbc pass across two live anvil chains.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-030"
+  ]
+}
