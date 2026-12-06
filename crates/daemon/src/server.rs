@@ -128,6 +128,13 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 relay::relay(&mut state.relay, &request.body)
             }
         }
+        ("POST", "/relay/metalex") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                relay::relay_metalex(&mut state.relay, &request.body)
+            }
+        }
         ("POST", "/watcher/ingest-block") => crate::watcher::ingest_block(state, &request.body),
         ("GET", "/v1/logs") => crate::watcher::get_logs(state, &request.query),
         ("GET", "/watchtower/responses") => crate::watcher::get_watchtower_responses(state),
@@ -469,6 +476,10 @@ mod tests {
         assert_eq!(fees_resp.status, 404);
         let relay_resp = handle(&mut disabled, &req("POST", "/relay", "{}"));
         assert_eq!(relay_resp.status, 404);
+        // Pebble arc-551: `/relay/metalex` is gated behind the SAME
+        // `relayer_enabled` flag as `/relay`, not a second toggle.
+        let metalex_resp = handle(&mut disabled, &req("POST", "/relay/metalex", "{}"));
+        assert_eq!(metalex_resp.status, 404);
 
         let mut enabled = AppState::open(scratch_db("ac009-enabled"), true).expect("open");
         let fees_resp = handle(&mut enabled, &req("GET", "/fees", ""));

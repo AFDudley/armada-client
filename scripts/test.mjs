@@ -3446,6 +3446,219 @@ function runVerifyInterfaceRelayerMultichain() {
   })();
 }
 
+// Pebble arc-551: `POST /relay/metalex`, a SECOND relay route layered on
+// top of arc-1c5's multi-chain relayer — a repeatable `--metalex-target`
+// allow-list (default `CyberAgreementRegistry`'s own mainnet deployment)
+// paired with the 6 canonical MetaLeX 4-byte selectors, gated behind the
+// SAME `--enable-relayer` flag as `/relay`, broadcasting through the
+// identical `RelayShared::evm_by_chain` real JSON-RPC wiring
+// `runVerifyInterfaceRelayerMultichain` already proves against a real
+// loopback HTTP JSON-RPC server (pure Node `node:http`, zero external npm
+// dependencies) — never a second broadcast pipeline.
+function runVerifyMetalexRelay() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    // The 6 canonical MetaLeX selectors, reconfirmed independently via
+    // `cast sig` against each contract's real published signature (see
+    // `crates/daemon/src/relay.rs`'s `METALEX_*_SELECTOR` doc comments for
+    // per-selector provenance) — this oracle's own ground truth, never
+    // copied from the Rust constants it is grading.
+    const SIGN_CONTRACT_FOR_SELECTOR = "0xb080df3a";
+    const VOID_CONTRACT_FOR_SELECTOR = "0x59074800";
+    const LEXSCROW_EXECUTE_SELECTOR = "0x61461954";
+    const LEXSCROW_DEPOSIT_TOKENS_WITH_PERMIT_SELECTOR = "0x0326395d";
+    const RICARDIAN_TRIPLER_ADOPT_SELECTOR = "0xfe995b7e";
+    const GNOSIS_SAFE_EXEC_TRANSACTION_SELECTOR = "0x6a761202";
+    const METALEX_SELECTORS = [
+      SIGN_CONTRACT_FOR_SELECTOR,
+      VOID_CONTRACT_FOR_SELECTOR,
+      LEXSCROW_EXECUTE_SELECTOR,
+      LEXSCROW_DEPOSIT_TOKENS_WITH_PERMIT_SELECTOR,
+      RICARDIAN_TRIPLER_ADOPT_SELECTOR,
+      GNOSIS_SAFE_EXEC_TRANSACTION_SELECTOR,
+    ];
+    const DEFAULT_METALEX_TARGET = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+    const GASLESS_SHIELD_SELECTOR = "0x6e53fbcb";
+    const GASLESS_WRAPPER = "0x0000000000000000000000000000000000000031";
+
+    const cargo_test_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--lib", "relay::tests::metalex"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    let disabled_by_default_ok = false;
+    let metalex_selector_allowlist_ok = false;
+    let disallowed_selector_rejected_ok = false;
+    let gasless_wrapper_preserved_ok = false;
+    let evm_broadcast_ok = false;
+
+    if (daemon_built_ok) {
+      const workDir = mkdtempSync(join(tmpdir(), "metalex-relay-"));
+
+      // 1. Disabled-by-default (AC-009): no `--enable-relayer` ->
+      // `/relay/metalex` is a 404 `relayer_disabled`, exactly like `/relay`.
+      let disabledDaemon = null;
+      try {
+        disabledDaemon = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "metalex-disabled.sqlite3"),
+        ]);
+        const disabledResp = await postJson(disabledDaemon.baseUrl, "/relay/metalex", {
+          chainId: 31337,
+          to: DEFAULT_METALEX_TARGET,
+          data: LEXSCROW_EXECUTE_SELECTOR,
+        });
+        disabled_by_default_ok = disabledResp.status === 404 && disabledResp.json?.error === "relayer_disabled";
+      } catch {
+        // A judge never fails open: a mid-sequence failure leaves this
+        // honest `false` default.
+      } finally {
+        if (disabledDaemon) await stopStage0Daemon(disabledDaemon.child);
+      }
+
+      // 2. Enabled daemon, wired to a real loopback JSON-RPC server (the
+      // SAME mock pattern `runVerifyInterfaceRelayerMultichain` uses) so
+      // `evm_broadcast_ok` proves a real `eth_sendTransaction` round trip,
+      // never a recording sink standing in for one.
+      const http = await import("node:http");
+      const SENDER = "0x3333333333333333333333333333333333333333";
+      let txCounter = 1;
+      const receipts = new Map();
+      const rpc = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          let result = null;
+          if (body.method === "eth_accounts") result = [SENDER];
+          else if (body.method === "eth_blockNumber") result = "0x2a";
+          else if (body.method === "eth_sendTransaction") result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
+          else if (body.method === "eth_getTransactionReceipt") {
+            const txHash = (body.params?.[0] ?? "").toLowerCase();
+            result = receipts.get(txHash) ?? null;
+          }
+          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
+          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          res.end(payload);
+        });
+      });
+
+      let enabledDaemon = null;
+      try {
+        await new Promise((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+        const rpcUrl = `http://127.0.0.1:${rpc.address().port}`;
+        enabledDaemon = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "metalex-enabled.sqlite3"),
+          "--enable-relayer",
+          "--chain-id",
+          "31337",
+          "--evm-rpc-url",
+          rpcUrl,
+          "--gasless-wrapper",
+          GASLESS_WRAPPER,
+        ]);
+        const baseUrl = enabledDaemon.baseUrl;
+
+        // Every one of the 6 canonical selectors is accepted on the
+        // DEFAULT `--metalex-target` (no `--metalex-target` flag given).
+        let allSelectorsOk = true;
+        let lastTxHash = null;
+        for (const selector of METALEX_SELECTORS) {
+          const resp = await postJson(baseUrl, "/relay/metalex", {
+            chainId: 31337,
+            to: DEFAULT_METALEX_TARGET,
+            data: selector,
+          });
+          if (resp.status !== 200 || !resp.json?.txHash) allSelectorsOk = false;
+          lastTxHash = resp.json?.txHash ?? lastTxHash;
+        }
+        metalex_selector_allowlist_ok = allSelectorsOk;
+
+        // Fail closed: an unknown selector on the allow-listed target is
+        // 400 INVALID_DATA, and the allow-listed selector on an UNLISTED
+        // target is 400 INVALID_TARGET.
+        const unknownSelectorResp = await postJson(baseUrl, "/relay/metalex", {
+          chainId: 31337,
+          to: DEFAULT_METALEX_TARGET,
+          data: "0xdeadbeef",
+        });
+        const unknown_selector_ok =
+          unknownSelectorResp.status === 400 && unknownSelectorResp.json?.code === "INVALID_DATA";
+        const unlistedTargetResp = await postJson(baseUrl, "/relay/metalex", {
+          chainId: 31337,
+          to: "0x0000000000000000000000000000000000000099",
+          data: LEXSCROW_EXECUTE_SELECTOR,
+        });
+        const unlisted_target_ok =
+          unlistedTargetResp.status === 400 && unlistedTargetResp.json?.code === "INVALID_TARGET";
+        disallowed_selector_rejected_ok = unknown_selector_ok && unlisted_target_ok;
+
+        // Existing `--gasless-wrapper` support on the standard `/relay`
+        // route still works unchanged (requirement 4's own regression
+        // check: adding `/relay/metalex` must not disturb `/relay`).
+        const fees = await (await fetch(baseUrl + "/fees")).json();
+        const gaslessResp = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: GASLESS_WRAPPER,
+          data: GASLESS_SHIELD_SELECTOR,
+          feesCacheId: fees.cacheId,
+          idempotencyKey: "metalex-gasless-1",
+        });
+        gasless_wrapper_preserved_ok = gaslessResp.status === 200 && !!gaslessResp.json?.txHash;
+
+        // Real broadcast proof: `lastTxHash` came from the MOCK RPC's own
+        // incrementing counter (never the offline zero-padded-counter
+        // fallback `submit` uses when no `--evm-rpc-url` is configured),
+        // and `GET /status/:txHash` resolves it through a real
+        // `eth_getTransactionReceipt` poll once the mock "mines" it.
+        const real_hash_shape_ok = !!lastTxHash && !/^0x0{63}1$/.test(lastTxHash) && txCounter > 1;
+        if (lastTxHash) receipts.set(lastTxHash.toLowerCase(), { status: "0x1", blockNumber: "0x2a" });
+        const statusResp = await fetch(`${baseUrl}/status/${lastTxHash}`);
+        const statusBody = await statusResp.json();
+        const status_confirmed_ok = statusResp.status === 200 && statusBody.status === "confirmed";
+        evm_broadcast_ok = real_hash_shape_ok && status_confirmed_ok;
+      } catch {
+        // A judge never fails open: a mid-sequence failure leaves every
+        // flag above at its honest `false` default.
+      } finally {
+        if (enabledDaemon) await stopStage0Daemon(enabledDaemon.child);
+        rpc.close();
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const ok =
+      daemon_built_ok &&
+      cargo_test_ok &&
+      disabled_by_default_ok &&
+      metalex_selector_allowlist_ok &&
+      disallowed_selector_rejected_ok &&
+      gasless_wrapper_preserved_ok &&
+      evm_broadcast_ok;
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        disabled_by_default_ok,
+        metalex_selector_allowlist_ok,
+        disallowed_selector_rejected_ok,
+        gasless_wrapper_preserved_ok,
+        evm_broadcast_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 // Pebble arc-465: background EVM log poller for live /v2/quick-sync and
 // autonomous watchtower. Runs `cargo test --test evm_poller` plus live
 // HTTP checks against the compiled `armada-daemon` binary wired to a real
@@ -5643,6 +5856,12 @@ if (args.includes("--verify-interface-relayer-multichain")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-metalex-relay")) {
+  runVerifyMetalexRelay().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -5673,7 +5892,8 @@ if (
   !args.includes("--verify-evm-poller") &&
   !args.includes("--verify-interface-relayer-multichain") &&
   !args.includes("--verify-metalex-keys") &&
-  !args.includes("--verify-metalex-digests")
+  !args.includes("--verify-metalex-digests") &&
+  !args.includes("--verify-metalex-relay")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

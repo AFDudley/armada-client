@@ -100,6 +100,12 @@ pub struct Config {
     /// `relay::ClientChainConfig` for the exact shape and
     /// `main.rs`/`parse_args` for the `--client-chain` CLI grammar.
     pub client_chains: Vec<relay::ClientChainConfig>,
+    /// Pebble arc-551: zero or more repeatable `--metalex-target <0xaddr>`
+    /// flags. Empty means `run` falls back to
+    /// `[relay::DEFAULT_METALEX_TARGET]` (`CyberAgreementRegistry`'s own
+    /// mainnet deployment), mirroring every other target override's
+    /// absent-means-default convention.
+    pub metalex_targets: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -134,6 +140,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut gasless_wrapper: Option<String> = None;
     let mut yield_adapter: Option<String> = None;
     let mut client_chains: Vec<relay::ClientChainConfig> = Vec::new();
+    let mut metalex_targets: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -244,6 +251,11 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 });
                 i += 2;
             }
+            "--metalex-target" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--metalex-target requires a value".to_string()))?;
+                metalex_targets.push(value.clone());
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -265,6 +277,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         gasless_wrapper,
         yield_adapter,
         client_chains,
+        metalex_targets,
     })
 }
 
@@ -305,6 +318,11 @@ pub fn run(config: Config) -> std::io::Result<()> {
         gasless_wrapper: config.gasless_wrapper.clone(),
         yield_adapter: config.yield_adapter.clone(),
         client_chains: config.client_chains.clone(),
+        metalex_targets: if config.metalex_targets.is_empty() {
+            vec![relay::DEFAULT_METALEX_TARGET.to_string()]
+        } else {
+            config.metalex_targets.clone()
+        },
     });
 
     if let Some(rpc_url) = &config.evm_rpc_url {

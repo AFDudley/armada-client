@@ -25,6 +25,18 @@
 //! `evm_by_chain`/`tx_chain` maps below, never a second copy of the
 //! allowlist.
 //!
+//! Pebble arc-551 added a SECOND route, `POST /relay/metalex`: a
+//! repeatable `--metalex-target` allow-list (`RelayConfig::metalex_targets`,
+//! default `DEFAULT_METALEX_TARGET` when the flag is never given) paired
+//! with ONE fixed set of 6 canonical MetaLeX 4-byte selectors
+//! (`METALEX_SELECTORS`) — `metalex_allowed_selectors` is this route's own
+//! single allow-list helper, deliberately separate from `allowed_selectors`
+//! above (MetaLeX targets never participate in the standard `/relay`
+//! route's per-target selector split, and vice versa). `relay_metalex`
+//! reuses `submit` (step 9) and therefore `RelayShared::evm_by_chain`/
+//! `tx_chain` exactly like `relay` does, so `GET /status/:txHash` resolves
+//! a MetaLeX submission exactly like any other.
+//!
 //! `RelayShared` is a plain field on `AppState`, no `Arc`/`Mutex`: the
 //! daemon is still single-threaded/one-connection-at-a-time
 //! (`server.rs`'s documented concurrency model), so in-process interior
@@ -71,6 +83,64 @@ const REDEEM_AND_SHIELD_V2_SELECTOR: &str = "0x7e220759";
 /// `GaslessShieldWrapperClient.gaslessCrossChainShield` — only legal on a
 /// configured `ClientChainConfig::gasless_wrapper_client`.
 const GASLESS_CROSS_CHAIN_SHIELD_SELECTOR: &str = "0xd34e1968";
+/// Pebble arc-551's 6 canonical MetaLeX 4-byte selectors, each the real
+/// Solidity function selector (`keccak256(signature)[0..4]`, confirmed
+/// via `cast sig`) of the named function on its real deployed contract:
+///
+/// - `CyberAgreementRegistry.signContractFor(address,bytes32,string[],bytes,bool,string)`
+///   — ground truth: `MetaLex-Tech/cybercorps-contracts` `develop`
+///   branch, `src/CyberAgreementRegistry.sol` (the same contract
+///   `crates/armada-crypto/src/metalex_eip712.rs` pins its
+///   `DOMAIN_SEPARATOR`/`SIGNATUREDATA_TYPEHASH` ground truth against).
+const METALEX_SIGN_CONTRACT_FOR_SELECTOR: &str = "0xb080df3a";
+/// `CyberAgreementRegistry.voidContractFor(bytes32,address,bytes)` — same
+/// source as `METALEX_SIGN_CONTRACT_FOR_SELECTOR`.
+const METALEX_VOID_CONTRACT_FOR_SELECTOR: &str = "0x59074800";
+/// `LeXscroW.execute()` — ground truth: `MetaLex-Tech/LeXscroW` `main`
+/// branch, `src/TokenLexscrow.sol` (identical across every LeXscroW
+/// variant, since `execute()` takes no arguments); given verbatim in the
+/// pebble statement, reconfirmed here via `cast sig "execute()"`.
+const METALEX_LEXSCROW_EXECUTE_SELECTOR: &str = "0x61461954";
+/// `LeXscroW.depositTokensWithPermit(address,uint256,uint256,uint8,bytes32,bytes32)`
+/// — same source as `METALEX_LEXSCROW_EXECUTE_SELECTOR`.
+const METALEX_LEXSCROW_DEPOSIT_TOKENS_WITH_PERMIT_SELECTOR: &str = "0x0326395d";
+/// `RicardianTripler.adoptBORGParticipationAgreementWithSignature(bytes,bytes)`.
+/// Unlike the other 5 selectors here, MetaLeX's `RicardianTripler`
+/// contract is not published in a public repository, so this signature
+/// could not be independently confirmed against real deployed source the
+/// way the other 5 were — it is computed from the `(details, signature)`
+/// shape `crates/armada-crypto/src/metalex_eip712.rs`'s
+/// `ricardian_tripler_adoption_digest` doc comment describes (a
+/// pre-ABI-encoded `details` blob hashed directly, no EIP-712 struct),
+/// which is the best available evidence absent the real source.
+const METALEX_RICARDIAN_TRIPLER_ADOPT_SELECTOR: &str = "0xfe995b7e";
+/// Gnosis Safe `execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)`
+/// — ground truth: `safe-global/safe-contracts` `v1.3.0`; given verbatim
+/// in the pebble statement, reconfirmed here via `cast sig`.
+const METALEX_GNOSIS_SAFE_EXEC_TRANSACTION_SELECTOR: &str = "0x6a761202";
+
+/// The exact 6 canonical MetaLeX selectors (requirement 3) — every
+/// configured `--metalex-target` shares this SAME set. Unlike the
+/// standard `/relay` route's `allowed_selectors` (which resolves a
+/// DIFFERENT selector set per target), `/relay/metalex` has only one
+/// target kind to resolve: "is `to` one of the configured MetaLeX
+/// targets," so there is no per-target split to make here.
+const METALEX_SELECTORS: &[&str] = &[
+    METALEX_SIGN_CONTRACT_FOR_SELECTOR,
+    METALEX_VOID_CONTRACT_FOR_SELECTOR,
+    METALEX_LEXSCROW_EXECUTE_SELECTOR,
+    METALEX_LEXSCROW_DEPOSIT_TOKENS_WITH_PERMIT_SELECTOR,
+    METALEX_RICARDIAN_TRIPLER_ADOPT_SELECTOR,
+    METALEX_GNOSIS_SAFE_EXEC_TRANSACTION_SELECTOR,
+];
+
+/// `CyberAgreementRegistry`'s own mainnet deployment — the SAME address
+/// `crates/armada-crypto/src/metalex_eip712.rs` pins its ground truth
+/// against. `RelayConfig::metalex_targets`' default when no
+/// `--metalex-target` was given (`lib.rs::run`, mirrored by
+/// `RelayConfig::default` below for every test construction path).
+pub(crate) const DEFAULT_METALEX_TARGET: &str = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+
 const TRANSFER_FEE: u64 = 5000;
 const UNSHIELD_FEE: u64 = 5000;
 const FEE_TTL_MS: i64 = 30_000;
@@ -143,11 +213,12 @@ pub struct ClientChainConfig {
 
 /// Daemon-wide relayer wire configuration (pebble arc-28e CLI flags
 /// `--chain-id`/`--pool`/`--adjudicator`/`--broadcaster-address`, pebble
-/// arc-1c5's `--gasless-wrapper`/`--yield-adapter`/`--client-chain`).
-/// `Default` reproduces the historical hardcoded constants exactly (no
-/// gasless wrapper, no yield adapter, no client chains), so a daemon
-/// invoked with none of these flags behaves byte-for-byte like before
-/// either pebble.
+/// arc-1c5's `--gasless-wrapper`/`--yield-adapter`/`--client-chain`, pebble
+/// arc-551's repeatable `--metalex-target`). `Default` reproduces the
+/// historical hardcoded constants exactly (no gasless wrapper, no yield
+/// adapter, no client chains, `metalex_targets` defaulted to
+/// `DEFAULT_METALEX_TARGET`), so a daemon invoked with none of these
+/// flags behaves byte-for-byte like before any of these pebbles.
 #[derive(Clone, Debug)]
 pub struct RelayConfig {
     pub chain_id: u64,
@@ -157,6 +228,13 @@ pub struct RelayConfig {
     pub gasless_wrapper: Option<String>,
     pub yield_adapter: Option<String>,
     pub client_chains: Vec<ClientChainConfig>,
+    /// Pebble arc-551: repeatable `--metalex-target` allow-list for
+    /// `POST /relay/metalex` — never empty once constructed (`Default`
+    /// below and `lib.rs::run` both fall back to `[DEFAULT_METALEX_TARGET]`
+    /// when no `--metalex-target` was given), so `metalex_allowed_selectors`
+    /// never needs to treat "no targets configured" as a THIRD fact
+    /// distinct from "target not in the list."
+    pub metalex_targets: Vec<String>,
 }
 
 impl Default for RelayConfig {
@@ -169,6 +247,7 @@ impl Default for RelayConfig {
             gasless_wrapper: None,
             yield_adapter: None,
             client_chains: Vec::new(),
+            metalex_targets: vec![DEFAULT_METALEX_TARGET.to_string()],
         }
     }
 }
@@ -645,6 +724,74 @@ pub fn relay(relay: &mut RelayShared, body: &[u8]) -> Response {
     )
 }
 
+/// `POST /relay/metalex`'s own request DTO — camelCase only; no
+/// `armada-client` legacy snake_case alias needed since this route is new
+/// as of pebble arc-551, with no pre-existing snake_case caller to stay
+/// compatible with.
+#[derive(Deserialize)]
+struct MetalexRelayRequest {
+    #[serde(alias = "chainId")]
+    chain_id: u64,
+    to: String,
+    data: String,
+}
+
+/// The single MetaLeX allow-list helper (requirement 3): `None` when
+/// `to_lower` matches none of `config.metalex_targets` (`400
+/// INVALID_TARGET` at the call site). Every configured MetaLeX target
+/// shares the exact same `METALEX_SELECTORS` set — unlike the standard
+/// `/relay` route's `allowed_selectors`, there is no per-target selector
+/// split to resolve here.
+fn metalex_allowed_selectors(config: &RelayConfig, to_lower: &str) -> Option<&'static [&'static str]> {
+    if config.metalex_targets.iter().any(|target| target.to_lowercase() == to_lower) {
+        Some(METALEX_SELECTORS)
+    } else {
+        None
+    }
+}
+
+/// `POST /relay/metalex` (pebble arc-551): chain -> MetaLeX target
+/// allow-list -> MetaLeX selector allow-list, first failure wins, then a
+/// real/synthetic broadcast through the EXACT SAME `submit` step 9 the
+/// standard `/relay` route uses (never a second submit pipeline) —
+/// `GET /status/:txHash` resolves against it exactly as it would for a
+/// standard `/relay` submission. Deliberately carries no
+/// fee-cache/idempotency-key/dedup steps: this route bridges a
+/// legal/administrative action (signing or voiding a
+/// `CyberAgreementRegistry` agreement, executing or depositing into a
+/// `LeXscroW`, adopting a `RicardianTripler`, a Gnosis Safe
+/// `execTransaction`) that `GET /fees` was never built to price, not a
+/// privacy-pool shield flow.
+pub fn relay_metalex(relay: &mut RelayShared, body: &[u8]) -> Response {
+    let request: MetalexRelayRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&format!("malformed request: {e}")),
+    };
+
+    if !is_known_chain(&relay.config, request.chain_id) {
+        return error_response(400, "INVALID_CHAIN", "INVALID_CHAIN");
+    }
+
+    let to_lower = request.to.to_lowercase();
+    let allowed = match metalex_allowed_selectors(&relay.config, &to_lower) {
+        Some(allowed) => allowed,
+        None => return error_response(400, "INVALID_TARGET", "INVALID_TARGET"),
+    };
+
+    let selector_ok = request.data.get(0..10).map(|s| allowed.contains(&s)).unwrap_or(false);
+    if !selector_ok {
+        return error_response(400, "INVALID_DATA", "INVALID_DATA");
+    }
+
+    let tx_hash = match submit(relay, request.chain_id, &to_lower, &request.data) {
+        Ok(hash) => hash,
+        Err(()) => return error_response(502, "SUBMISSION_FAILED", "SUBMISSION_FAILED"),
+    };
+    relay.submissions.insert(tx_hash.clone());
+    relay.tx_chain.insert(tx_hash.clone(), request.chain_id);
+    json_response(200, &serde_json::json!({ "txHash": tx_hash, "tx_hash": tx_hash, "status": "pending" }))
+}
+
 /// `GET /status/:txHash[?chainId=<u64>]`: a real `eth_getTransactionReceipt`
 /// poll against the resolved chain's RPC when one is configured
 /// (never-mined -> `pending`, `status: 0x1` -> `confirmed`, `status: 0x0`
@@ -1119,5 +1266,110 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&failed.body).expect("valid json");
         assert_eq!(parsed["status"], "failed");
         assert_eq!(parsed["error"], "attestation timed out");
+    }
+
+    #[test]
+    fn metalex_relay_accepts_every_canonical_selector_on_the_default_target() {
+        let mut relay = RelayShared::default();
+        for selector in METALEX_SELECTORS {
+            let body = serde_json::json!({
+                "chainId": CHAIN_ID,
+                "to": DEFAULT_METALEX_TARGET,
+                "data": selector,
+            })
+            .to_string();
+            let resp = super::relay_metalex(&mut relay, body.as_bytes());
+            assert_eq!(resp.status, 200, "{selector}: {}", resp.body);
+        }
+    }
+
+    #[test]
+    fn metalex_relay_rejects_an_unlisted_target_with_400_invalid_target() {
+        let mut relay = RelayShared::default();
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID,
+            "to": "0x0000000000000000000000000000000000000099",
+            "data": METALEX_LEXSCROW_EXECUTE_SELECTOR,
+        })
+        .to_string();
+        let resp = super::relay_metalex(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 400);
+        assert!(resp.body.contains("INVALID_TARGET"));
+    }
+
+    #[test]
+    fn metalex_relay_rejects_an_unknown_selector_with_400_invalid_data() {
+        let mut relay = RelayShared::default();
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID,
+            "to": DEFAULT_METALEX_TARGET,
+            "data": "0xdeadbeef",
+        })
+        .to_string();
+        let resp = super::relay_metalex(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 400);
+        assert!(resp.body.contains("INVALID_DATA"));
+    }
+
+    #[test]
+    fn metalex_relay_rejects_an_unconfigured_chain_id() {
+        let mut relay = RelayShared::default();
+        let body = serde_json::json!({
+            "chainId": 999,
+            "to": DEFAULT_METALEX_TARGET,
+            "data": METALEX_LEXSCROW_EXECUTE_SELECTOR,
+        })
+        .to_string();
+        let resp = super::relay_metalex(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 400);
+        assert!(resp.body.contains("INVALID_CHAIN"));
+    }
+
+    /// A configured `--metalex-target` list REPLACES the default target
+    /// (requirement 1's "defaulting when empty" applies only when
+    /// `--metalex-target` is never given) — once any target is
+    /// configured, `DEFAULT_METALEX_TARGET` is no longer allowed unless
+    /// it was itself among the configured targets.
+    #[test]
+    fn metalex_relay_honors_a_configured_custom_metalex_target() {
+        let custom_target = "0x0000000000000000000000000000000000000051".to_string();
+        let mut relay = RelayShared::default();
+        relay.configure(RelayConfig { metalex_targets: vec![custom_target.clone()], ..RelayConfig::default() });
+
+        let default_body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": DEFAULT_METALEX_TARGET, "data": METALEX_LEXSCROW_EXECUTE_SELECTOR,
+        })
+        .to_string();
+        let default_resp = super::relay_metalex(&mut relay, default_body.as_bytes());
+        assert_eq!(default_resp.status, 400);
+        assert!(default_resp.body.contains("INVALID_TARGET"));
+
+        let custom_body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": custom_target, "data": METALEX_LEXSCROW_EXECUTE_SELECTOR,
+        })
+        .to_string();
+        let custom_resp = super::relay_metalex(&mut relay, custom_body.as_bytes());
+        assert_eq!(custom_resp.status, 200, "{}", custom_resp.body);
+    }
+
+    /// `relay_metalex` reuses `submit`'s exact tx-hash/`tx_chain` bookkeeping
+    /// (requirement 3's "reusing `RelayShared::evm_by_chain`"), so
+    /// `GET /status/:txHash` resolves a MetaLeX submission exactly like
+    /// any standard `/relay` one.
+    #[test]
+    fn metalex_relay_tx_hash_resolves_through_status() {
+        let mut relay = RelayShared::default();
+        let body = serde_json::json!({
+            "chainId": CHAIN_ID, "to": DEFAULT_METALEX_TARGET, "data": METALEX_GNOSIS_SAFE_EXEC_TRANSACTION_SELECTOR,
+        })
+        .to_string();
+        let resp = super::relay_metalex(&mut relay, body.as_bytes());
+        assert_eq!(resp.status, 200);
+        let parsed: serde_json::Value = serde_json::from_str(&resp.body).expect("valid json");
+        let tx_hash = parsed["txHash"].as_str().expect("txHash present").to_string();
+
+        let status_resp = super::status(&relay, &format!("/status/{tx_hash}"), "");
+        assert_eq!(status_resp.status, 200);
+        assert!(status_resp.body.contains("confirmed"));
     }
 }
