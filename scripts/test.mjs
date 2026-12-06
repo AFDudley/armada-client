@@ -3222,15 +3222,15 @@ function runVerifyInterfaceRelayer() {
   })();
 }
 
-// Pebble arc-1c5: proves the FULL multi-chain `armada-interface` relayer
-// surface — hub `GaslessShieldWrapper`/`ArmadaYieldAdapter` selectors,
-// strict target-to-selector pairing, a genuinely multi-chain
-// `--client-chain` relay + `/fees`/`/status` chain routing, `/health`'s
-// multi-chain `chains[]`, and `GET /cctp-status/:messageHash` — against
-// the compiled `armada-daemon` binary wired to two independent real
-// loopback HTTP JSON-RPC servers (pure Node `node:http`, zero external
-// npm dependencies, mirroring `runVerifyEvmPoller`'s own pattern), one
-// standing in for the hub chain and one for the configured client chain.
+// Pebble arc-1c5 (hardened real-anvil, pebble arc-a84): proves the FULL
+// multi-chain `armada-interface` relayer surface — hub
+// `GaslessShieldWrapper`/`ArmadaYieldAdapter` selectors, strict
+// target-to-selector pairing, a genuinely multi-chain `--client-chain`
+// relay + `/fees`/`/status` chain routing, `/health`'s multi-chain
+// `chains[]`, and `GET /cctp-status/:messageHash` — against the compiled
+// `armada-daemon` binary wired to two independent REAL `anvil` processes
+// (never a simulated RPC peer), one standing in for the hub chain and
+// one for the configured client chain.
 function runVerifyInterfaceRelayerMultichain() {
   return (async () => {
     const cwd = process.cwd();
@@ -3252,7 +3252,6 @@ function runVerifyInterfaceRelayerMultichain() {
 
     let wire_contract_ok = false;
     if (daemon_built_ok) {
-      const http = await import("node:http");
       const workDir = mkdtempSync(join(tmpdir(), "interface-relayer-multichain-"));
       const POOL = "0x0000000000000000000000000000000000000001";
       const TRANSACT_SELECTOR = "0x407ae1b2";
@@ -3266,45 +3265,21 @@ function runVerifyInterfaceRelayerMultichain() {
       const CLIENT_CHAIN_ID = 31338;
       const CLIENT_POOL = "0x0000000000000000000000000000000000000041";
       const CLIENT_GASLESS_WRAPPER = "0x0000000000000000000000000000000000000042";
-      const HUB_SENDER = "0x1111111111111111111111111111111111111111";
-      const CLIENT_SENDER = "0x2222222222222222222222222222222222222222";
 
-      // One real loopback JSON-RPC server per chain — `receipts` is
-      // populated by this test harness (standing in for a real node
-      // mining the transaction) once a broadcast tx hash is known.
-      function spawnMockRpc(account) {
-        let txCounter = 1;
-        const receipts = new Map();
-        const server = http.createServer((req, res) => {
-          const chunks = [];
-          req.on("data", (c) => chunks.push(c));
-          req.on("end", () => {
-            const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-            let result = null;
-            if (body.method === "eth_accounts") result = [account];
-            else if (body.method === "eth_blockNumber") result = "0x2a";
-            else if (body.method === "eth_sendTransaction") result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
-            else if (body.method === "eth_getTransactionReceipt") {
-              const txHash = (body.params?.[0] ?? "").toLowerCase();
-              result = receipts.get(txHash) ?? null;
-            }
-            const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
-            res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
-            res.end(payload);
-          });
-        });
-        return { server, receipts, setReceipt: (txHash, confirmed, blockNumber) =>
-          receipts.set(txHash.toLowerCase(), { status: confirmed ? "0x1" : "0x0", blockNumber: `0x${blockNumber.toString(16)}` }) };
-      }
-
-      const hub = spawnMockRpc(HUB_SENDER);
-      const client = spawnMockRpc(CLIENT_SENDER);
+      // Two REAL, independent `anvil` processes — pebble arc-a84: one
+      // standing in for the hub chain (31337) and one for the configured
+      // client chain (31338), never a shared/synthesized RPC peer. The
+      // daemon resolves its own relaying sender via each chain's real
+      // `eth_accounts()[0]` at startup (`lib.rs::run`), so no fixed
+      // sender address is threaded through here.
+      let hub = null;
+      let client = null;
       let daemon = null;
       try {
-        await new Promise((resolve) => hub.server.listen(0, "127.0.0.1", resolve));
-        await new Promise((resolve) => client.server.listen(0, "127.0.0.1", resolve));
-        const hubRpcUrl = `http://127.0.0.1:${hub.server.address().port}`;
-        const clientRpcUrl = `http://127.0.0.1:${client.server.address().port}`;
+        hub = await spawnAnvil();
+        client = await spawnAnvil(["--chain-id", String(CLIENT_CHAIN_ID)]);
+        const hubRpcUrl = hub.rpcUrl;
+        const clientRpcUrl = client.rpcUrl;
 
         daemon = await spawnStage0DaemonArgs(cwd, [
           "--listen",
@@ -3382,13 +3357,15 @@ function runVerifyInterfaceRelayerMultichain() {
         const selector_mismatch_ok = mismatchResp.status === 400 && mismatchResp.json?.code === "INVALID_DATA";
 
         // Multi-chain client relay: transact against the client chain's
-        // pool, broadcasting against the CLIENT mock RPC, never the hub's.
+        // pool, broadcasting against the real CLIENT anvil, never the
+        // hub's.
         const feesForClientRelay = await (await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)).json();
         const clientRelayResp = await postJson(baseUrl, "/relay", {
           chainId: CLIENT_CHAIN_ID,
           to: CLIENT_POOL,
           data: TRANSACT_SELECTOR,
           feesCacheId: feesForClientRelay.cacheId,
+          declaredValue: "5000",
           idempotencyKey: "mc-client-relay-1",
         });
         const client_relay_ok = clientRelayResp.status === 200 && !!clientRelayResp.json?.txHash;
@@ -3407,12 +3384,15 @@ function runVerifyInterfaceRelayerMultichain() {
         const client_cross_chain_shield_ok = clientCrossResp.status === 200 && !!clientCrossResp.json?.txHash;
 
         // GET /status/:txHash?chainId=<client> — resolves against the
-        // CLIENT mock RPC's real receipt, never the hub's.
-        client.setReceipt(clientTxHash, true, 77);
+        // CLIENT anvil's own REAL receipt (real auto-mining, never a
+        // manually-injected one), never the hub's.
         const clientStatusRes = await fetch(`${baseUrl}/status/${clientTxHash}?chainId=${CLIENT_CHAIN_ID}`);
         const clientStatusBody = await clientStatusRes.json();
         const client_status_with_chain_ok =
-          clientStatusRes.status === 200 && clientStatusBody.status === "confirmed" && clientStatusBody.blockNumber === 77;
+          clientStatusRes.status === 200 &&
+          clientStatusBody.status === "confirmed" &&
+          Number.isInteger(clientStatusBody.blockNumber) &&
+          clientStatusBody.blockNumber > 0;
 
         // GET /status/:txHash without ?chainId= still resolves to the
         // RECORDED chain for this tx (the client chain), never silently
@@ -3464,8 +3444,8 @@ function runVerifyInterfaceRelayerMultichain() {
         // `wire_contract_ok` at its honest `false` default.
       } finally {
         if (daemon) await stopStage0Daemon(daemon.child);
-        hub.server.close();
-        client.server.close();
+        if (hub) await stopAnvil(hub.child);
+        if (client) await stopAnvil(client.child);
         rmSync(workDir, { recursive: true, force: true });
       }
     }
@@ -5106,11 +5086,7 @@ function runVerifyEvmPoller() {
     let watchtower_live_ok = false;
 
     if (daemon_built_ok) {
-      const http = await import("node:http");
       const workDir = mkdtempSync(join(tmpdir(), "evm-poller-live-"));
-      const POOL = "0x1111111111111111111111111111111111111111";
-      const ADJ = "0x2222222222222222222222222222222222222222";
-      const SENDER = "0x3333333333333333333333333333333333333333";
 
       const SHIELD_TOPIC0 = "0x3a5b9dc26075a3801a6ddccf95fec485bb7500a91b44cec1add984c21ee6db3b";
       const TRANSACT_TOPIC0 = "0x56a618cda1e34057b7f849a5792f6c8587a2dbe11c83d0254e72cb3daffda7d1";
@@ -5198,93 +5174,24 @@ function runVerifyEvmPoller() {
           wordU(0), // sigs.len
         ].join("");
 
-      let headBlock = 2;
-      const rpcLogs = [
-        {
-          address: POOL,
-          topics: [SHIELD_TOPIC0],
-          data: shieldData,
-          blockNumber: "0x2",
-          blockHash: "0x" + wordU(0x1002),
-          transactionHash: "0x" + "11".repeat(32),
-          logIndex: "0x0",
-        },
-        {
-          address: POOL,
-          topics: [TRANSACT_TOPIC0],
-          data: transactData,
-          blockNumber: "0x2",
-          blockHash: "0x" + wordU(0x1002),
-          transactionHash: "0x" + "22".repeat(32),
-          logIndex: "0x1",
-        },
-        {
-          address: POOL,
-          topics: [NULLIFIED_TOPIC0],
-          data: nullifiedData,
-          blockNumber: "0x2",
-          blockHash: "0x" + wordU(0x1002),
-          transactionHash: "0x" + "33".repeat(32),
-          logIndex: "0x2",
-        },
-        {
-          address: POOL,
-          topics: [UNSHIELD_TOPIC0],
-          data: unshieldData,
-          blockNumber: "0x2",
-          blockHash: "0x" + wordU(0x1002),
-          transactionHash: "0x" + "44".repeat(32),
-          logIndex: "0x3",
-        },
-      ];
-
-      const rpcServer = http.createServer((req, res) => {
-        const chunks = [];
-        req.on("data", (c) => chunks.push(c));
-        req.on("end", () => {
-          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          let result = null;
-          if (body.method === "eth_accounts") result = [SENDER];
-          else if (body.method === "eth_chainId") result = "0x7a69";
-          else if (body.method === "eth_blockNumber") result = "0x" + headBlock.toString(16);
-          else if (body.method === "eth_getBlockByNumber") {
-            const raw = body.params?.[0] ?? "0x0";
-            const num = raw === "latest" ? headBlock : parseInt(raw, 16);
-            const parent = num === 0 ? 0 : num - 1;
-            result = {
-              number: "0x" + num.toString(16),
-              hash: "0x" + wordU(0x1000 + num),
-              parentHash: "0x" + wordU(0x1000 + parent),
-              timestamp: "0x67000000",
-            };
-          } else if (body.method === "eth_getLogs") {
-            const filter = body.params?.[0] ?? {};
-            const addr = (filter.address ?? "").toLowerCase();
-            const fromB = parseInt(filter.fromBlock ?? "0x0", 16);
-            const toB = parseInt(filter.toBlock ?? "0x0", 16);
-            const t0Raw = filter.topics?.[0];
-            const t0List = Array.isArray(t0Raw)
-              ? t0Raw.map((x) => x.toLowerCase())
-              : typeof t0Raw === "string"
-                ? [t0Raw.toLowerCase()]
-                : null;
-            result = rpcLogs.filter((l) => {
-              const bn = parseInt(l.blockNumber, 16);
-              const t0Ok = t0List === null || t0List.includes(l.topics[0].toLowerCase());
-              return l.address.toLowerCase() === addr && bn >= fromB && bn <= toB && t0Ok;
-            });
-          }
-          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
-          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
-          res.end(payload);
-        });
-      });
-
+      let anvil = null;
       let daemon = null;
       try {
-        await new Promise((resolve) => rpcServer.listen(0, "127.0.0.1", resolve));
-        const rpcPort = rpcServer.address().port;
-        const rpcUrl = `http://127.0.0.1:${rpcPort}`;
+        // A REAL anvil, never a simulated RPC peer — pebble arc-a84.
+        // `POOL`/`ADJ` are each a real deployed "echo calldata as one
+        // real LOG1" emitter contract (mirrors
+        // `crates/daemon/tests/poller_cbc_anvil.rs::logger_init_bytecode`,
+        // generalized to one topic0-per-call instance — see
+        // `emitterInitBytecode`'s own doc comment above).
+        anvil = await spawnAnvil();
+        const [SENDER] = await rpcCall(anvil.rpcUrl, "eth_accounts", []);
+        const POOL = await deployEmitter(anvil.rpcUrl, SENDER);
+        const ADJ = await deployEmitter(anvil.rpcUrl, SENDER);
+
+        await emitLog(anvil.rpcUrl, SENDER, POOL, SHIELD_TOPIC0, shieldData);
+        await emitLog(anvil.rpcUrl, SENDER, POOL, TRANSACT_TOPIC0, transactData);
+        await emitLog(anvil.rpcUrl, SENDER, POOL, NULLIFIED_TOPIC0, nullifiedData);
+        await emitLog(anvil.rpcUrl, SENDER, POOL, UNSHIELD_TOPIC0, unshieldData);
 
         daemon = await spawnStage0DaemonArgs(cwd, [
           "--listen",
@@ -5292,7 +5199,7 @@ function runVerifyEvmPoller() {
           "--db",
           join(workDir, "poller.sqlite3"),
           "--evm-rpc-url",
-          rpcUrl,
+          anvil.rpcUrl,
           "--pool",
           POOL,
           "--adjudicator",
@@ -5302,14 +5209,14 @@ function runVerifyEvmPoller() {
           "--poll-interval-ms",
           "50",
           "--deploy-block",
-          "1",
+          "0",
         ]);
 
         const qsDeadline = Date.now() + 10000;
         while (Date.now() < qsDeadline) {
           const qsRes = await fetch(`${daemon.baseUrl}/v2/quick-sync/31337`);
           const qs = await qsRes.json();
-          if (qs.syncedThroughBlock >= 2 && (qs.shields?.length ?? 0) === 1) {
+          if ((qs.shields?.length ?? 0) === 1) {
             quicksync_live_ok =
               qs.schemaVersion === 1 &&
               qs.shields[0].hash === "09dfe038a8e24ca7e324730f864faa87bf078140b8eab5425755e9839ef5418f" &&
@@ -5327,16 +5234,7 @@ function runVerifyEvmPoller() {
         await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 1 });
         await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 1 });
 
-        rpcLogs.push({
-          address: ADJ,
-          topics: [CHALLENGE_TOPIC0, "0x" + wordU(1)],
-          data: challengeData,
-          blockNumber: "0x3",
-          blockHash: "0x" + wordU(0x1003),
-          transactionHash: "0x" + "55".repeat(32),
-          logIndex: "0x0",
-        });
-        headBlock = 3;
+        await emitLog(anvil.rpcUrl, SENDER, ADJ, CHALLENGE_TOPIC0, challengeData);
 
         const wtDeadline = Date.now() + 10000;
         while (Date.now() < wtDeadline) {
@@ -5352,7 +5250,7 @@ function runVerifyEvmPoller() {
         // Leave flags false on unexpected failure.
       } finally {
         if (daemon) await stopStage0Daemon(daemon.child);
-        rpcServer.close();
+        if (anvil) await stopAnvil(anvil.child);
         rmSync(workDir, { recursive: true, force: true });
       }
     }
@@ -5362,6 +5260,61 @@ function runVerifyEvmPoller() {
       `${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, quicksync_live_ok, watchtower_live_ok })}\n`,
     );
     process.exit(passed ? 0 : 1);
+  })();
+}
+
+// Pebble arc-a84 (AC-010): proves the hardened pair above — BOTH
+// `runVerifyInterfaceRelayerMultichain` and `runVerifyEvmPoller` — are
+// wired to real `anvil` chains, never the `http.createServer`/
+// `spawnMockRpc` fakes they used to carry, by (1) statically scanning
+// each function's own committed source for zero occurrences of either
+// fake, and (2) actually running each oracle, live, against a real
+// spawned `anvil`.
+function extractFunctionSource(src, functionName) {
+  const start = src.indexOf(`function ${functionName}(`);
+  if (start === -1) throw new Error(`function ${functionName} not found in scripts/test.mjs`);
+  const nextFn = src.indexOf("\nfunction ", start + 1);
+  if (nextFn === -1) return src.slice(start);
+  // Exclude the NEXT function's own leading doc comment (which may
+  // itself mention this function's prior mock pattern in prose) — stop
+  // at the blank line separating this function's closing brace from it.
+  const blankBefore = src.lastIndexOf("\n\n", nextFn);
+  return src.slice(start, blankBefore > start ? blankBefore : nextFn);
+}
+
+function runVerifyNoRelayerPollerMocks() {
+  return (async () => {
+    const cwd = process.cwd();
+    const selfSrc = readFileSync(join(cwd, "scripts/test.mjs"), "utf8");
+    const multichainSrc = extractFunctionSource(selfSrc, "runVerifyInterfaceRelayerMultichain");
+    const pollerSrc = extractFunctionSource(selfSrc, "runVerifyEvmPoller");
+    const MOCK_PATTERN = /http\.createServer|spawnMockRpc/;
+    const zero_relayer_poller_mock_rpc_ok = !MOCK_PATTERN.test(multichainSrc) && !MOCK_PATTERN.test(pollerSrc);
+
+    function runOracle(flag) {
+      const r = spawnSync(process.execPath, [join(cwd, "scripts/test.mjs"), flag], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
+      const lastLine = (r.stdout || "").trim().split("\n").pop() || "";
+      let parsed = null;
+      try {
+        parsed = JSON.parse(lastLine);
+      } catch {
+        parsed = null;
+      }
+      return r.status === 0 && parsed?.passed === true;
+    }
+
+    const multichain_anvil_ok = runOracle("--verify-interface-relayer-multichain");
+    const evm_poller_anvil_ok = runOracle("--verify-evm-poller");
+
+    const ok = multichain_anvil_ok && evm_poller_anvil_ok && zero_relayer_poller_mock_rpc_ok;
+    process.stdout.write(
+      `${JSON.stringify({ ok, multichain_anvil_ok, evm_poller_anvil_ok, zero_relayer_poller_mock_rpc_ok })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
   })();
 }
 
@@ -6453,10 +6406,14 @@ function resolveAnvilPath() {
   throw new Error("could not resolve 'anvil' on $PATH or under /nix/store/*-foundry-*/bin/anvil");
 }
 
-function spawnAnvil() {
+// `extraArgs` lets a caller append e.g. `--chain-id 31338` for a
+// second, independently-chain-ID'd anvil (pebble arc-a84's multichain
+// relayer oracle: two REAL anvil processes, never one RPC peer reused
+// under two configured chain ids).
+function spawnAnvil(extraArgs = []) {
   return new Promise((resolve, reject) => {
     const anvilPath = resolveAnvilPath();
-    const child = spawn(anvilPath, ["--port", "0"], { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(anvilPath, ["--port", "0", ...extraArgs], { stdio: ["ignore", "pipe", "ignore"] });
     let buf = "";
     let settled = false;
     const timer = setTimeout(() => {
@@ -6519,6 +6476,79 @@ async function rpcCall(rpcUrl, method, params) {
 async function evmAdvanceTime(rpcUrl, seconds) {
   await rpcCall(rpcUrl, "evm_increaseTime", [seconds]);
   await rpcCall(rpcUrl, "evm_mine", []);
+}
+
+// Mirrors `crates/daemon/src/hub_custodian_rpc.rs::GAS_LIMIT_HEX` — a
+// fixed, generous gas limit so a real `eth_sendTransaction` against these
+// oracles' tiny deployed contracts never needs its own `eth_estimateGas`
+// round trip.
+const ANVIL_GAS_LIMIT_HEX = "0x2dc6c0"; // 3,000,000
+
+// Sends a real transaction (`to: null` deploys) and bounded-polls its
+// real receipt — the JS-side analogue of
+// `hub_custodian_rpc.rs::send_and_wait`/`wait_for_receipt`.
+async function anvilSendAndWait(rpcUrl, from, to, dataHex) {
+  const tx = { from, data: dataHex, gas: ANVIL_GAS_LIMIT_HEX };
+  if (to) tx.to = to;
+  const txHash = await rpcCall(rpcUrl, "eth_sendTransaction", [tx]);
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const receipt = await rpcCall(rpcUrl, "eth_getTransactionReceipt", [txHash]);
+    if (receipt) return receipt;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`transaction ${txHash} did not confirm within 10s`);
+}
+
+// Hand-assembled EVM init code for a contract that, on ANY call, re-emits
+// its calldata as ONE real `LOG1` whose topic0 is the calldata's first 32
+// bytes and whose log data is the remainder — generalizes
+// `crates/daemon/tests/poller_cbc_anvil.rs::logger_init_bytecode`'s own
+// fixed-topic0 variant so ONE deployed instance can stand in for a pool
+// that emits several DISTINCT event topics (`Shield`/`Transact`/
+// `Nullified`/`Unshield`), never a separate deployed logger per topic.
+// Runtime (verified by hand-tracing every opcode's stack effect, no
+// assembler dependency): `PUSH1 32 CALLDATASIZE SUB` (len = calldatasize
+// - 32) `DUP1 PUSH1 32 PUSH1 0 CALLDATACOPY` (copy calldata[32:] to
+// memory[0:len]) `PUSH1 0 CALLDATALOAD` (topic0 = calldata[0:32]) `SWAP1
+// PUSH1 0 LOG1` (`LOG1(offset=0, size=len, topic0)`) `STOP`. Init: the
+// same minimal `PUSH1 <runtime_len> DUP1 PUSH1 <init_len> PUSH1 0
+// CODECOPY PUSH1 0 RETURN` prologue `logger_init_bytecode` uses.
+function emitterInitBytecode() {
+  const runtime = Buffer.from([
+    0x60, 0x20, // PUSH1 32
+    0x36, // CALLDATASIZE
+    0x03, // SUB
+    0x80, // DUP1
+    0x60, 0x20, // PUSH1 32
+    0x60, 0x00, // PUSH1 0
+    0x37, // CALLDATACOPY
+    0x60, 0x00, // PUSH1 0
+    0x35, // CALLDATALOAD
+    0x90, // SWAP1
+    0x60, 0x00, // PUSH1 0
+    0xa1, // LOG1
+    0x00, // STOP
+  ]);
+  const runtimeLen = runtime.length;
+  const initLen = 11;
+  const init = Buffer.from([0x60, runtimeLen, 0x80, 0x60, initLen, 0x60, 0x00, 0x39, 0x60, 0x00, 0xf3]);
+  return Buffer.concat([init, runtime]);
+}
+
+async function deployEmitter(rpcUrl, deployer) {
+  const receipt = await anvilSendAndWait(rpcUrl, deployer, null, `0x${emitterInitBytecode().toString("hex")}`);
+  if (receipt.status !== "0x1") throw new Error("emitter deployment reverted");
+  return receipt.contractAddress;
+}
+
+// Drives the deployed emitter to produce ONE real `LOG1` under `topic0`
+// carrying `dataHex` as its non-indexed data.
+async function emitLog(rpcUrl, deployer, emitter, topic0, dataHex) {
+  const calldata = `0x${topic0.replace(/^0x/, "")}${dataHex.replace(/^0x/, "")}`;
+  const receipt = await anvilSendAndWait(rpcUrl, deployer, emitter, calldata);
+  if (receipt.status !== "0x1") throw new Error("emit log reverted");
+  return receipt;
 }
 
 function castCall(rpcUrl, address, sig, callArgs) {
@@ -7486,6 +7516,12 @@ if (args.includes("--verify-watchtower-signed-checkpoint")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-no-relayer-poller-mocks")) {
+  runVerifyNoRelayerPollerMocks().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -7527,7 +7563,8 @@ if (
   !args.includes("--verify-health-status-cbc") &&
   !args.includes("--verify-watchtower-cctp-cbc") &&
   !args.includes("--verify-cctp-v2-cbc") &&
-  !args.includes("--verify-watchtower-signed-checkpoint")
+  !args.includes("--verify-watchtower-signed-checkpoint") &&
+  !args.includes("--verify-no-relayer-poller-mocks")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
