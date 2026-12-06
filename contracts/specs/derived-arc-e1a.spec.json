@@ -1,0 +1,109 @@
+{
+  "id": "derived-arc-e1a",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a watchtower observes a challenge then the watchtower submits a checkpoint.\nWhat holds now? Describe the current, observed state. crates/daemon/src/checkpoint_abi.rs only encodes empty-participants and empty-signatures checkpoint calldata that reverts on a real deployed ArmadaNitroAdjudicator, with no way to register and broadcast a channel's real co-signed checkpoint calldata on stale ChallengeRegistered.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The signed checkpoint verification output reports ok equal to true, registered_checkpoint_persisted_ok equal to true, signed_checkpoint_broadcast_ok equal to true, and bad_selector_rejected_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-watchtower-signed-checkpoint returning single-line JSON {ok, registered_checkpoint_persisted_ok, signed_checkpoint_broadcast_ok, bad_selector_rejected_ok} (exit 0 iff ok===true). (1) In crates/daemon/src/watcher.rs, add a SQLite table watchtower_checkpoint_payload (channel_id INTEGER PRIMARY KEY, held_turn INTEGER NOT NULL, calldata_hex TEXT NOT NULL) and expose POST /watchtower/register-checkpoint in server.rs accepting {channel_id, held_turn, calldata_hex}. Validate at the HTTP boundary that calldata_hex decodes as valid hex starting with checkpoint_abi::checkpoint_selector() (400 on invalid hex or wrong selector). (2) When persist_polled_chunk receives ClientEffect::SubmitCheckpoint { channel_id, held_turn } from core_model::step, look up the registered signed checkpoint payload for channel_id (where stored held_turn >= challenge_turn) and broadcast that exact registered calldata via eth_sendTransaction against the adjudicator (falling back to checkpoint_abi::encode_checkpoint_calldata only when no signed payload was registered for that channel). (3) Add a live-anvil test in crates/daemon/tests/watchtower_cctp_anvil.rs proving a registered signed checkpoint payload survives persistence, wrong selector is rejected 400, and a stale ChallengeRegistered causes the daemon to broadcast the exact registered signed calldata on-chain (verified via eth_getTransactionByHash). Wire --verify-watchtower-signed-checkpoint in scripts/test.mjs. Zero new Cargo crates; preserve #![forbid(unsafe_code)]. Use scripts/test.mjs with interpreter node and args ['--verify-watchtower-signed-checkpoint'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/watcher.rs, crates/daemon/src/server.rs, crates/daemon/src/checkpoint_abi.rs, crates/daemon/tests/watchtower_cctp_anvil.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing watchtower, challenge, and checkpoint vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed RegisteredCheckpointCalldata validating checkpoint_selector prefix at construction.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Enforces existing AC-006, AC-008, and AC-030 without modifying invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add fail-closed POST /watchtower/register-checkpoint boundary validating channel_id, held_turn, and 4-byte checkpoint selector.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-watchtower-signed-checkpoint passes against live anvil.",
+  "restatement": "If a watchtower X1 observes a challenge then the watchtower X1 submits a checkpoint.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a watchtower X1 observes a challenge then the watchtower X1 submits a checkpoint."
+    }
+  ],
+  "goal": "If a watchtower X1 observes a challenge then the watchtower X1 submits a checkpoint.",
+  "acceptance_criteria": [
+    "If a watchtower X1 observes a challenge then the watchtower X1 submits a checkpoint. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a watchtower X1 observes a challenge then the watchtower X1 submits a checkpoint. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a watchtower X1 observes a challenge then the watchtower X1 submits a checkpoint. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a watchtower X1 observes a challenge then the watchtower X1 submits a checkpoint. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "registered_checkpoint_persisted_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "signed_checkpoint_broadcast_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "bad_selector_rejected_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-watchtower-signed-checkpoint"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing watchtower, challenge, and checkpoint vocabulary."
+    },
+    {
+      "acceptance": "Define typed RegisteredCheckpointCalldata validating checkpoint_selector prefix at construction.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "Enforces existing AC-006, AC-008, and AC-030 without modifying invariants.ir.json."
+    },
+    {
+      "acceptance": "Add fail-closed POST /watchtower/register-checkpoint boundary validating channel_id, held_turn, and 4-byte checkpoint selector.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test --workspace and npm run build green under #![forbid(unsafe_code)].",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-watchtower-signed-checkpoint passes against live anvil.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-006",
+    "AC-008",
+    "AC-030"
+  ]
+}
