@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS chain_sync (
   chain_id INTEGER PRIMARY KEY,
   synced_through_block INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS watchtower_checkpoint_payload (
+  channel_id INTEGER PRIMARY KEY,
+  held_turn INTEGER NOT NULL,
+  calldata_hex TEXT NOT NULL
+);
 ";
 
 /// Idempotent: create the watcher's tables if absent. Safe to call on
@@ -644,6 +649,87 @@ pub fn get_watchtower_responses(state: &AppState) -> Response {
     }
 
     json_response(200, &serde_json::json!({ "responses": responses }))
+}
+
+#[derive(Deserialize)]
+struct RegisterCheckpointRequest {
+    channel_id: u64,
+    held_turn: u64,
+    calldata_hex: String,
+}
+
+/// `POST /watchtower/register-checkpoint` (pebble arc-e1a): persists a
+/// caller-supplied, real co-signed `checkpoint()` calldata payload for
+/// `channel_id` so a later stale `ChallengeRegistered` broadcasts this
+/// EXACT registered calldata (`persist_polled_chunk`'s own doc comment)
+/// instead of `checkpoint_abi::encode_checkpoint_calldata`'s empty-
+/// participants stand-in. Fails closed (400) at the HTTP boundary on
+/// malformed JSON or a `calldata_hex` `checkpoint_abi::
+/// RegisteredCheckpointCalldata::parse_hex` rejects (invalid hex or wrong
+/// selector) — a bad payload is never written to
+/// `watchtower_checkpoint_payload`.
+pub fn post_register_checkpoint(state: &AppState, body: &[u8]) -> Response {
+    let req: RegisterCheckpointRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&format!("invalid JSON body: {e}")),
+    };
+    let calldata = match checkpoint_abi::RegisteredCheckpointCalldata::parse_hex(&req.calldata_hex) {
+        Ok(c) => c,
+        Err(e) => return bad_request(&e),
+    };
+    match register_checkpoint_payload(&state.db_path, req.channel_id, req.held_turn, &calldata) {
+        Ok(()) => json_response(200, &serde_json::json!({ "ok": true })),
+        Err(e) => internal_error(&e),
+    }
+}
+
+/// Upserts `channel_id`'s registered checkpoint payload — a later
+/// registration for the same `channel_id` REPLACES the prior one (a
+/// watchtower only ever holds one current signed checkpoint per channel),
+/// never leaving two rows to disagree about which is current.
+fn register_checkpoint_payload(
+    db_path: &Path,
+    channel_id: u64,
+    held_turn: u64,
+    calldata: &checkpoint_abi::RegisteredCheckpointCalldata,
+) -> Result<(), String> {
+    let conn = store::open(db_path).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO watchtower_checkpoint_payload (channel_id, held_turn, calldata_hex) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(channel_id) DO UPDATE SET held_turn = excluded.held_turn, calldata_hex = excluded.calldata_hex",
+        params![channel_id as i64, held_turn as i64, format!("0x{}", hex::encode(calldata.as_bytes()))],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Looks up the registered signed checkpoint payload for `channel_id`
+/// whose stored `held_turn` is at least `challenge_turn` — the watchtower
+/// never broadcasts a registered payload staler than the challenge it is
+/// responding to. `None` when no such row exists (never registered, or
+/// registered with a `held_turn` below `challenge_turn`), the exact
+/// fallback trigger `persist_polled_chunk` uses to fall back to
+/// `checkpoint_abi::encode_checkpoint_calldata`.
+pub(crate) fn lookup_registered_checkpoint(
+    conn: &rusqlite::Connection,
+    channel_id: u64,
+    challenge_turn: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    let calldata_hex: Option<String> = conn
+        .query_row(
+            "SELECT calldata_hex FROM watchtower_checkpoint_payload WHERE channel_id = ?1 AND held_turn >= ?2",
+            params![channel_id as i64, challenge_turn as i64],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match calldata_hex {
+        Some(hex_str) => {
+            let hex_body = hex_str.strip_prefix("0x").unwrap_or(&hex_str);
+            hex::decode(hex_body).map(Some).map_err(|e| e.to_string())
+        }
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
@@ -1491,7 +1577,7 @@ fn persist_polled_chunk(
         .map_err(|e| e.to_string())?;
     }
 
-    let mut checkpoint_rowids: Vec<(i64, u64, u64)> = Vec::new();
+    let mut checkpoint_rowids: Vec<(i64, u64, u64, u64)> = Vec::new();
     for (ch, _next_mode, effect) in &outcomes {
         let link = block_links.get(&ch.block_number).expect("header fetched for every challenge height above");
         tx.execute(
@@ -1506,7 +1592,7 @@ fn persist_polled_chunk(
                 params![link.hash, ch.block_number as i64, *channel_id as i64, *held_turn as i64],
             )
             .map_err(|e| e.to_string())?;
-            checkpoint_rowids.push((tx.last_insert_rowid(), *channel_id, *held_turn));
+            checkpoint_rowids.push((tx.last_insert_rowid(), *channel_id, *held_turn, ch.challenge_turn));
         }
     }
 
@@ -1538,7 +1624,13 @@ fn persist_polled_chunk(
     // `SubmitCheckpoint` effect this chunk produced, recording the
     // broadcast tx hash against its already-persisted `watchtower_response`
     // row — replacing the historical DB-only row with a real on-chain
-    // submission. `conn` is reusable here: `tx.commit()` above consumed
+    // submission. Pebble arc-e1a: `lookup_registered_checkpoint` prefers
+    // the channel's registered REAL co-signed payload (`POST /watchtower/
+    // register-checkpoint`) whose stored `held_turn` dominates this
+    // challenge's turn, broadcasting it byte-for-byte; only when no such
+    // payload was registered does this fall back to
+    // `checkpoint_abi::encode_checkpoint_calldata`'s empty-participants
+    // stand-in. `conn` is reusable here: `tx.commit()` above consumed
     // the `Transaction` borrow, not the underlying connection. A real RPC
     // failure propagates as this function's own `Err` (never silently
     // swallowed into a DB-only row): `poll_evm_once`'s caller
@@ -1549,8 +1641,10 @@ fn persist_polled_chunk(
     // since `ChallengeRegistered`/watchtower checkpoints are a hub-only
     // concept) — see `PollerConfig::checkpoint_sender`'s own doc comment.
     if let (Some(adj), Some(sender)) = (adjudicator, checkpoint_sender) {
-        for (rowid, channel_id, held_turn) in checkpoint_rowids {
-            let calldata = checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn);
+        for (rowid, channel_id, held_turn, challenge_turn) in checkpoint_rowids {
+            let registered = lookup_registered_checkpoint(&conn, channel_id, challenge_turn)?;
+            let calldata =
+                registered.unwrap_or_else(|| checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn));
             let tx_hash = client
                 .send_transaction(sender, adj, &calldata, checkpoint_abi::CHECKPOINT_GAS_LIMIT)
                 .map_err(|e| format!("checkpoint() broadcast failed for channel {channel_id}: {e}"))?;

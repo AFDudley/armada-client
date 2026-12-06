@@ -35,7 +35,7 @@
 
 use std::sync::LazyLock;
 
-use armada_crypto::{keccak256, U256};
+use armada_crypto::{hex, keccak256, U256};
 
 use crate::watcher::{abi_canonical_type, ARMADA_NITRO_ADJUDICATOR_ABI};
 
@@ -149,6 +149,41 @@ pub fn encode_checkpoint_calldata(channel_id: u64, held_turn: u64) -> Vec<u8> {
     out
 }
 
+/// A watchtower-registered, pre-signed `checkpoint()` calldata payload
+/// (pebble arc-e1a): validated at construction (`parse_hex`) to decode as
+/// hex and start with the real `checkpoint_selector()` — an invalid
+/// selector is unrepresentable in this type, never re-checked by every
+/// consumer. `watcher::post_register_checkpoint` is the only constructor
+/// (the HTTP boundary); `persist_polled_chunk` broadcasts
+/// `into_bytes()`'s output unmodified, never re-deriving or re-validating
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredCheckpointCalldata(Vec<u8>);
+
+impl RegisteredCheckpointCalldata {
+    /// Parses `0x`-prefixed calldata hex, failing closed (an `Err`, never
+    /// a best-effort partial parse) on a missing `0x` prefix, invalid hex,
+    /// or fewer than 4 selector bytes, or a 4-byte prefix that is not the
+    /// real `checkpoint_selector()` — the ONE boundary check this type
+    /// exists to make unbypassable.
+    pub fn parse_hex(calldata_hex: &str) -> Result<Self, String> {
+        let hex_body = calldata_hex.strip_prefix("0x").ok_or_else(|| "calldata_hex must start with 0x".to_string())?;
+        let bytes = hex::decode(hex_body).map_err(|e| format!("calldata_hex is not valid hex: {e}"))?;
+        if bytes.len() < 4 || &bytes[0..4] != &checkpoint_selector() {
+            return Err("calldata_hex must start with the real checkpoint() selector".to_string());
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +221,36 @@ mod tests {
         // fixedPart.channelNonce (second word of the fixedPart block,
         // starting right after the 3-word top-level head at byte 100)
         assert_eq!(&calldata[100 + 32..100 + 64][24..32], &7u64.to_be_bytes());
+    }
+
+    #[test]
+    fn registered_checkpoint_calldata_parse_hex_accepts_a_real_selector_prefixed_payload() {
+        let calldata = encode_checkpoint_calldata(7, 42);
+        let hex_str = format!("0x{}", hex::encode(&calldata));
+        let parsed = RegisteredCheckpointCalldata::parse_hex(&hex_str).expect("real checkpoint() calldata parses");
+        assert_eq!(parsed.as_bytes(), calldata.as_slice());
+    }
+
+    #[test]
+    fn registered_checkpoint_calldata_parse_hex_rejects_missing_0x_prefix() {
+        let calldata = encode_checkpoint_calldata(7, 42);
+        let hex_str = hex::encode(&calldata); // no "0x" prefix
+        assert!(RegisteredCheckpointCalldata::parse_hex(&hex_str).is_err());
+    }
+
+    #[test]
+    fn registered_checkpoint_calldata_parse_hex_rejects_invalid_hex() {
+        assert!(RegisteredCheckpointCalldata::parse_hex("0xzz").is_err());
+    }
+
+    #[test]
+    fn registered_checkpoint_calldata_parse_hex_rejects_a_wrong_selector() {
+        // Four well-formed selector bytes that are deliberately NOT the
+        // real `checkpoint_selector()`, followed by the same body an
+        // otherwise-real calldata would carry.
+        let mut wrong = vec![0xde, 0xad, 0xbe, 0xef];
+        wrong.extend_from_slice(&encode_checkpoint_calldata(7, 42)[4..]);
+        let hex_str = format!("0x{}", hex::encode(&wrong));
+        assert!(RegisteredCheckpointCalldata::parse_hex(&hex_str).is_err());
     }
 }

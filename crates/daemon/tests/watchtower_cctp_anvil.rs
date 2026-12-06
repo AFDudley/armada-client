@@ -50,7 +50,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use armada_crypto::{keccak256, Address, B256, U256};
+use armada_crypto::{hex, keccak256, Address, B256, U256};
 use armada_daemon::cctp::{message_received_topic0, message_sent_topic0};
 use armada_daemon::checkpoint_abi::{checkpoint_selector, encode_checkpoint_calldata};
 use armada_daemon::hub_custodian_rpc::HubCustodianRpcClient;
@@ -564,4 +564,159 @@ fn real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_stat
     assert_ne!(cctp_status["feeExecuted"], "0", "feeExecuted must be genuinely non-zero, never the V1-era hardcoded placeholder");
     let reported_dest_tx_hash: B256 = cctp_status["destTxHash"].as_str().expect("destTxHash is a string").parse().expect("valid tx hash");
     assert_eq!(reported_dest_tx_hash, dest_tx_hash, "reported destTxHash must be the REAL destination-chain MessageReceived transaction");
+}
+
+/// Pebble arc-e1a: a hand-assembled "real" `checkpoint()` calldata that is
+/// NOT byte-for-byte `checkpoint_abi::encode_checkpoint_calldata`'s own
+/// output — a real selector-prefixed payload (so
+/// `RegisteredCheckpointCalldata::parse_hex` accepts it) with a trailing
+/// marker tail appended, so a test can tell the registered payload apart
+/// from the plain encoder's fallback output byte-for-byte. The adjudicator
+/// stand-in this file deploys (`guarded_logger_init_bytecode`) silently
+/// accepts ANY calldata starting with `checkpoint_selector()` regardless of
+/// its trailing bytes, so this marker tail broadcasts and mines exactly
+/// like real `checkpoint()` calldata would.
+fn marker_tagged_checkpoint_calldata(channel_id: u64, held_turn: u64) -> Vec<u8> {
+    let mut calldata = encode_checkpoint_calldata(channel_id, held_turn);
+    calldata.extend_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+    calldata
+}
+
+fn register_checkpoint(base_url: &str, channel_id: u64, held_turn: u64, calldata: &[u8]) -> (u16, String) {
+    let body = serde_json::json!({
+        "channel_id": channel_id,
+        "held_turn": held_turn,
+        "calldata_hex": format!("0x{}", hex::encode(calldata)),
+    })
+    .to_string();
+    http_post(base_url, "/watchtower/register-checkpoint", &body)
+}
+
+/// `registered_checkpoint_persisted_ok`: a registered signed checkpoint
+/// payload genuinely survives in `watchtower_checkpoint_payload` across a
+/// real daemon process restart against the SAME on-disk database file —
+/// read back directly off the real SQLite file (never through an
+/// in-memory belief the restarted process might have reconstructed), the
+/// same restart-survival proof AC-007 already demands of `state`/
+/// `history`.
+#[test]
+fn registered_checkpoint_payload_survives_a_daemon_restart() {
+    let db = scratch_db("register-checkpoint-persist");
+    let daemon = spawn_daemon_args(&["--listen".to_string(), "127.0.0.1:0".to_string(), "--db".to_string(), db.to_string_lossy().to_string()]);
+    let base_url = daemon.base_url.clone();
+
+    let calldata = marker_tagged_checkpoint_calldata(1, 99);
+    let (status, _) = register_checkpoint(&base_url, 1, 99, &calldata);
+    assert_eq!(status, 200, "registering a valid signed checkpoint payload must succeed");
+
+    drop(daemon); // real process kill + wait (Daemon::drop)
+
+    // Respawn against the exact same `--db` file — a real process restart,
+    // not merely re-reading the same `Connection`.
+    let daemon2 =
+        spawn_daemon_args(&["--listen".to_string(), "127.0.0.1:0".to_string(), "--db".to_string(), db.to_string_lossy().to_string()]);
+    drop(daemon2); // nothing else needs the restarted process; the proof below reads the file directly
+
+    let conn = rusqlite::Connection::open(&db).expect("open the real sqlite file the restarted daemon just wrote to");
+    let stored_hex: String = conn
+        .query_row("SELECT calldata_hex FROM watchtower_checkpoint_payload WHERE channel_id = 1", [], |row| row.get(0))
+        .expect("registered row must survive the restart");
+    assert_eq!(stored_hex, format!("0x{}", hex::encode(&calldata)), "persisted calldata_hex must be the exact registered payload");
+}
+
+/// `bad_selector_rejected_ok`: a `calldata_hex` whose first 4 bytes are NOT
+/// the real `checkpoint_selector()` is rejected `400` at the HTTP boundary
+/// — never persisted.
+#[test]
+fn wrong_selector_register_checkpoint_request_rejected_with_400() {
+    let db = scratch_db("register-checkpoint-bad-selector");
+    let daemon = spawn_daemon_args(&["--listen".to_string(), "127.0.0.1:0".to_string(), "--db".to_string(), db.to_string_lossy().to_string()]);
+    let base_url = daemon.base_url.clone();
+
+    // Four well-formed-but-wrong selector bytes followed by an otherwise
+    // real calldata body.
+    let mut wrong_selector_calldata = vec![0xde, 0xad, 0xbe, 0xef];
+    wrong_selector_calldata.extend_from_slice(&encode_checkpoint_calldata(1, 2)[4..]);
+    let (status, _) = register_checkpoint(&base_url, 1, 2, &wrong_selector_calldata);
+    assert_eq!(status, 400, "a calldata_hex with the wrong selector must be rejected 400, never persisted");
+
+    let conn = rusqlite::Connection::open(&db).expect("open the real sqlite file");
+    let row_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM watchtower_checkpoint_payload", [], |row| row.get(0))
+        .expect("table exists (daemon startup runs watcher::init)");
+    assert_eq!(row_count, 0, "a rejected registration must never be persisted");
+}
+
+/// `signed_checkpoint_broadcast_ok`: a real stale `ChallengeRegistered` on
+/// a real anvil chain causes the daemon to broadcast the EXACT registered
+/// signed calldata (marker tail included) — never
+/// `checkpoint_abi::encode_checkpoint_calldata`'s empty-participants
+/// fallback — verified by reading the real mined transaction's own
+/// `input` back via `eth_getTransactionByHash`.
+#[test]
+fn stale_challenge_broadcasts_the_exact_registered_signed_calldata() {
+    let anvil = Anvil::spawn();
+    let deployer = anvil.accounts[0];
+    let adjudicator = deploy_guarded_logger(&anvil.client, deployer, checkpoint_selector(), challenge_registered_topic0());
+
+    let db = scratch_db("register-checkpoint-broadcast");
+    let daemon = spawn_daemon_args(&[
+        "--listen".to_string(),
+        "127.0.0.1:0".to_string(),
+        "--db".to_string(),
+        db.to_string_lossy().to_string(),
+        "--evm-rpc-url".to_string(),
+        anvil.rpc_url.clone(),
+        "--chain-id".to_string(),
+        "31337".to_string(),
+        "--adjudicator".to_string(),
+        adjudicator.to_string(),
+        "--relayer-sender".to_string(),
+        deployer.to_string(),
+        "--poll-interval-ms".to_string(),
+        "50".to_string(),
+        "--deploy-block".to_string(),
+        "0".to_string(),
+    ]);
+    let base_url = daemon.base_url.clone();
+
+    open_channel(&base_url); // turn_num == 3
+
+    // Register channel 1's signed checkpoint payload BEFORE the stale
+    // challenge lands — `held_turn = 3` dominates the stale
+    // `challenge_turn = 1` below, so `lookup_registered_checkpoint` must
+    // find and broadcast it.
+    let registered_calldata = marker_tagged_checkpoint_calldata(1, 3);
+    let (register_status, _) = register_checkpoint(&base_url, 1, 3, &registered_calldata);
+    assert_eq!(register_status, 200);
+
+    let challenge_data = encode_challenge_registered_data(1234, 1); // stale: 1 < turn_num 3
+    anvil.client.call_and_wait(deployer, adjudicator, &challenge_data).expect("emit real challenge log");
+
+    let mut watchtower = serde_json::Value::Null;
+    wait_for(
+        || {
+            let (_, body) = http_get(&base_url, "/watchtower/responses");
+            watchtower = serde_json::from_str(&body).expect("valid json");
+            watchtower["responses"].as_array().map(|a| !a.is_empty() && a[0]["tx_hash"].is_string()).unwrap_or(false)
+        },
+        Duration::from_secs(10),
+        "a real broadcast checkpoint tx hash recorded against the watchtower response",
+    );
+
+    let responses = watchtower["responses"].as_array().expect("array");
+    let tx_hash_str = responses[0]["tx_hash"].as_str().expect("tx_hash is a string");
+    let tx_hash: B256 = tx_hash_str.parse().expect("valid tx hash");
+
+    let receipt_status =
+        anvil.client.get_transaction_receipt_status(tx_hash).expect("eth_getTransactionReceipt").expect("tx is mined");
+    assert!(receipt_status.confirmed, "checkpoint() broadcast must mine with status 0x1");
+
+    let input = anvil.client.get_transaction_input(tx_hash).expect("eth_getTransactionByHash");
+    assert_eq!(input, registered_calldata, "mined calldata must be the EXACT registered signed payload, marker tail included");
+    assert_ne!(
+        input,
+        encode_checkpoint_calldata(1, 3),
+        "mined calldata must NOT be the plain fallback encoder's output once a payload is registered"
+    );
 }

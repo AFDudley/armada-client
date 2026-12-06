@@ -161,6 +161,7 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
         ("POST", "/watcher/ingest-block") => crate::watcher::ingest_block(state, &request.body),
         ("GET", "/v1/logs") => crate::watcher::get_logs(state, &request.query),
         ("GET", "/watchtower/responses") => crate::watcher::get_watchtower_responses(state),
+        ("POST", "/watchtower/register-checkpoint") => crate::watcher::post_register_checkpoint(state, &request.body),
         ("POST", "/backup/export") => crate::routes::backup_export(&request.body),
         ("POST", "/backup/restore") => crate::routes::backup_restore(&request.body),
         ("POST", "/contracts/deposit-binding") => crate::routes::deposit_binding(&request.body),

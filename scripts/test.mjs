@@ -4700,6 +4700,56 @@ function runVerifyCctpV2Cbc() {
   })();
 }
 
+// Pebble arc-e1a: the registered-signed-checkpoint persistence + broadcast
+// behavior oracle (`scripts/test.mjs --verify-watchtower-signed-checkpoint`)
+// this pebble's spec names directly. Each of the three booleans below is a
+// SPECIFIC real-anvil `#[test]` in
+// `crates/daemon/tests/watchtower_cctp_anvil.rs`, run BY NAME via
+// `runWatchtowerCctpAnvilTest` (mirroring `runVerifyWatchtowerCctpCbc`/
+// `runVerifyCctpV2Cbc` above), never a bare "did cargo test exit 0" proxy:
+// `registered_checkpoint_persisted_ok` proves a registered signed
+// checkpoint payload survives a real daemon process restart (read back off
+// the real SQLite file); `signed_checkpoint_broadcast_ok` proves a real
+// stale `ChallengeRegistered` broadcasts the EXACT registered signed
+// calldata on-chain (verified via `eth_getTransactionByHash`), never the
+// `checkpoint_abi::encode_checkpoint_calldata` fallback; `bad_selector_
+// rejected_ok` proves a `calldata_hex` with the wrong selector is rejected
+// `400` at the HTTP boundary and never persisted.
+function runVerifyWatchtowerSignedCheckpoint() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const registered_checkpoint_persisted_ok = runWatchtowerCctpAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "registered_checkpoint_payload_survives_a_daemon_restart",
+    );
+    const bad_selector_rejected_ok = runWatchtowerCctpAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "wrong_selector_register_checkpoint_request_rejected_with_400",
+    );
+    const signed_checkpoint_broadcast_ok = runWatchtowerCctpAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "stale_challenge_broadcasts_the_exact_registered_signed_calldata",
+    );
+
+    const ok =
+      daemon_built_ok && registered_checkpoint_persisted_ok && signed_checkpoint_broadcast_ok && bad_selector_rejected_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        registered_checkpoint_persisted_ok,
+        signed_checkpoint_broadcast_ok,
+        bad_selector_rejected_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
 
 function runVerifyEvmPoller() {
   return (async () => {
@@ -7086,6 +7136,12 @@ if (args.includes("--verify-cctp-v2-cbc")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-watchtower-signed-checkpoint")) {
+  runVerifyWatchtowerSignedCheckpoint().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -7125,7 +7181,8 @@ if (
   !args.includes("--verify-poller-cbc") &&
   !args.includes("--verify-health-status-cbc") &&
   !args.includes("--verify-watchtower-cctp-cbc") &&
-  !args.includes("--verify-cctp-v2-cbc")
+  !args.includes("--verify-cctp-v2-cbc") &&
+  !args.includes("--verify-watchtower-signed-checkpoint")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
