@@ -690,6 +690,22 @@ impl HubCustodianRpcClient {
         let block_number = parse_hex_u64(block_number_hex)?;
         Ok(Some(TxReceiptStatus { confirmed, block_number }))
     }
+
+    /// `eth_getTransactionByHash`'s real `input` field (the calldata the
+    /// transaction was actually mined with) — pebble arc-dc6's own anvil
+    /// suite uses this to prove a broadcast `checkpoint()` tx's REAL
+    /// on-chain calldata matches the exact bytes
+    /// `checkpoint_abi::encode_checkpoint_calldata` produced, never a
+    /// re-derived guess. `Err` (never a placeholder) when the node has
+    /// never heard of `tx_hash` (`result: null`).
+    pub fn get_transaction_input(&self, tx_hash: B256) -> Result<Vec<u8>, RpcError> {
+        let result = self.call("eth_getTransactionByHash", json!([tx_hash.to_string()]))?;
+        if result.is_null() {
+            return Err(RpcError(format!("eth_getTransactionByHash({tx_hash}): no such transaction")));
+        }
+        let input = result.get("input").ok_or_else(|| RpcError("transaction missing input".to_string()))?;
+        parse_bytes(input)
+    }
 }
 
 fn parse_log(value: &Value) -> Result<Log, RpcError> {

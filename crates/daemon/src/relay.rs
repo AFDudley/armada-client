@@ -90,7 +90,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use armada_crypto::{Address, B256};
+use armada_crypto::{Address, B256, U256};
 use serde::Deserialize;
 
 use crate::http::Response;
@@ -515,6 +515,16 @@ pub struct RelayShared {
     evm_by_chain: HashMap<u64, Arc<ChainBroadcast>>,
     tx_chain: HashMap<String, u64>,
     cctp_status: HashMap<String, CctpDeliveryState>,
+    /// Pebble arc-dc6 (AC-006/AC-008): a real observed `MessageSent`
+    /// awaiting its correlated `MessageReceived` on the destination
+    /// chain, keyed by `(sourceDomain, nonce)` — exactly the pair the
+    /// real `MessageTransmitter.sol` contract's own `usedNonces` mapping
+    /// is keyed by (see `cctp.rs`'s own doc comment). Value is the real
+    /// `messageHash`/burn `amount` `cctp::poll_cctp_chain_once` already
+    /// decoded from the `MessageSent` log, carried here so the LATER
+    /// `MessageReceived` observation (which carries neither) can promote
+    /// it straight into `cctp_status` without a second chain round trip.
+    cctp_pending: HashMap<(u32, u64), (B256, U256)>,
 }
 
 impl RelayShared {
@@ -593,13 +603,33 @@ impl RelayShared {
 
     /// Records a real observed CCTP delivery outcome for `messageHash` —
     /// the only way `GET /cctp-status/:messageHash` ever answers
-    /// `delivered`/`failed` instead of its `pending` default. No HTTP
-    /// route writes this map in THIS pebble (no CCTP attestation watcher
-    /// exists yet); it exists so that fact, once observed, has exactly
-    /// one typed home to live in rather than requiring a second ad hoc
-    /// store bolted on when that watcher is built.
+    /// `delivered`/`failed` instead of its `pending` default. Written by
+    /// `cctp::poll_cctp_chain_once` (pebble arc-dc6) the moment a real
+    /// `MessageReceived` is correlated against a previously observed
+    /// `MessageSent` via `take_cctp_pending` below.
     pub fn record_cctp_delivery(&mut self, message_hash: &str, state: CctpDeliveryState) {
         self.cctp_status.insert(message_hash.to_string(), state);
+    }
+
+    /// Pebble arc-dc6: records a real observed `MessageSent` awaiting its
+    /// correlated `MessageReceived` — see `cctp_pending`'s own doc
+    /// comment. A message observed `Sent` twice (a reorg replay, a
+    /// duplicate poll of the same block range) simply overwrites its own
+    /// pending entry with the same real values, never accumulating stale
+    /// duplicates.
+    pub fn record_cctp_pending(&mut self, source_domain: u32, nonce: u64, message_hash: B256, amount: U256) {
+        self.cctp_pending.insert((source_domain, nonce), (message_hash, amount));
+    }
+
+    /// Pebble arc-dc6: resolves and REMOVES a pending `MessageSent` by
+    /// its real `(sourceDomain, nonce)` correlation key — `None` when no
+    /// matching `MessageSent` has been observed yet (the destination
+    /// chain's poller ran ahead of the source chain's, or the message
+    /// predates this process ever starting). Removed (never left behind)
+    /// once matched: a real CCTP nonce is one-shot on the real contract
+    /// (`usedNonces`), so this process's own bookkeeping mirrors that.
+    pub fn take_cctp_pending(&mut self, source_domain: u32, nonce: u64) -> Option<(B256, U256)> {
+        self.cctp_pending.remove(&(source_domain, nonce))
     }
 }
 

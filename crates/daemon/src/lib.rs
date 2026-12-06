@@ -12,7 +12,9 @@
 //! attribute only takes effect at the crate root, never in a submodule).
 #![forbid(unsafe_code)]
 
+pub mod cctp;
 pub mod channels;
+pub mod checkpoint_abi;
 pub mod dto;
 pub mod http;
 pub mod hub_custodian_rpc;
@@ -131,6 +133,14 @@ pub struct Config {
     /// chain (this crate's own `#[cfg(test)]` suite does not go through
     /// CLI parsing at all and is unaffected either way).
     pub allow_offline_relayer: bool,
+    /// Pebble arc-dc6 (AC-006/AC-008): zero or more repeatable
+    /// `--cctp-message-transmitter <chainId>=<0xaddr>` flags — each
+    /// names a real `MessageTransmitter.sol` deployment on an already-
+    /// configured chain (the hub, or one of `client_chains`) for
+    /// `cctp::poll_cctp_chain_once` to watch. Empty means the CCTP
+    /// observer never starts (no behavior change for a daemon that never
+    /// passes this flag).
+    pub cctp_message_transmitters: Vec<(u64, Address)>,
 }
 
 #[derive(Debug)]
@@ -177,6 +187,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut client_chains: Vec<relay::ClientChainConfig> = Vec::new();
     let mut metalex_targets: Vec<Address> = Vec::new();
     let mut allow_offline_relayer = false;
+    let mut cctp_message_transmitters: Vec<(u64, Address)> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -307,6 +318,18 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 metalex_targets.push(parse_address_flag("--metalex-target", value)?);
                 i += 2;
             }
+            "--cctp-message-transmitter" => {
+                let value =
+                    args.get(i + 1).ok_or_else(|| CliError("--cctp-message-transmitter requires a value".to_string()))?;
+                let (chain_id_str, addr_str) = value.split_once('=').ok_or_else(|| {
+                    CliError(format!("--cctp-message-transmitter: expected '<chainId>=<0xaddr>', got '{value}'"))
+                })?;
+                let cctp_chain_id = chain_id_str
+                    .parse::<u64>()
+                    .map_err(|e| CliError(format!("--cctp-message-transmitter: invalid chainId '{chain_id_str}': {e}")))?;
+                cctp_message_transmitters.push((cctp_chain_id, parse_address_flag("--cctp-message-transmitter", addr_str)?));
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -343,6 +366,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         client_chains,
         metalex_targets,
         allow_offline_relayer,
+        cctp_message_transmitters,
     })
 }
 
@@ -458,11 +482,38 @@ pub fn run(config: Config) -> std::io::Result<()> {
         if let Some(rpc_url) = &config.evm_rpc_url {
             let poller_client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
                 .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+            // Pebble arc-dc6 (AC-006/AC-008): the watchtower's own
+            // checkpoint-broadcast sender — same resolution as the
+            // relayer's own sender above (`--relayer-sender` or this
+            // chain's own `eth_accounts()[0]`), resolved ONCE here (never
+            // re-fetched per `SubmitCheckpoint` effect). Only wired when
+            // `--adjudicator` is actually configured: with no adjudicator
+            // target there is nothing to scan for `ChallengeRegistered`
+            // at all, so a sender with nothing to broadcast to would be
+            // dead configuration.
+            let checkpoint_sender = match config.adjudicator {
+                None => None,
+                Some(_) => Some(match config.relayer_sender {
+                    Some(addr) => addr,
+                    None => {
+                        let accounts = poller_client
+                            .accounts()
+                            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: eth_accounts: {e}")))?;
+                        *accounts.first().ok_or_else(|| {
+                            std::io::Error::other(
+                                "--evm-rpc-url: eth_accounts returned no accounts; pass --relayer-sender explicitly"
+                                    .to_string(),
+                            )
+                        })?
+                    }
+                }),
+            };
             let poller_cfg = watcher::PollerConfig {
                 chain_id,
                 deploy_block: config.deploy_block,
                 pool: config.pool,
                 adjudicator: config.adjudicator,
+                checkpoint_sender,
             };
             spawn_evm_poller(
                 Arc::clone(&shared_state),
@@ -488,6 +539,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 deploy_block: config.deploy_block,
                 pool: Some(client_chain.pool),
                 adjudicator: None,
+                checkpoint_sender: None,
             };
             spawn_evm_poller(
                 Arc::clone(&shared_state),
@@ -497,6 +549,39 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 interval,
                 Arc::clone(&shutdown),
             );
+        }
+
+        // Pebble arc-dc6 (AC-006/AC-008): the real CCTP log observer —
+        // one background thread watching every configured
+        // `--cctp-message-transmitter`, reusing the ALREADY-WIRED RPC
+        // connection for its chain (the hub's `--evm-rpc-url`, or a
+        // configured `--client-chain`'s own `rpc_url`) rather than
+        // opening a second one. A `--cctp-message-transmitter` naming a
+        // chain id that is neither the hub nor a configured
+        // `--client-chain` is a hard startup error — fail fast, the same
+        // way a misconfigured `--chain-id`/`--client-chain` pairing fails
+        // fast elsewhere in this function, never a silently-ignored flag.
+        if !config.cctp_message_transmitters.is_empty() {
+            let mut cctp_targets = Vec::with_capacity(config.cctp_message_transmitters.len());
+            for (cctp_chain_id, transmitter) in &config.cctp_message_transmitters {
+                let rpc_url = if *cctp_chain_id == chain_id {
+                    config.evm_rpc_url.clone().ok_or_else(|| {
+                        std::io::Error::other(format!(
+                            "--cctp-message-transmitter {cctp_chain_id}: hub chain has no --evm-rpc-url configured"
+                        ))
+                    })?
+                } else if let Some(cc) = config.client_chains.iter().find(|c| c.chain_id == *cctp_chain_id) {
+                    cc.rpc_url.clone()
+                } else {
+                    return Err(std::io::Error::other(format!(
+                        "--cctp-message-transmitter {cctp_chain_id}: chain id is neither the hub nor a configured --client-chain"
+                    )));
+                };
+                let client = hub_custodian_rpc::HubCustodianRpcClient::new(&rpc_url)
+                    .map_err(|e| std::io::Error::other(format!("--cctp-message-transmitter {cctp_chain_id}: {e}")))?;
+                cctp_targets.push((*cctp_chain_id, *transmitter, client));
+            }
+            spawn_cctp_observer(Arc::clone(&shared_state), cctp_targets, interval, Arc::clone(&shutdown));
         }
     }
 
@@ -561,6 +646,40 @@ fn spawn_evm_poller(
         while !shutdown.load(Ordering::Relaxed) {
             if let Err(e) = watcher::poll_evm_once(&shared_state, &db_path, &client, &cfg) {
                 eprintln!("armada-daemon: evm poller error (chain {}): {e}", cfg.chain_id);
+            }
+            if shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(interval);
+        }
+    });
+}
+
+/// Pebble arc-dc6 (AC-006/AC-008): one background thread watching every
+/// configured `--cctp-message-transmitter`, each against its own
+/// already-resolved RPC connection — in-memory per-chain `synced_through`
+/// progress lives in this thread's own local scope (never persisted:
+/// `RelayShared::cctp_status`/`cctp_pending` are themselves in-memory
+/// facts, restated on every process restart exactly like the daemon's
+/// historical cctp bookkeeping already was).
+fn spawn_cctp_observer(
+    shared_state: Arc<Mutex<server::AppState>>,
+    targets: Vec<(u64, armada_crypto::Address, hub_custodian_rpc::HubCustodianRpcClient)>,
+    interval: Duration,
+    shutdown: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let mut synced_through: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        while !shutdown.load(Ordering::Relaxed) {
+            for (chain_id, transmitter, client) in &targets {
+                let from_block = synced_through.get(chain_id).copied().unwrap_or(0).saturating_add(1);
+                match cctp::poll_cctp_chain_once(&shared_state, client, *transmitter, from_block) {
+                    Ok(Some(new_through)) => {
+                        synced_through.insert(*chain_id, new_through);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("armada-daemon: cctp observer error (chain {chain_id}): {e}"),
+                }
             }
             if shutdown.load(Ordering::Relaxed) {
                 break;

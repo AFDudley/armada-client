@@ -21,6 +21,7 @@ use core_model::{step, ClientEffect, ClientEvent, ClientMode};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoint_abi;
 use crate::http::Response;
 use crate::hub_custodian_rpc::{HubCustodianRpcClient, Log};
 use crate::poseidon::{poseidon3, SNARK_SCALAR_FIELD};
@@ -48,7 +49,8 @@ CREATE TABLE IF NOT EXISTS watchtower_response (
   block_hash TEXT NOT NULL REFERENCES block_progress(block_hash) ON DELETE CASCADE,
   block_number INTEGER NOT NULL,
   channel_id INTEGER NOT NULL,
-  held_turn INTEGER NOT NULL
+  held_turn INTEGER NOT NULL,
+  tx_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS pool_event (
   chain_id INTEGER NOT NULL,
@@ -595,13 +597,17 @@ pub fn get_logs(state: &AppState, query: &str) -> Response {
     json_response(200, &serde_json::json!({ "events": events, "next_block": to_block + 1 }))
 }
 
-/// `GET /watchtower/responses`.
+/// `GET /watchtower/responses` — `tx_hash` (pebble arc-dc6, AC-006/AC-008)
+/// is the real broadcast `ArmadaNitroAdjudicator.checkpoint()` transaction
+/// hash, `null` until that broadcast lands (no `adjudicator`/
+/// `checkpoint_sender` configured, or the broadcast has not yet run for
+/// this row).
 pub fn get_watchtower_responses(state: &AppState) -> Response {
     let conn = match store::open(&state.db_path) {
         Ok(c) => c,
         Err(e) => return internal_error(&e.to_string()),
     };
-    let sql = "SELECT watchtower_response.block_hash, watchtower_response.block_number, channel_id, held_turn \
+    let sql = "SELECT watchtower_response.block_hash, watchtower_response.block_number, channel_id, held_turn, tx_hash \
          FROM watchtower_response JOIN block_progress ON block_progress.block_hash = watchtower_response.block_hash \
          WHERE block_progress.canonical = 1 \
          ORDER BY watchtower_response.block_number ASC, watchtower_response.id ASC";
@@ -614,7 +620,8 @@ pub fn get_watchtower_responses(state: &AppState) -> Response {
         let block_number: i64 = r.get(1)?;
         let channel_id: i64 = r.get(2)?;
         let held_turn: i64 = r.get(3)?;
-        Ok((block_hash, block_number, channel_id, held_turn))
+        let tx_hash: Option<String> = r.get(4)?;
+        Ok((block_hash, block_number, channel_id, held_turn, tx_hash))
     });
     let rows = match rows {
         Ok(r) => r,
@@ -623,7 +630,7 @@ pub fn get_watchtower_responses(state: &AppState) -> Response {
 
     let mut responses = Vec::new();
     for row in rows {
-        let (block_hash, block_number, channel_id, held_turn) = match row {
+        let (block_hash, block_number, channel_id, held_turn, tx_hash) = match row {
             Ok(r) => r,
             Err(e) => return internal_error(&e.to_string()),
         };
@@ -632,6 +639,7 @@ pub fn get_watchtower_responses(state: &AppState) -> Response {
             "block_number": block_number,
             "channel_id": channel_id,
             "held_turn": held_turn,
+            "tx_hash": tx_hash,
         }));
     }
 
@@ -690,14 +698,14 @@ pub fn unshield_topic0() -> B256 {
     *CELL
 }
 
-const ARMADA_NITRO_ADJUDICATOR_ABI: &str = include_str!("../../../packages/contracts/abi/ArmadaNitroAdjudicator.json");
+pub(crate) const ARMADA_NITRO_ADJUDICATOR_ABI: &str = include_str!("../../../packages/contracts/abi/ArmadaNitroAdjudicator.json");
 
 /// Solidity ABI type -> canonical event-signature type text: a plain type
 /// (`"uint256"`, `"address"`, `"bytes32[3]"`, ...) is already canonical;
 /// a `"tuple"`/`"tuple[]"`/`"tuple[3]"` type recurses into its
 /// `components`, producing `"(<inner>,...)"` plus whatever array suffix
 /// followed `tuple` in the ABI's own `type` string.
-fn abi_canonical_type(input: &serde_json::Value) -> Result<String, String> {
+pub(crate) fn abi_canonical_type(input: &serde_json::Value) -> Result<String, String> {
     let ty = input.get("type").and_then(serde_json::Value::as_str).ok_or_else(|| "ABI input missing 'type'".to_string())?;
     match ty.strip_prefix("tuple") {
         Some(array_suffix) => {
@@ -1138,6 +1146,15 @@ pub struct PollerConfig {
     pub deploy_block: u64,
     pub pool: Option<Address>,
     pub adjudicator: Option<Address>,
+    /// Pebble arc-dc6 (AC-006/AC-008): the EOA the watchtower broadcasts
+    /// its real `checkpoint()` transaction from, resolved once at startup
+    /// (`lib.rs::run`, the same `--relayer-sender`-or-`eth_accounts()[0]`
+    /// resolution the relayer's own broadcast wiring uses) — `None` means
+    /// no real broadcast is attempted (`adjudicator` absent, or an
+    /// offline/test harness that never wired a sender), in which case a
+    /// `SubmitCheckpoint` effect still persists its `watchtower_response`
+    /// row (`tx_hash: NULL`) but never calls out to the chain.
+    pub checkpoint_sender: Option<Address>,
 }
 
 struct PendingPoolRow {
@@ -1380,7 +1397,18 @@ pub fn poll_evm_once(
             block_links.insert(height, BlockLink { hash: lower_b256(hdr.hash), parent_hash: lower_b256(hdr.parent_hash) });
         }
 
-        persist_polled_chunk(shared_state, db_path, cfg.chain_id, chunk_end, &block_links, &pool_rows, &challenges)?;
+        persist_polled_chunk(
+            shared_state,
+            db_path,
+            cfg.chain_id,
+            chunk_end,
+            &block_links,
+            &pool_rows,
+            &challenges,
+            client,
+            cfg.adjudicator,
+            cfg.checkpoint_sender,
+        )?;
 
         total_chunks += 1;
         if chunk_end == u64::MAX {
@@ -1406,6 +1434,9 @@ fn persist_polled_chunk(
     block_links: &HashMap<u64, BlockLink>,
     pool_rows: &[PendingPoolRow],
     challenges: &[PendingChallenge],
+    client: &HubCustodianRpcClient,
+    adjudicator: Option<Address>,
+    checkpoint_sender: Option<Address>,
 ) -> Result<(), String> {
     let mut state_guard = match shared_state.lock() {
         Ok(g) => g,
@@ -1460,6 +1491,7 @@ fn persist_polled_chunk(
         .map_err(|e| e.to_string())?;
     }
 
+    let mut checkpoint_rowids: Vec<(i64, u64, u64)> = Vec::new();
     for (ch, _next_mode, effect) in &outcomes {
         let link = block_links.get(&ch.block_number).expect("header fetched for every challenge height above");
         tx.execute(
@@ -1474,6 +1506,7 @@ fn persist_polled_chunk(
                 params![link.hash, ch.block_number as i64, *channel_id as i64, *held_turn as i64],
             )
             .map_err(|e| e.to_string())?;
+            checkpoint_rowids.push((tx.last_insert_rowid(), *channel_id, *held_turn));
         }
     }
 
@@ -1498,6 +1531,35 @@ fn persist_polled_chunk(
         let mode_json = dto::encode_mode(&next_mode).to_json();
         store::append(db_path, &event_json, &effect_json, &mode_json).map_err(|e| e.to_string())?;
         state_guard.set_mode(next_mode);
+    }
+
+    // Pebble arc-dc6 (AC-006/AC-008): broadcast a REAL on-chain
+    // `ArmadaNitroAdjudicator.checkpoint()` transaction per
+    // `SubmitCheckpoint` effect this chunk produced, recording the
+    // broadcast tx hash against its already-persisted `watchtower_response`
+    // row — replacing the historical DB-only row with a real on-chain
+    // submission. `conn` is reusable here: `tx.commit()` above consumed
+    // the `Transaction` borrow, not the underlying connection. A real RPC
+    // failure propagates as this function's own `Err` (never silently
+    // swallowed into a DB-only row): `poll_evm_once`'s caller
+    // (`spawn_evm_poller`) logs it loudly and retries next tick, exactly
+    // like every other real chain call in this module. `adjudicator`/
+    // `checkpoint_sender` are only ever both `Some` for the hub poller
+    // (`lib.rs::run` never sets either for a `--client-chain` poller,
+    // since `ChallengeRegistered`/watchtower checkpoints are a hub-only
+    // concept) — see `PollerConfig::checkpoint_sender`'s own doc comment.
+    if let (Some(adj), Some(sender)) = (adjudicator, checkpoint_sender) {
+        for (rowid, channel_id, held_turn) in checkpoint_rowids {
+            let calldata = checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn);
+            let tx_hash = client
+                .send_transaction(sender, adj, &calldata, checkpoint_abi::CHECKPOINT_GAS_LIMIT)
+                .map_err(|e| format!("checkpoint() broadcast failed for channel {channel_id}: {e}"))?;
+            conn.execute(
+                "UPDATE watchtower_response SET tx_hash = ?1 WHERE id = ?2",
+                params![format!("0x{}", hex::encode(tx_hash.as_slice())), rowid],
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
 
     Ok(())

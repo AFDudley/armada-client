@@ -4481,6 +4481,68 @@ function runVerifyPollerCbc() {
   })();
 }
 
+// Pebble arc-dc6: the real on-chain watchtower checkpoint broadcast + real
+// CCTP delivery observation behavior oracle
+// (`scripts/test.mjs --verify-watchtower-cctp-cbc`) this pebble's spec
+// names directly. `crates/daemon/tests/watchtower_cctp_anvil.rs` (AC-010
+// — zero `mock_rpc`) is the real behavioral proof, driven against two
+// REAL independent `anvil` instances: a real stale `ChallengeRegistered`
+// genuinely triggers a real mined `ArmadaNitroAdjudicator.checkpoint()`
+// broadcast (`onchain_checkpoint_tx_ok`), and a real `MessageSent` on one
+// chain genuinely correlates with a real `MessageReceived` on a SECOND,
+// independent chain into a real `delivered` `/cctp-status/:messageHash`
+// answer (`cctp_delivery_observed_ok`). Each of its two `#[test]`
+// functions is run here BY NAME (mirroring `runPollerCbcAnvilTest`) so
+// this oracle's two booleans bind to a SPECIFIC real-chain claim, never a
+// bare "did cargo test exit 0" proxy.
+function runWatchtowerCctpAnvilTest(cwd, daemonBuiltOk, testName) {
+  if (!daemonBuiltOk) return false;
+  const r = spawnSync(
+    "cargo",
+    [
+      "test",
+      "--manifest-path",
+      join(cwd, "crates/daemon/Cargo.toml"),
+      "--test",
+      "watchtower_cctp_anvil",
+      "--",
+      testName,
+      "--exact",
+    ],
+    { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+  );
+  return r.status === 0 && /test result: ok\. 1 passed/.test(r.stdout || "");
+}
+
+function runVerifyWatchtowerCctpCbc() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const onchain_checkpoint_tx_ok = runWatchtowerCctpAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "real_anvil_stale_challenge_triggers_a_real_mined_checkpoint_broadcast",
+    );
+    const cctp_delivery_observed_ok = runWatchtowerCctpAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_status",
+    );
+
+    const ok = daemon_built_ok && onchain_checkpoint_tx_ok && cctp_delivery_observed_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        onchain_checkpoint_tx_ok,
+        cctp_delivery_observed_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyEvmPoller() {
   return (async () => {
     const cwd = process.cwd();
@@ -6703,6 +6765,12 @@ if (args.includes("--verify-poller-cbc")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-watchtower-cctp-cbc")) {
+  runVerifyWatchtowerCctpCbc().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -6738,7 +6806,8 @@ if (
   !args.includes("--verify-metalex-cybersign") &&
   !args.includes("--verify-metalex-funding") &&
   !args.includes("--verify-relayer-cbc") &&
-  !args.includes("--verify-poller-cbc")
+  !args.includes("--verify-poller-cbc") &&
+  !args.includes("--verify-watchtower-cctp-cbc")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
