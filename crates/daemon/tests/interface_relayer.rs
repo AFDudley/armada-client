@@ -21,11 +21,18 @@ use std::path::PathBuf;
 
 use armada_daemon::hub_custodian_rpc::HubCustodianRpcClient;
 use armada_daemon::http::Request;
-use armada_daemon::relay::{EvmBroadcast, RelayConfig};
+use armada_daemon::relay::RelayConfig;
 use armada_daemon::server::{handle, AppState};
 
 const POOL: &str = "0x0000000000000000000000000000000000000001";
+const ADJUDICATOR: &str = "0x0000000000000000000000000000000000000003";
 const TRANSACT_SELECTOR: &str = "0x407ae1b2";
+/// Real ABI-encoded `depositFromNote` calldata carrying a sufficient
+/// (5000) USDC fee output for this relayer's default identity — the SAME
+/// fixture `crates/daemon/src/transact_abi.rs`'s own tests use, generated
+/// via the real `ethers::Interface` over `ArmadaNitroAdjudicator.json`
+/// (ground truth independent of this daemon's own decoder).
+const DEPOSIT_FROM_NOTE_SUFFICIENT_FEE: &str = "0x10a8754009090909090909090909090909090909090909090909090909090909090909090000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001388";
 
 fn scratch_db(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("interface_relayer");
@@ -91,8 +98,8 @@ fn relay_succeeds_with_camel_case_fields_and_omitted_declared_value() {
 
     let body = serde_json::json!({
         "chainId": 31337,
-        "to": POOL,
-        "data": TRANSACT_SELECTOR,
+        "to": ADJUDICATOR,
+        "data": DEPOSIT_FROM_NOTE_SUFFICIENT_FEE,
         "feesCacheId": cache_id,
         "idempotencyKey": "camel-1",
     })
@@ -157,13 +164,13 @@ fn relay_duplicate_calldata_under_a_different_idempotency_key_is_409() {
     let cache_id = fees["cache_id"].as_str().expect("cache_id").to_string();
 
     let first_body = serde_json::json!({
-        "chain_id": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "cache_id": cache_id, "idempotency_key": "dup-a",
+        "chain_id": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "cache_id": cache_id, "idempotency_key": "dup-a", "declared_value": "5000",
     })
     .to_string();
     let first = json(&handle(&mut state, &req("POST", "/relay", &first_body)));
 
     let second_body = serde_json::json!({
-        "chain_id": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "cache_id": cache_id, "idempotency_key": "dup-b",
+        "chain_id": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "cache_id": cache_id, "idempotency_key": "dup-b", "declared_value": "5000",
     })
     .to_string();
     let second = handle(&mut state, &req("POST", "/relay", &second_body));
@@ -202,7 +209,7 @@ fn status_offline_known_tx_is_confirmed_and_unknown_tx_is_404_not_found() {
     let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
 
     let body = serde_json::json!({
-        "chainId": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id,
+        "chainId": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id, "declaredValue": "5000",
     })
     .to_string();
     let submit = json(&handle(&mut state, &req("POST", "/relay", &body)));
@@ -260,12 +267,12 @@ fn relay_broadcasts_a_real_eth_send_transaction_and_status_reflects_the_real_rec
     state.relay.configure(RelayConfig::default());
     let client = HubCustodianRpcClient::new(&rpc.base_url).expect("mock rpc client");
     let sender_address: armada_crypto::Address = sender.parse().expect("valid address");
-    state.relay.set_evm_broadcast(EvmBroadcast { client, sender: sender_address });
+    state.relay.set_evm_broadcast(31337, client, sender_address);
 
     let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
     let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
     let body = serde_json::json!({
-        "chainId": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id,
+        "chainId": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id, "declaredValue": "5000",
     })
     .to_string();
     let submit_resp = handle(&mut state, &req("POST", "/relay", &body));
@@ -296,6 +303,34 @@ fn relay_broadcasts_a_real_eth_send_transaction_and_status_reflects_the_real_rec
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["blockNumber"], 8);
     assert_eq!(failed["error"], "Transaction reverted");
+}
+
+/// Pebble arc-ccc (AC-012 step 7): a real `eth_estimateGas` failure
+/// (mirroring a real node rejecting a would-revert transaction) fails
+/// closed with `502 GAS_ESTIMATION_FAILED` BEFORE any `eth_sendTransaction`
+/// is ever attempted — never a synthetic/fallback success.
+#[test]
+fn relay_fails_closed_with_gas_estimation_failed_when_the_real_rpc_rejects_the_estimate() {
+    let sender = "0x4444444444444444444444444444444444444444";
+    let rpc = mock_rpc::spawn(sender);
+    rpc.fail_gas_estimates();
+
+    let mut state = enabled_state("relay-gas-estimation-failed");
+    state.relay.configure(RelayConfig::default());
+    let client = HubCustodianRpcClient::new(&rpc.base_url).expect("mock rpc client");
+    let sender_address: armada_crypto::Address = sender.parse().expect("valid address");
+    state.relay.set_evm_broadcast(31337, client, sender_address);
+
+    let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
+    let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
+    let body = serde_json::json!({
+        "chainId": 31337, "to": POOL, "data": TRANSACT_SELECTOR, "feesCacheId": cache_id, "declaredValue": "5000",
+    })
+    .to_string();
+    let resp = handle(&mut state, &req("POST", "/relay", &body));
+    assert_eq!(resp.status, 502, "{}", resp.body);
+    let parsed = json(&resp);
+    assert_eq!(parsed["code"], "GAS_ESTIMATION_FAILED");
 }
 
 /// `--relayer-sender` omitted: `lib.rs::run`'s `eth_accounts()[0]` fetch is

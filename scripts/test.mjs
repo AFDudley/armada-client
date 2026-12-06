@@ -3664,6 +3664,172 @@ function runVerifyMetalexRelay() {
 // HTTP checks against the compiled `armada-daemon` binary wired to a real
 // loopback HTTP JSON-RPC server (pure Node `node:http`, zero external npm
 // dependencies).
+
+// Pebble arc-ccc: the relayer-hardening behavior oracle
+// (`scripts/test.mjs --verify-relayer-cbc`) this pebble's spec names
+// directly. Real ABI-encoded `depositFromNote` fixtures below (generated
+// via the real `ethers::Interface` over `packages/contracts/abi/
+// ArmadaNitroAdjudicator.json` — the SAME ground truth
+// `crates/daemon/src/transact_abi.rs`'s own tests use). Three claims
+// (`gas_estimate_fail_closed_ok`, `zero_offline_stubs_ok`'s real-chain
+// revert proof, `non_blocking_rpc_ok`) need a REAL deployed `HubCustodian`
+// contract and/or a real concurrent HTTP race that are already proven,
+// against a real `anvil`, by `cargo test --test relayer_cbc_anvil`
+// (AC-010 — no `mock_rpc` stands in anywhere in that suite); this oracle
+// runs that suite AND independently re-drives a live `armada-daemon` +
+// `anvil` over real HTTP/CLI for `typed_allowlist_ok`,
+// `calldata_fee_verified_ok`, `per_chain_quotes_ok`, and
+// `zero_offline_stubs_ok`'s CLI-level fail-fast — never a bare proxy for
+// "did cargo test exit 0."
+const RELAYER_CBC_DEPOSIT_FROM_NOTE_SUFFICIENT_FEE = "0x10a8754009090909090909090909090909090909090909090909090909090909090909090000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001388";
+const RELAYER_CBC_DEPOSIT_FROM_NOTE_INSUFFICIENT_FEE = "0x10a8754009090909090909090909090909090909090909090909090909090909090909090000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001";
+
+function runVerifyRelayerCbc() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    // The real-anvil Rust suite (AC-010): a genuine on-chain revert
+    // (gas_estimate_fail_closed), a real concurrent HTTP race against the
+    // live accept loop (non_blocking_rpc), the real happy-path broadcast,
+    // and the real CLI fail-fast — see that file's own doc comment.
+    const anvil_suite_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "relayer_cbc_anvil"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    let typed_allowlist_ok = false;
+    let calldata_fee_verified_ok = false;
+    let per_chain_quotes_ok = false;
+    let zero_offline_stubs_cli_ok = false;
+
+    // CLI-level fail-fast (zero_offline_stubs): `--enable-relayer` with
+    // neither `--evm-rpc-url` nor `--allow-offline-relayer` must exit
+    // nonzero before ever binding a port.
+    if (daemon_built_ok) {
+      const workDir = mkdtempSync(join(tmpdir(), "relayer-cbc-"));
+      const failFast = spawnSync(
+        join(cwd, STAGE0_DAEMON_BIN),
+        ["--listen", "127.0.0.1:0", "--db", join(workDir, "failfast.sqlite3"), "--enable-relayer"],
+        { encoding: "utf8", env: cargoRuntimeEnv() },
+      );
+      zero_offline_stubs_cli_ok = failFast.status !== 0 && /--evm-rpc-url/.test(failFast.stderr || "");
+
+      let anvil = null;
+      let daemon = null;
+      try {
+        anvil = await spawnAnvil();
+        daemon = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "live.sqlite3"),
+          "--enable-relayer",
+          "--chain-id",
+          "31337",
+          "--evm-rpc-url",
+          anvil.rpcUrl,
+          "--client-chain",
+          `31338=${anvil.rpcUrl}|0x0000000000000000000000000000000000000021|0x0000000000000000000000000000000000000022`,
+        ]);
+        const baseUrl = daemon.baseUrl;
+
+        // typed_allowlist_ok: an uppercase-hex selector on the real,
+        // valid, allowlisted pool target must succeed identically to its
+        // lowercase form (the bug: `.get(0..10)` string-sliced against a
+        // lowercase-only allowlist used to reject this).
+        const feesHub = await (await fetch(baseUrl + "/fees")).json();
+        const upper = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: "0x0000000000000000000000000000000000000001",
+          data: "0x407AE1B2",
+          feesCacheId: feesHub.cacheId,
+          declaredValue: "5000",
+        });
+        typed_allowlist_ok = upper.status === 200;
+
+        // calldata_fee_verified_ok: AC-003/AC-004 — an OMITTED
+        // declaredValue on a real `depositFromNote` calldata is verified
+        // against the real embedded USDC fee output, fail-closed on an
+        // insufficient one, succeeding on a sufficient one. `--adjudicator`
+        // defaults to a plain anvil-style address with no deployed code,
+        // so the real `eth_estimateGas`/`eth_sendTransaction` never
+        // reverts regardless of selector — isolating this claim from
+        // `gas_estimate_fail_closed_ok`'s own real-revert proof.
+        const feesForFee1 = await (await fetch(baseUrl + "/fees")).json();
+        const insufficient = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: "0x0000000000000000000000000000000000000003",
+          data: RELAYER_CBC_DEPOSIT_FROM_NOTE_INSUFFICIENT_FEE,
+          feesCacheId: feesForFee1.cacheId,
+        });
+        const feesForFee2 = await (await fetch(baseUrl + "/fees")).json();
+        const sufficient = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: "0x0000000000000000000000000000000000000003",
+          data: RELAYER_CBC_DEPOSIT_FROM_NOTE_SUFFICIENT_FEE,
+          feesCacheId: feesForFee2.cacheId,
+        });
+        calldata_fee_verified_ok =
+          insufficient.status === 402 &&
+          insufficient.json?.code === "FEE_TOO_LOW" &&
+          sufficient.status === 200 &&
+          typeof sufficient.json?.txHash === "string";
+
+        // per_chain_quotes_ok: quoting the configured client chain
+        // (31338) must never evict the hub's (31337) own in-flight quote
+        // — the bug: a single shared current/previous pair, keyed by
+        // nothing.
+        const hubFeesForQuotes = await (await fetch(baseUrl + "/fees")).json();
+        await fetch(baseUrl + "/fees?chainId=31338");
+        const hubRelayAfterClientQuote = await postJson(baseUrl, "/relay", {
+          chainId: 31337,
+          to: "0x0000000000000000000000000000000000000001",
+          data: "0xcd6a3d7f",
+          feesCacheId: hubFeesForQuotes.cacheId,
+          declaredValue: "5000",
+          idempotencyKey: "per-chain-quotes-hub-check",
+        });
+        per_chain_quotes_ok = hubRelayAfterClientQuote.status === 200;
+      } finally {
+        if (daemon) await stopStage0Daemon(daemon.child);
+        if (anvil) await stopAnvil(anvil.child);
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const gas_estimate_fail_closed_ok = anvil_suite_ok;
+    const non_blocking_rpc_ok = anvil_suite_ok;
+    const zero_offline_stubs_ok = zero_offline_stubs_cli_ok && anvil_suite_ok;
+
+    const ok =
+      daemon_built_ok &&
+      anvil_suite_ok &&
+      typed_allowlist_ok &&
+      calldata_fee_verified_ok &&
+      gas_estimate_fail_closed_ok &&
+      per_chain_quotes_ok &&
+      zero_offline_stubs_ok &&
+      non_blocking_rpc_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        typed_allowlist_ok,
+        calldata_fee_verified_ok,
+        gas_estimate_fail_closed_ok,
+        per_chain_quotes_ok,
+        zero_offline_stubs_ok,
+        non_blocking_rpc_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyEvmPoller() {
   return (async () => {
     const cwd = process.cwd();
@@ -5862,6 +6028,12 @@ if (args.includes("--verify-metalex-relay")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-relayer-cbc")) {
+  runVerifyRelayerCbc().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -5893,7 +6065,8 @@ if (
   !args.includes("--verify-interface-relayer-multichain") &&
   !args.includes("--verify-metalex-keys") &&
   !args.includes("--verify-metalex-digests") &&
-  !args.includes("--verify-metalex-relay")
+  !args.includes("--verify-metalex-relay") &&
+  !args.includes("--verify-relayer-cbc")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use armada_daemon::hub_custodian_rpc::HubCustodianRpcClient;
 use armada_daemon::http::Request;
-use armada_daemon::relay::{CctpDeliveryState, ClientChainConfig, EvmBroadcast, RelayConfig};
+use armada_daemon::relay::{CctpDeliveryState, ClientChainConfig, RelayConfig};
 use armada_daemon::server::{handle, AppState};
 
 const HUB_POOL: &str = "0x0000000000000000000000000000000000000001";
@@ -62,8 +62,8 @@ fn current_cache_id(state: &mut AppState, query: &str) -> String {
 #[test]
 fn hub_gasless_shield_relays_through_a_configured_gasless_wrapper() {
     let mut state = enabled_state("hub-gasless-shield");
-    let gasless_wrapper = "0x0000000000000000000000000000000000000031".to_string();
-    state.relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper.clone()), ..RelayConfig::default() });
+    let gasless_wrapper = "0x0000000000000000000000000000000000000031";
+    state.relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper.parse().unwrap()), ..RelayConfig::default() });
 
     let cache_id = current_cache_id(&mut state, "");
     let body = serde_json::json!({
@@ -82,8 +82,8 @@ fn hub_gasless_shield_relays_through_a_configured_gasless_wrapper() {
 #[test]
 fn hub_yield_adapter_relays_both_lend_and_shield_and_redeem_and_shield() {
     let mut state = enabled_state("hub-yield-adapter");
-    let yield_adapter = "0x0000000000000000000000000000000000000032".to_string();
-    state.relay.configure(RelayConfig { yield_adapter: Some(yield_adapter.clone()), ..RelayConfig::default() });
+    let yield_adapter = "0x0000000000000000000000000000000000000032";
+    state.relay.configure(RelayConfig { yield_adapter: Some(yield_adapter.parse().unwrap()), ..RelayConfig::default() });
 
     let cache_id = current_cache_id(&mut state, "");
     let lend_body = serde_json::json!({
@@ -111,8 +111,8 @@ fn hub_yield_adapter_relays_both_lend_and_shield_and_redeem_and_shield() {
 #[test]
 fn selector_target_mismatch_is_400_invalid_data() {
     let mut state = enabled_state("selector-target-mismatch");
-    let gasless_wrapper = "0x0000000000000000000000000000000000000033".to_string();
-    state.relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper), ..RelayConfig::default() });
+    let gasless_wrapper = "0x0000000000000000000000000000000000000033";
+    state.relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper.parse().unwrap()), ..RelayConfig::default() });
 
     let cache_id = current_cache_id(&mut state, "");
     let body = serde_json::json!({
@@ -137,29 +137,28 @@ fn multi_chain_client_relay_fees_and_status_against_two_mock_rpc_servers() {
     let hub_rpc = mock_rpc::spawn(hub_sender);
     let client_rpc = mock_rpc::spawn(client_sender);
 
-    let client_pool = "0x0000000000000000000000000000000000000041".to_string();
-    let client_gasless = "0x0000000000000000000000000000000000000042".to_string();
+    let client_pool = "0x0000000000000000000000000000000000000041";
+    let client_gasless = "0x0000000000000000000000000000000000000042";
 
     let mut state = enabled_state("multi-chain-client-relay");
     state.relay.configure(RelayConfig {
         client_chains: vec![ClientChainConfig {
             chain_id: 31338,
             rpc_url: client_rpc.base_url.clone(),
-            pool: client_pool.clone(),
-            gasless_wrapper_client: client_gasless.clone(),
+            pool: client_pool.parse().unwrap(),
+            gasless_wrapper_client: client_gasless.parse().unwrap(),
         }],
         ..RelayConfig::default()
     });
-    state.relay.set_evm_broadcast(EvmBroadcast {
-        client: HubCustodianRpcClient::new(&hub_rpc.base_url).expect("hub mock rpc client"),
-        sender: hub_sender.parse().expect("valid hub sender"),
-    });
-    state.relay.set_client_evm_broadcast(
+    state.relay.set_evm_broadcast(
+        31337,
+        HubCustodianRpcClient::new(&hub_rpc.base_url).expect("hub mock rpc client"),
+        hub_sender.parse().expect("valid hub sender"),
+    );
+    state.relay.set_evm_broadcast(
         31338,
-        EvmBroadcast {
-            client: HubCustodianRpcClient::new(&client_rpc.base_url).expect("client mock rpc client"),
-            sender: client_sender.parse().expect("valid client sender"),
-        },
+        HubCustodianRpcClient::new(&client_rpc.base_url).expect("client mock rpc client"),
+        client_sender.parse().expect("valid client sender"),
     );
 
     // GET /fees?chainId=31338 — accepted (a configured client chain),
@@ -179,6 +178,7 @@ fn multi_chain_client_relay_fees_and_status_against_two_mock_rpc_servers() {
         "data": TRANSACT_SELECTOR,
         "feesCacheId": cache_id,
         "idempotencyKey": "client-chain-1",
+        "declaredValue": "5000",
     })
     .to_string();
     let relay_resp = handle(&mut state, &req("POST", "/relay", &relay_body));
@@ -256,17 +256,15 @@ fn health_reports_the_hub_plus_every_configured_client_chain() {
         client_chains: vec![ClientChainConfig {
             chain_id: 31338,
             rpc_url: client_rpc.base_url.clone(),
-            pool: "0x0000000000000000000000000000000000000051".to_string(),
-            gasless_wrapper_client: "0x0000000000000000000000000000000000000052".to_string(),
+            pool: "0x0000000000000000000000000000000000000051".parse().unwrap(),
+            gasless_wrapper_client: "0x0000000000000000000000000000000000000052".parse().unwrap(),
         }],
         ..RelayConfig::default()
     });
-    state.relay.set_client_evm_broadcast(
+    state.relay.set_evm_broadcast(
         31338,
-        EvmBroadcast {
-            client: HubCustodianRpcClient::new(&client_rpc.base_url).expect("client mock rpc client"),
-            sender: client_sender.parse().expect("valid client sender"),
-        },
+        HubCustodianRpcClient::new(&client_rpc.base_url).expect("client mock rpc client"),
+        client_sender.parse().expect("valid client sender"),
     );
 
     let resp = handle(&mut state, &req("GET", "/health", ""));

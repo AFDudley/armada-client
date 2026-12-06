@@ -566,19 +566,39 @@ impl HubCustodianRpcClient {
         parse_hex_u64(&self.call("eth_blockNumber", json!([]))?)
     }
 
+    /// `eth_estimateGas` (AC-012 step 7): the real on-chain gas-estimation
+    /// call, which the node (anvil/geth) REVERTS/errors on exactly when
+    /// the real transaction itself would revert — the relayer's own
+    /// fail-closed "would this revert" check before ever broadcasting,
+    /// never a fixed stand-in gas number. Returns the raw estimate
+    /// (never pre-multiplied by a safety margin here — the caller, the
+    /// relayer's own 9-step pipeline, applies its own `* 1.2` buffer).
+    pub fn estimate_gas(&self, from: Address, to: Address, data: &[u8]) -> Result<u64, RpcError> {
+        let tx = json!({
+            "from": from.to_string(),
+            "to": to.to_string(),
+            "data": hex_bytes(data),
+        });
+        parse_hex_u64(&self.call("eth_estimateGas", json!([tx]))?)
+    }
+
     /// Fire-and-forget `eth_sendTransaction` for the relayer (pebble
     /// arc-28e): unlike `send_and_wait`/`execute` above (which block for a
     /// receipt because every existing caller needs the on-chain OUTCOME
     /// immediately), the relayer's own 9-step pipeline must answer
     /// `200 pending` the instant the node accepts the transaction into
     /// its mempool — `get_transaction_receipt_status` below is the
-    /// separate, later poll for the real outcome.
-    pub fn send_transaction(&self, from: Address, to: Address, data: &[u8]) -> Result<B256, RpcError> {
+    /// separate, later poll for the real outcome. `gas_limit` is the
+    /// caller's own (already-buffered) real `estimate_gas` result, never
+    /// this client's fixed `GAS_LIMIT_HEX` (that constant stays reserved
+    /// for the FROST-signed `execute`/`authorize_delegate`/... calls
+    /// above, which have no gas-estimation step of their own).
+    pub fn send_transaction(&self, from: Address, to: Address, data: &[u8], gas_limit: u64) -> Result<B256, RpcError> {
         let tx = json!({
             "from": from.to_string(),
             "to": to.to_string(),
             "data": hex_bytes(data),
-            "gas": GAS_LIMIT_HEX,
+            "gas": format!("0x{gas_limit:x}"),
         });
         let result = self.call("eth_sendTransaction", json!([tx]))?;
         parse_b256(&result)

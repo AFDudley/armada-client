@@ -22,6 +22,7 @@ pub mod relay;
 pub mod routes;
 pub mod server;
 pub mod store;
+pub mod transact_abi;
 pub mod transport;
 pub mod watcher;
 
@@ -35,6 +36,8 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+use armada_crypto::{Address, B256};
 use std::time::Duration;
 
 /// Parsed `armada-daemon` CLI flags — see `main.rs` for the raw `--flag`
@@ -47,15 +50,17 @@ pub struct Config {
     /// backing `crate::hub_custodian_rpc::HubCustodianRpcClient` for the
     /// `/hub-custodian/*` routes AND (pebble arc-28e) the relayer's own
     /// real `eth_sendTransaction`/`eth_getTransactionReceipt` broadcast.
-    /// Backward-compatible default: `None` (those routes answer `404`,
-    /// the relayer uses synthetic tx hashes — see `server.rs::handle`),
-    /// exactly like `--enable-relayer`'s absent-means-disabled
-    /// convention.
+    /// Backward-compatible default: `None` (those routes answer `404`).
+    /// `None` together with `enable_relayer` is a HARD startup error
+    /// (`parse_args` below) UNLESS `allow_offline_relayer` was also
+    /// given — pebble arc-ccc: a real daemon silently serving synthetic
+    /// tx hashes because an operator forgot `--evm-rpc-url` is the bug
+    /// this flag pairing closes.
     pub evm_rpc_url: Option<String>,
     /// Optional deployed `HubCustodian` contract address the
     /// `/hub-custodian/*` routes act against. Required together with
     /// `evm_rpc_url` for those routes to be live.
-    pub hub_custodian: Option<String>,
+    pub hub_custodian: Option<Address>,
     /// Optional directory to serve as a static SPA (requirement 3):
     /// backward-compatible default `None` (every non-API `GET`/`HEAD`
     /// stays `404` — see `server.rs::handle`'s catch-all).
@@ -64,21 +69,31 @@ pub struct Config {
     /// back to `relay::CHAIN_ID` (31337), the historical hardcoded value.
     pub chain_id: Option<u64>,
     /// Pebble arc-28e: override for the relayer's allowed pool target.
-    /// `None` falls back to `relay::POOL`.
-    pub pool: Option<String>,
+    /// `None` falls back to `relay::POOL`. Parsed into `Address` ONCE,
+    /// here at the CLI boundary (pebble arc-ccc).
+    pub pool: Option<Address>,
     /// Pebble arc-28e: override for the relayer's allowed adjudicator
     /// target. `None` falls back to `relay::ADJUDICATOR`.
-    pub adjudicator: Option<String>,
+    pub adjudicator: Option<Address>,
     /// Pebble arc-28e: override for `/fees`'
     /// `broadcasterShieldedAddress`/`broadcasterRailgunAddress`/
     /// `broadcaster_railgun_address`. `None` falls back to
     /// `relay::DEFAULT_BROADCASTER_ADDRESS`.
     pub broadcaster_address: Option<String>,
+    /// Pebble arc-ccc (AC-003/AC-004): override for the USDC fee token
+    /// address the relayer's real calldata fee verification matches
+    /// against. `None` falls back to `relay::DEFAULT_USDC_ADDRESS`.
+    pub usdc_address: Option<Address>,
+    /// Pebble arc-ccc (AC-003/AC-004): override for the relayer's own
+    /// npk identity the real calldata fee verification matches a
+    /// decoded fee output against. `None` falls back to
+    /// `RelayConfig::default().relayer_npk`.
+    pub relayer_npk: Option<B256>,
     /// Pebble arc-28e: the EVM sender address for the relayer's real
     /// `eth_sendTransaction` calls when `evm_rpc_url` is configured.
     /// `None` means fetch `eth_accounts()[0]` from the RPC ONCE at
     /// startup (`run` below) instead.
-    pub relayer_sender: Option<String>,
+    pub relayer_sender: Option<Address>,
     /// Pebble arc-465: background EVM log polling interval in ms.
     /// `None` defaults to `1000` when `--evm-rpc-url` is configured;
     /// `Some(0)` disables background polling.
@@ -89,11 +104,11 @@ pub struct Config {
     /// Pebble arc-1c5: optional hub `GaslessShieldWrapper` address —
     /// `None` means `gaslessShield` calldata is rejected `INVALID_TARGET`
     /// on every target (no gasless-wrapper target is configured at all).
-    pub gasless_wrapper: Option<String>,
+    pub gasless_wrapper: Option<Address>,
     /// Pebble arc-1c5: optional hub `ArmadaYieldAdapter` address —
     /// `None` means `lendAndShield`/`redeemAndShield` calldata is
     /// rejected `INVALID_TARGET` on every target.
-    pub yield_adapter: Option<String>,
+    pub yield_adapter: Option<Address>,
     /// Pebble arc-1c5: zero or more configured client chains, each with
     /// its own RPC connection, pool target, and
     /// `GaslessShieldWrapperClient` target — see
@@ -105,42 +120,61 @@ pub struct Config {
     /// `[relay::DEFAULT_METALEX_TARGET]` (`CyberAgreementRegistry`'s own
     /// mainnet deployment), mirroring every other target override's
     /// absent-means-default convention.
-    pub metalex_targets: Vec<String>,
+    pub metalex_targets: Vec<Address>,
+    /// Pebble arc-ccc: an explicit, visible opt-in required to start
+    /// `--enable-relayer` WITHOUT a real `--evm-rpc-url` — absent that
+    /// flag, that combination is a hard startup error (see
+    /// `evm_rpc_url`'s own doc comment). Exists for test/offline
+    /// harnesses that deliberately exercise the pipeline without a live
+    /// chain (this crate's own `#[cfg(test)]` suite does not go through
+    /// CLI parsing at all and is unaffected either way).
+    pub allow_offline_relayer: bool,
 }
 
 #[derive(Debug)]
 pub struct CliError(pub String);
+
+fn parse_address_flag(flag: &str, value: &str) -> Result<Address, CliError> {
+    value.parse().map_err(|e| CliError(format!("{flag}: invalid address '{value}': {e}")))
+}
 
 /// Parse `armada-daemon`'s CLI flags: `--listen <host:port>`, `--db <path>`,
 /// the optional `--enable-relayer` (AC-009: absent means disabled), the
 /// optional `--evm-rpc-url <url>` / `--hub-custodian <address>` pair
 /// (pebble arc-a67: absent means the `/hub-custodian/*` routes answer
 /// `404`), the optional `--static-dir <path>` (requirement 3: absent
-/// means every non-API `GET`/`HEAD` stays `404`), and (pebble arc-28e)
-/// the optional `--chain-id <u64>` / `--pool <0xaddr>` /
-/// `--adjudicator <0xaddr>` / `--broadcaster-address <0zk...>` /
-/// `--relayer-sender <0xaddr>` relayer overrides (absent means the
-/// historical hardcoded defaults — see `relay::RelayConfig::default`) —
-/// every new flag here is backward-compatible with every existing CLI
-/// invocation.
+/// means every non-API `GET`/`HEAD` stays `404`), (pebble arc-28e) the
+/// optional `--chain-id <u64>` / `--pool <0xaddr>` / `--adjudicator
+/// <0xaddr>` / `--broadcaster-address <0xaddr>` / `--relayer-sender
+/// <0xaddr>` relayer overrides (absent means the historical hardcoded
+/// defaults — see `relay::RelayConfig::default`), and (pebble arc-ccc)
+/// `--usdc-address <0xaddr>` / `--relayer-npk <0x32-byte>` / the explicit
+/// `--allow-offline-relayer` opt-in — every new flag here is
+/// backward-compatible with every existing CLI invocation. Every address-
+/// or npk-shaped flag is parsed into its typed `armada_crypto::Address`/
+/// `B256` HERE, once, at the CLI boundary — never re-parsed from a
+/// `String` later.
 pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut listen: Option<String> = None;
     let mut db: Option<PathBuf> = None;
     let mut enable_relayer = false;
     let mut evm_rpc_url: Option<String> = None;
-    let mut hub_custodian: Option<String> = None;
+    let mut hub_custodian: Option<Address> = None;
     let mut static_dir: Option<PathBuf> = None;
     let mut chain_id: Option<u64> = None;
-    let mut pool: Option<String> = None;
-    let mut adjudicator: Option<String> = None;
+    let mut pool: Option<Address> = None;
+    let mut adjudicator: Option<Address> = None;
     let mut broadcaster_address: Option<String> = None;
-    let mut relayer_sender: Option<String> = None;
+    let mut usdc_address: Option<Address> = None;
+    let mut relayer_npk: Option<B256> = None;
+    let mut relayer_sender: Option<Address> = None;
     let mut poll_interval_ms: Option<u64> = None;
     let mut deploy_block: u64 = 0;
-    let mut gasless_wrapper: Option<String> = None;
-    let mut yield_adapter: Option<String> = None;
+    let mut gasless_wrapper: Option<Address> = None;
+    let mut yield_adapter: Option<Address> = None;
     let mut client_chains: Vec<relay::ClientChainConfig> = Vec::new();
-    let mut metalex_targets: Vec<String> = Vec::new();
+    let mut metalex_targets: Vec<Address> = Vec::new();
+    let mut allow_offline_relayer = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -159,6 +193,10 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 enable_relayer = true;
                 i += 1;
             }
+            "--allow-offline-relayer" => {
+                allow_offline_relayer = true;
+                i += 1;
+            }
             "--evm-rpc-url" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--evm-rpc-url requires a value".to_string()))?;
                 evm_rpc_url = Some(value.clone());
@@ -166,7 +204,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
             }
             "--hub-custodian" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--hub-custodian requires a value".to_string()))?;
-                hub_custodian = Some(value.clone());
+                hub_custodian = Some(parse_address_flag("--hub-custodian", value)?);
                 i += 2;
             }
             "--static-dir" => {
@@ -181,12 +219,12 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
             }
             "--pool" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--pool requires a value".to_string()))?;
-                pool = Some(value.clone());
+                pool = Some(parse_address_flag("--pool", value)?);
                 i += 2;
             }
             "--adjudicator" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--adjudicator requires a value".to_string()))?;
-                adjudicator = Some(value.clone());
+                adjudicator = Some(parse_address_flag("--adjudicator", value)?);
                 i += 2;
             }
             "--broadcaster-address" => {
@@ -195,9 +233,20 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 broadcaster_address = Some(value.clone());
                 i += 2;
             }
+            "--usdc-address" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--usdc-address requires a value".to_string()))?;
+                usdc_address = Some(parse_address_flag("--usdc-address", value)?);
+                i += 2;
+            }
+            "--relayer-npk" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--relayer-npk requires a value".to_string()))?;
+                relayer_npk =
+                    Some(value.parse().map_err(|e| CliError(format!("--relayer-npk: invalid 32-byte hex '{value}': {e}")))?);
+                i += 2;
+            }
             "--relayer-sender" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--relayer-sender requires a value".to_string()))?;
-                relayer_sender = Some(value.clone());
+                relayer_sender = Some(parse_address_flag("--relayer-sender", value)?);
                 i += 2;
             }
             "--poll-interval-ms" => {
@@ -219,12 +268,12 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
             }
             "--gasless-wrapper" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--gasless-wrapper requires a value".to_string()))?;
-                gasless_wrapper = Some(value.clone());
+                gasless_wrapper = Some(parse_address_flag("--gasless-wrapper", value)?);
                 i += 2;
             }
             "--yield-adapter" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--yield-adapter requires a value".to_string()))?;
-                yield_adapter = Some(value.clone());
+                yield_adapter = Some(parse_address_flag("--yield-adapter", value)?);
                 i += 2;
             }
             "--client-chain" => {
@@ -246,18 +295,29 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 client_chains.push(relay::ClientChainConfig {
                     chain_id: client_chain_id,
                     rpc_url: rpc_url.to_string(),
-                    pool: pool_addr.to_string(),
-                    gasless_wrapper_client: gasless_wrapper_client.to_string(),
+                    pool: parse_address_flag("--client-chain (pool)", pool_addr)?,
+                    gasless_wrapper_client: parse_address_flag("--client-chain (gaslessWrapperClient)", gasless_wrapper_client)?,
                 });
                 i += 2;
             }
             "--metalex-target" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--metalex-target requires a value".to_string()))?;
-                metalex_targets.push(value.clone());
+                metalex_targets.push(parse_address_flag("--metalex-target", value)?);
                 i += 2;
             }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
+    }
+
+    // Pebble arc-ccc: `--enable-relayer` without a real `--evm-rpc-url`
+    // used to silently serve synthetic tx hashes forever — a real
+    // production invocation that forgot the flag never found out. Fail
+    // fast, before the listener ever binds, unless the operator
+    // explicitly opted into offline mode.
+    if enable_relayer && evm_rpc_url.is_none() && !allow_offline_relayer {
+        return Err(CliError(
+            "--enable-relayer requires --evm-rpc-url (a real daemon must broadcast against a real chain); pass --allow-offline-relayer to explicitly run the relayer without one".to_string(),
+        ));
     }
 
     Ok(Config {
@@ -271,6 +331,8 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         pool,
         adjudicator,
         broadcaster_address,
+        usdc_address,
+        relayer_npk,
         relayer_sender,
         poll_interval_ms,
         deploy_block,
@@ -278,6 +340,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         yield_adapter,
         client_chains,
         metalex_targets,
+        allow_offline_relayer,
     })
 }
 
@@ -298,40 +361,32 @@ pub fn run(config: Config) -> std::io::Result<()> {
     let mut state = server::AppState::open(config.db, config.enable_relayer)
         .map_err(|e| std::io::Error::other(e.0))?;
 
-    if let (Some(rpc_url), Some(custodian_hex)) = (&config.evm_rpc_url, &config.hub_custodian) {
+    if let (Some(rpc_url), Some(custodian)) = (&config.evm_rpc_url, config.hub_custodian) {
         let client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
             .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
-        let custodian: armada_crypto::Address = custodian_hex
-            .parse()
-            .map_err(|e| std::io::Error::other(format!("--hub-custodian: invalid address '{custodian_hex}': {e}")))?;
         state.set_hub_custodian(server::HubCustodianConfig { client, custodian });
     }
 
+    let relay_defaults = relay::RelayConfig::default();
+    let chain_id = config.chain_id.unwrap_or(relay_defaults.chain_id);
     state.relay.configure(relay::RelayConfig {
-        chain_id: config.chain_id.unwrap_or(relay::CHAIN_ID),
-        pool: config.pool.clone().unwrap_or_else(|| relay::POOL.to_string()),
-        adjudicator: config.adjudicator.clone().unwrap_or_else(|| relay::ADJUDICATOR.to_string()),
-        broadcaster_address: config
-            .broadcaster_address
-            .clone()
-            .unwrap_or_else(|| relay::DEFAULT_BROADCASTER_ADDRESS.to_string()),
-        gasless_wrapper: config.gasless_wrapper.clone(),
-        yield_adapter: config.yield_adapter.clone(),
+        chain_id,
+        pool: config.pool.unwrap_or(relay_defaults.pool),
+        adjudicator: config.adjudicator.unwrap_or(relay_defaults.adjudicator),
+        broadcaster_address: config.broadcaster_address.unwrap_or(relay_defaults.broadcaster_address),
+        usdc: config.usdc_address.unwrap_or(relay_defaults.usdc),
+        relayer_npk: config.relayer_npk.unwrap_or(relay_defaults.relayer_npk),
+        gasless_wrapper: config.gasless_wrapper,
+        yield_adapter: config.yield_adapter,
         client_chains: config.client_chains.clone(),
-        metalex_targets: if config.metalex_targets.is_empty() {
-            vec![relay::DEFAULT_METALEX_TARGET.to_string()]
-        } else {
-            config.metalex_targets.clone()
-        },
+        metalex_targets: if config.metalex_targets.is_empty() { relay_defaults.metalex_targets } else { config.metalex_targets },
     });
 
     if let Some(rpc_url) = &config.evm_rpc_url {
         let client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
             .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
-        let sender: armada_crypto::Address = match &config.relayer_sender {
-            Some(addr) => addr
-                .parse()
-                .map_err(|e| std::io::Error::other(format!("--relayer-sender: invalid address '{addr}': {e}")))?,
+        let sender: armada_crypto::Address = match config.relayer_sender {
+            Some(addr) => addr,
             None => {
                 let accounts = client
                     .accounts()
@@ -344,7 +399,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 })?
             }
         };
-        state.relay.set_evm_broadcast(relay::EvmBroadcast { client, sender });
+        state.relay.set_evm_broadcast(chain_id, client, sender);
     }
 
     // Pebble arc-1c5: one real RPC connection per configured
@@ -355,10 +410,8 @@ pub fn run(config: Config) -> std::io::Result<()> {
     for client_chain in &config.client_chains {
         let client = hub_custodian_rpc::HubCustodianRpcClient::new(&client_chain.rpc_url)
             .map_err(|e| std::io::Error::other(format!("--client-chain {}: {e}", client_chain.chain_id)))?;
-        let sender: armada_crypto::Address = match &config.relayer_sender {
-            Some(addr) => addr
-                .parse()
-                .map_err(|e| std::io::Error::other(format!("--relayer-sender: invalid address '{addr}': {e}")))?,
+        let sender: armada_crypto::Address = match config.relayer_sender {
+            Some(addr) => addr,
             None => {
                 let accounts = client.accounts().map_err(|e| {
                     std::io::Error::other(format!("--client-chain {}: eth_accounts: {e}", client_chain.chain_id))
@@ -371,7 +424,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 })?
             }
         };
-        state.relay.set_client_evm_broadcast(client_chain.chain_id, relay::EvmBroadcast { client, sender });
+        state.relay.set_evm_broadcast(client_chain.chain_id, client, sender);
     }
 
     if let Some(dir) = &config.static_dir {
@@ -398,23 +451,11 @@ pub fn run(config: Config) -> std::io::Result<()> {
     if let (Some(rpc_url), true) = (&config.evm_rpc_url, poll_interval_ms > 0) {
         let poller_client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
             .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
-        let pool_addr = config
-            .pool
-            .as_deref()
-            .map(|s| s.parse::<armada_crypto::Address>())
-            .transpose()
-            .map_err(|e| std::io::Error::other(format!("--pool: invalid address: {e}")))?;
-        let adjudicator_addr = config
-            .adjudicator
-            .as_deref()
-            .map(|s| s.parse::<armada_crypto::Address>())
-            .transpose()
-            .map_err(|e| std::io::Error::other(format!("--adjudicator: invalid address: {e}")))?;
         let poller_cfg = watcher::PollerConfig {
-            chain_id: config.chain_id.unwrap_or(relay::CHAIN_ID),
+            chain_id,
             deploy_block: config.deploy_block,
-            pool: pool_addr,
-            adjudicator: adjudicator_addr,
+            pool: config.pool,
+            adjudicator: config.adjudicator,
         };
         let poller_state = Arc::clone(&shared_state);
         let poller_shutdown = Arc::clone(&shutdown);
@@ -447,7 +488,19 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 Ok(request) => request,
                 Err(_) => return,
             };
-            let response = {
+            // Pebble arc-ccc (requirement 6): `POST /relay` is the one
+            // route that must never hold the shared `Arc<Mutex<AppState>>`
+            // across a blocking JSON-RPC round trip — `relay::relay_live`
+            // manages its own (brief, twice-acquired) locking instead of
+            // going through `server::handle`'s single-lock-for-the-whole-
+            // call model. Every other route (including `/relay/metalex`,
+            // `/status`, and `/health`) is unaffected: those either never
+            // reach a live chain's RPC peer during normal operation or
+            // (this daemon's own documented scope for this pebble) are
+            // not the specific contention this requirement names.
+            let response = if request.method == "POST" && request.path == "/relay" {
+                relay::relay_live(&state, &request.body)
+            } else {
                 let mut guard = match state.lock() {
                     Ok(guard) => guard,
                     // A prior connection's thread panicked mid-`handle` —
@@ -478,16 +531,50 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_accepts_enable_relayer_flag() {
+    fn parse_args_accepts_enable_relayer_flag_with_explicit_offline_opt_in() {
         let config = parse_args(&[
             "--listen".to_string(),
             "127.0.0.1:0".to_string(),
             "--db".to_string(),
             "x.sqlite3".to_string(),
             "--enable-relayer".to_string(),
+            "--allow-offline-relayer".to_string(),
         ])
         .expect("parses");
         assert!(config.enable_relayer);
+        assert!(config.allow_offline_relayer);
+    }
+
+    /// Pebble arc-ccc: `--enable-relayer` alone, with neither a real
+    /// `--evm-rpc-url` nor the explicit `--allow-offline-relayer` opt-in,
+    /// must fail fast at parse time — never silently start a daemon that
+    /// will serve synthetic tx hashes forever.
+    #[test]
+    fn parse_args_rejects_enable_relayer_without_evm_rpc_url_or_explicit_offline_opt_in() {
+        let result = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--enable-relayer".to_string(),
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_args_accepts_enable_relayer_with_a_real_evm_rpc_url_and_no_explicit_opt_in() {
+        let config = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--enable-relayer".to_string(),
+            "--evm-rpc-url".to_string(),
+            "http://127.0.0.1:8545".to_string(),
+        ])
+        .expect("parses");
+        assert!(config.enable_relayer);
+        assert!(!config.allow_offline_relayer);
     }
 
     #[test]
@@ -512,7 +599,7 @@ mod tests {
         ])
         .expect("parses");
         assert_eq!(config.evm_rpc_url.as_deref(), Some("http://127.0.0.1:8545"));
-        assert_eq!(config.hub_custodian.as_deref(), Some("0x5FbDB2315678afecb367f032d93F642f64180aa3"));
+        assert_eq!(config.hub_custodian, Some("0x5FbDB2315678afecb367f032d93F642f64180aa3".parse().unwrap()));
     }
 
     #[test]
@@ -552,10 +639,10 @@ mod tests {
         ])
         .expect("parses");
         assert_eq!(config.chain_id, Some(1));
-        assert_eq!(config.pool.as_deref(), Some("0x1111111111111111111111111111111111111111"));
-        assert_eq!(config.adjudicator.as_deref(), Some("0x2222222222222222222222222222222222222222"));
+        assert_eq!(config.pool, Some("0x1111111111111111111111111111111111111111".parse().unwrap()));
+        assert_eq!(config.adjudicator, Some("0x2222222222222222222222222222222222222222".parse().unwrap()));
         assert_eq!(config.broadcaster_address.as_deref(), Some("0zkbroadcaster"));
-        assert_eq!(config.relayer_sender.as_deref(), Some("0x3333333333333333333333333333333333333333"));
+        assert_eq!(config.relayer_sender, Some("0x3333333333333333333333333333333333333333".parse().unwrap()));
     }
 
     #[test]
