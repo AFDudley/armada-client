@@ -218,11 +218,32 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
 /// an in-progress bulk catch-up scan is never misreported as stuck.
 const HEALTH_LAG_STALE_THRESHOLD_BLOCKS: u64 = 2_500;
 
+/// Closed alphabet for one chain's health — enforced at construction by
+/// `compute_chain_health` below (never a bare `&str`/`String` compared
+/// elsewhere in this module). `aggregate_health_status` folds a slice of
+/// these into the top-level `/health` `status` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChainStatus {
+    Healthy,
+    Stale,
+    Degraded,
+}
+
+impl ChainStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            ChainStatus::Healthy => "healthy",
+            ChainStatus::Stale => "stale",
+            ChainStatus::Degraded => "degraded",
+        }
+    }
+}
+
 struct ChainHealth {
     last_processed_block: u64,
     chain_head: u64,
     lag_blocks: u64,
-    status: &'static str,
+    status: ChainStatus,
     last_error: Option<String>,
     pending_count: u64,
 }
@@ -244,14 +265,31 @@ fn compute_chain_health(state: &AppState, chain_id: u64) -> ChainHealth {
     };
     let lag_blocks = chain_head.saturating_sub(last_processed_block);
     let status = if last_error.is_some() {
-        "degraded"
+        ChainStatus::Degraded
     } else if lag_blocks > HEALTH_LAG_STALE_THRESHOLD_BLOCKS {
-        "stale"
+        ChainStatus::Stale
     } else {
-        "healthy"
+        ChainStatus::Healthy
     };
     let pending_count = state.relay.pending_count_for_chain(chain_id);
     ChainHealth { last_processed_block, chain_head, lag_blocks, status, last_error, pending_count }
+}
+
+/// Pebble arc-8fb (AC: watcher-reports-status): the top-level `/health`
+/// `status` as a PURE function of every monitored chain's `ChainHealth`
+/// (hub + every `--client-chain`) — never hardcoded, and never computed
+/// from only the hub. Mirrors `armada-interface`'s `useRelayerHealth.ts`,
+/// which branches on `data.status === 'unhealthy'`: `unhealthy` outranks
+/// `stale`, which outranks `healthy`, so one degraded chain is never
+/// masked by the rest of the fleet reporting fine.
+fn aggregate_health_status(chains: &[ChainStatus]) -> &'static str {
+    if chains.iter().any(|&c| c == ChainStatus::Degraded) {
+        "unhealthy"
+    } else if chains.iter().any(|&c| c == ChainStatus::Stale) {
+        "stale"
+    } else {
+        "healthy"
+    }
 }
 
 /// Pebble arc-28e: preserves every existing `armada-client` field
@@ -260,14 +298,28 @@ fn compute_chain_health(state: &AppState, chain_id: u64) -> ChainHealth {
 /// `chains` (pebble arc-1c5: one entry for the hub, plus one for every
 /// configured `--client-chain`, never just the hub). Pebble arc-7fe made
 /// every per-chain field in `chains[]` honest: see `compute_chain_health`.
+/// Pebble arc-8fb made the top-level `status` honest too: see
+/// `aggregate_health_status`.
 fn health(state: &AppState) -> Response {
     let hub_chain_id = state.relay.config().chain_id;
     let generated_at = relay::now_iso8601_utc();
     let hub = compute_chain_health(state, hub_chain_id);
+    let client_healths: Vec<(u64, ChainHealth)> = state
+        .relay
+        .config()
+        .client_chains
+        .iter()
+        .map(|client| (client.chain_id, compute_chain_health(state, client.chain_id)))
+        .collect();
+
+    let all_statuses: Vec<ChainStatus> =
+        std::iter::once(hub.status).chain(client_healths.iter().map(|(_, c)| c.status)).collect();
+    let top_level_status = aggregate_health_status(&all_statuses);
+
     let mut chains = vec![Value::obj(vec![
         ("chainName", Value::String("local".to_string())),
         ("domain", Value::Number(100)),
-        ("status", Value::String(hub.status.to_string())),
+        ("status", Value::String(hub.status.as_str().to_string())),
         ("lastProcessedBlock", Value::Number(hub.last_processed_block as i64)),
         ("chainHead", Value::Number(hub.chain_head as i64)),
         ("lagBlocks", Value::Number(hub.lag_blocks as i64)),
@@ -275,22 +327,21 @@ fn health(state: &AppState) -> Response {
         ("lastError", hub.last_error.map(Value::String).unwrap_or(Value::Null)),
         ("pendingCount", Value::Number(hub.pending_count as i64)),
     ])];
-    for client in &state.relay.config().client_chains {
-        let c = compute_chain_health(state, client.chain_id);
+    for (chain_id, c) in &client_healths {
         chains.push(Value::obj(vec![
-            ("chainName", Value::String(format!("client-{}", client.chain_id))),
-            ("domain", Value::Number(client.chain_id as i64)),
-            ("status", Value::String(c.status.to_string())),
+            ("chainName", Value::String(format!("client-{}", chain_id))),
+            ("domain", Value::Number(*chain_id as i64)),
+            ("status", Value::String(c.status.as_str().to_string())),
             ("lastProcessedBlock", Value::Number(c.last_processed_block as i64)),
             ("chainHead", Value::Number(c.chain_head as i64)),
             ("lagBlocks", Value::Number(c.lag_blocks as i64)),
             ("lastScanAt", Value::String(generated_at.clone())),
-            ("lastError", c.last_error.map(Value::String).unwrap_or(Value::Null)),
+            ("lastError", c.last_error.clone().map(Value::String).unwrap_or(Value::Null)),
             ("pendingCount", Value::Number(c.pending_count as i64)),
         ]));
     }
     let body = Value::obj(vec![
-        ("status", Value::String("healthy".to_string())),
+        ("status", Value::String(top_level_status.to_string())),
         ("core_model", Value::String("lean-4.35.0-emitted".to_string())),
         ("relayer_enabled", Value::Bool(state.relayer_enabled)),
         ("mode", dto::encode_mode(&state.mode)),
@@ -688,5 +739,43 @@ mod tests {
         let mut state = AppState::open(scratch_db("no-static-dir"), false).expect("open");
         let resp = handle(&mut state, &req("GET", "/anything", ""));
         assert_eq!(resp.status, 404);
+    }
+    // Pebble arc-8fb: `aggregate_health_status` is the pure function the
+    // top-level `/health` `status` is computed from — one case per
+    // outranking rule, directly against the typed `ChainStatus` alphabet,
+    // never through an HTTP round-trip (that needs a real/degraded/stale
+    // RPC per chain, which `tests/poller_cbc_anvil.rs`'s
+    // `real_anvil_multichain_poller_and_honest_health` proves against a
+    // real anvil for the healthy/unhealthy transition instead).
+    #[test]
+    fn aggregate_health_status_is_healthy_when_every_chain_is_healthy() {
+        let chains = [ChainStatus::Healthy, ChainStatus::Healthy];
+        assert_eq!(aggregate_health_status(&chains), "healthy");
+    }
+
+    #[test]
+    fn aggregate_health_status_is_unhealthy_when_any_chain_is_degraded() {
+        let chains = [ChainStatus::Healthy, ChainStatus::Degraded, ChainStatus::Stale];
+        assert_eq!(aggregate_health_status(&chains), "unhealthy");
+    }
+
+    #[test]
+    fn aggregate_health_status_is_stale_when_a_chain_is_stale_and_none_is_degraded() {
+        let chains = [ChainStatus::Healthy, ChainStatus::Stale];
+        assert_eq!(aggregate_health_status(&chains), "stale");
+    }
+
+    #[test]
+    fn aggregate_health_status_of_zero_chains_is_healthy() {
+        let chains: [ChainStatus; 0] = [];
+        assert_eq!(aggregate_health_status(&chains), "healthy");
+    }
+
+    #[test]
+    fn health_route_reports_healthy_top_level_status_with_no_client_chains_and_no_rpc_configured() {
+        let mut state = AppState::open(scratch_db("health-top-level-status-healthy"), false).expect("open");
+        let resp = handle(&mut state, &req("GET", "/health", ""));
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.contains("\"status\":\"healthy\""), "body was: {}", resp.body);
     }
 }

@@ -4420,6 +4420,82 @@ function runPollerCbcAnvilTest(cwd, daemonBuiltOk, testName) {
   return r.status === 0 && /test result: ok\. 1 passed/.test(r.stdout || "");
 }
 
+/// `cargo test --lib <filter>`'s own stdout line is parsed for the real
+/// `<N> passed` count — a filter that matched ZERO tests (a typo'd name,
+/// a test silently removed) still exits `0` under cargo's own semantics,
+/// which would otherwise let `--verify-health-status-cbc` pass on no
+/// evidence at all.
+function runDaemonUnitTestFilter(cwd, daemonBuiltOk, filter) {
+  if (!daemonBuiltOk) return false;
+  const r = spawnSync(
+    "cargo",
+    ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--lib", filter],
+    { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+  );
+  const m = /test result: ok\. (\d+) passed; 0 failed/.exec(r.stdout || "");
+  return r.status === 0 && m !== null && Number(m[1]) > 0;
+}
+
+// Pebble arc-8fb: the top-level `/health` `status` aggregation behavior
+// oracle (`scripts/test.mjs --verify-health-status-cbc`) this pebble's
+// spec names directly. `healthy_when_all_healthy_ok` and
+// `unhealthy_when_chain_degraded_ok` are both proven by the SAME real
+// `anvil`-backed test this pebble extended —
+// `crates/daemon/tests/poller_cbc_anvil.rs`'s
+// `real_anvil_multichain_poller_and_honest_health` — which asserts
+// `/health`'s top-level `status` is `"healthy"` while both real chains'
+// RPCs answer, then kills the client chain's real `anvil` process and
+// asserts the SAME route now reports `"unhealthy"` (never masked by the
+// hub still answering fine). `stale_when_chain_stale_ok` is proven by
+// `server.rs`'s own `aggregate_health_status_is_stale_when_a_chain_is_
+// stale_and_none_is_degraded` unit test: reaching `stale` against a real
+// chain needs mining past `HEALTH_LAG_STALE_THRESHOLD_BLOCKS` (2,500)
+// blocks, far outside this oracle's `timeout_seconds` budget, so the
+// pure aggregation rule (never the RPC/poller plumbing around it, which
+// the anvil test above already covers) is what gets checked here. Both
+// paths are cross-checked against a static regression guard: `/health`'s
+// top-level `status` must still be built by calling
+// `aggregate_health_status` and must never again be the hardcoded
+// `"healthy"` literal this pebble replaced.
+function runVerifyHealthStatusCbc() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const multichain_and_health_anvil_ok = runPollerCbcAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "real_anvil_multichain_poller_and_honest_health",
+    );
+    const aggregate_unit_tests_ok = runDaemonUnitTestFilter(cwd, daemon_built_ok, "aggregate_health_status");
+
+    const serverSrc = readFileSync(join(cwd, "crates/daemon/src/server.rs"), "utf8");
+    const health_uses_aggregate_health_status = /let top_level_status = aggregate_health_status\(&all_statuses\);/.test(
+      serverSrc,
+    );
+    const top_level_never_hardcoded = !/\("status",\s*Value::String\("healthy"\.to_string\(\)\)\)/.test(serverSrc);
+
+    const healthy_when_all_healthy_ok =
+      multichain_and_health_anvil_ok && health_uses_aggregate_health_status && top_level_never_hardcoded;
+    const unhealthy_when_chain_degraded_ok =
+      multichain_and_health_anvil_ok && health_uses_aggregate_health_status && top_level_never_hardcoded;
+    const stale_when_chain_stale_ok =
+      aggregate_unit_tests_ok && health_uses_aggregate_health_status && top_level_never_hardcoded;
+
+    const ok = daemon_built_ok && healthy_when_all_healthy_ok && unhealthy_when_chain_degraded_ok && stale_when_chain_stale_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        healthy_when_all_healthy_ok,
+        unhealthy_when_chain_degraded_ok,
+        stale_when_chain_stale_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyPollerCbc() {
   return (async () => {
     const cwd = process.cwd();
@@ -6765,6 +6841,12 @@ if (args.includes("--verify-poller-cbc")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-health-status-cbc")) {
+  runVerifyHealthStatusCbc().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("--verify-watchtower-cctp-cbc")) {
   runVerifyWatchtowerCctpCbc().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -6807,6 +6889,7 @@ if (
   !args.includes("--verify-metalex-funding") &&
   !args.includes("--verify-relayer-cbc") &&
   !args.includes("--verify-poller-cbc") &&
+  !args.includes("--verify-health-status-cbc") &&
   !args.includes("--verify-watchtower-cctp-cbc")
 ) {
   const files = [];

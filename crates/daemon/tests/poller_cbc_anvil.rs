@@ -546,7 +546,33 @@ fn real_anvil_multichain_poller_and_honest_health() {
     let client_last_processed = client_chain["lastProcessedBlock"].as_u64().unwrap();
     let client_chain_head = client_chain["chainHead"].as_u64().unwrap();
     assert_eq!(client_chain["lagBlocks"].as_u64().unwrap(), client_chain_head.saturating_sub(client_last_processed));
-
     assert_eq!(hub_chain["status"], "healthy");
     assert_eq!(client_chain["status"], "healthy");
+    assert_eq!(health["status"], "healthy", "top level status must aggregate every chain, not hardcode healthy");
+
+    // Pebble arc-8fb: stop the client chain's REAL RPC (kill its anvil
+    // process) and prove the top-level `/health` `status` transitions
+    // healthy -> unhealthy — never masked by the hub still answering
+    // fine, and never a lingering `healthy` left over from a cached
+    // value (`compute_chain_health` calls `eth_blockNumber` fresh on
+    // every request).
+    drop(client_anvil);
+    wait_for(
+        || {
+            let (status, body) = http_get(&base_url, "/health");
+            if status != 200 {
+                return false;
+            }
+            let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+            health["status"] == "unhealthy" && health["chains"][1]["status"] == "degraded"
+        },
+        Duration::from_secs(10),
+        "top-level /health status to transition healthy -> unhealthy once the client chain's RPC stops answering",
+    );
+    let (_, health_body_after) = http_get(&base_url, "/health");
+    let health_after: serde_json::Value = serde_json::from_str(&health_body_after).expect("valid json");
+    assert_eq!(health_after["status"], "unhealthy");
+    assert_eq!(health_after["chains"][0]["status"], "healthy", "the hub chain's own RPC never stopped");
+    assert_eq!(health_after["chains"][1]["status"], "degraded");
+    assert!(health_after["chains"][1]["lastError"].is_string(), "a degraded chain must carry a real RPC error");
 }
