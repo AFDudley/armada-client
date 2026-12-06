@@ -409,6 +409,16 @@ impl RelayShared {
         self.evm_by_chain.insert(chain_id, evm);
     }
 
+    /// The real broadcast wiring (RPC client + sender) for `chain_id`,
+    /// when one is configured — `crate::metalex`'s cyberSign
+    /// sign-and-relay route reads a real `CyberAgreementRegistry.agreements`
+    /// view through this SAME per-chain connection (never a second RPC
+    /// client construction) before broadcasting `signContractFor` through
+    /// it.
+    pub fn evm_client(&self, chain_id: u64) -> Option<&EvmBroadcast> {
+        self.evm_by_chain.get(&chain_id)
+    }
+
     /// Real on-chain block height for `chain_id` when it has a configured
     /// RPC connection, else `fallback` (the watcher's own last-processed
     /// block, for the hub — the best local stand-in for "chain head" this

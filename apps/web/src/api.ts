@@ -235,3 +235,85 @@ export async function getWatchtowerResponses(baseUrl: string): Promise<Watchtowe
 export async function getFees(baseUrl: string): Promise<FeeQuote> {
   return getJson<FeeQuote>(`${baseUrl}/fees`);
 }
+
+/**
+ * MetaLeX Act 1 (cyberSign, pebble arc-326, M5): `POST
+ * /metalex/engagements` (`crates/daemon/src/metalex.rs::create_engagement`)
+ * either derives a fresh engagement address (`accepted: true`) or refuses
+ * AC-036's monotonic-non-reuse / persona-kind-disjointness rule
+ * (`accepted: false`) — a domain rejection, never a thrown exception (the
+ * daemon answers `422`, which `postJson` below treats as a valid decoded
+ * response, exactly like `postAction`'s `422` handling above).
+ */
+export type MetalexEngagementKindRequest =
+  | { kind: "ephemeral"; index: number }
+  | { kind: "durable"; persona_kind: "cyber_agreement" | "round" | "deal"; id: number };
+
+export type MetalexEngagementResponse =
+  | { accepted: true; idx: number; kind: string; persona: string; address: string }
+  | { accepted: false; rejection: string };
+
+export interface MetalexEngagementListEntry {
+  idx: number;
+  kind: string;
+  persona: string;
+  address: string;
+}
+
+export interface MetalexEngagementListResponse {
+  engagements: MetalexEngagementListEntry[];
+}
+
+export interface MetalexSignAndRelayRequest {
+  root_secret_hex: string;
+  persona_tag: string;
+  index: number;
+  chain_id: number;
+  contract_id_hex: string;
+  legal_contract_uri: string;
+  global_fields: string[];
+  party_fields: string[];
+  global_values: string[];
+  party_values: string[];
+  fill_unallocated: boolean;
+  secret: string;
+}
+
+export interface MetalexSignAndRelayResponse {
+  tx_hash: string;
+  signer: string;
+  on_chain_signature_verified: boolean;
+}
+
+async function postJson<T>(baseUrl: string, path: string, body: unknown, okStatuses: number[]): Promise<T> {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!okStatuses.includes(response.status)) {
+    throw new DaemonApiError(response.status, `POST ${baseUrl}${path} failed with status ${response.status}`);
+  }
+  return (await response.json()) as T;
+}
+
+/** Create (or re-validate) a MetaLeX engagement — derives the clean address inside the daemon; zero raw key material crosses this call. */
+export async function createMetalexEngagement(
+  baseUrl: string,
+  request: { root_secret_hex: string; persona_tag: string } & MetalexEngagementKindRequest
+): Promise<MetalexEngagementResponse> {
+  return postJson<MetalexEngagementResponse>(baseUrl, "/metalex/engagements", request, [200, 422]);
+}
+
+/** Every persisted MetaLeX engagement row's public fields — never the sealed metadata blob. */
+export async function getMetalexEngagements(baseUrl: string): Promise<MetalexEngagementListResponse> {
+  return getJson<MetalexEngagementListResponse>(`${baseUrl}/metalex/engagements`);
+}
+
+/** Verifies the real on-chain `CyberAgreementRegistry.agreements(contractId)` has `finalizer == address(0)`, signs the EIP-712 `SignatureData` digest with the engagement's own key, and submits `signContractFor` through the daemon's relayer pipeline. */
+export async function signAndRelayMetalexAgreement(
+  baseUrl: string,
+  request: MetalexSignAndRelayRequest
+): Promise<MetalexSignAndRelayResponse> {
+  return postJson<MetalexSignAndRelayResponse>(baseUrl, "/metalex/cybersign/sign-and-relay", request, [200]);
+}

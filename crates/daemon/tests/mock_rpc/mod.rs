@@ -20,6 +20,22 @@ use armada_daemon::http::{read_request, write_response, Response};
 pub struct MockRpc {
     pub base_url: String,
     receipts: Arc<Mutex<HashMap<String, serde_json::Value>>>,
+    /// `eth_call`'s configured raw hex return data (no `0x` prefix) —
+    /// `None` until `set_eth_call_result` is called, in which case
+    /// `eth_call` answers `"0x"` (an empty return, matching a real node
+    /// asked about a view function nothing configured it to answer).
+    eth_call_result: Arc<Mutex<Option<String>>>,
+    /// `eth_getBalance`'s configured wei balance, as a `0x`-prefixed hex
+    /// quantity — `"0x0"` until `set_balance` is called.
+    balance: Arc<Mutex<String>>,
+    /// `eth_getLogs`'s configured result array — empty until `set_logs`
+    /// is called, matching a real node's honest "nothing matched" answer.
+    logs: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// The `data` field of the most recent `eth_sendTransaction` this
+    /// mock observed — lets a test independently decode/ecrecover the
+    /// REAL calldata the daemon under test actually broadcast, rather
+    /// than trusting the daemon's own self-report of what it sent.
+    last_send_transaction_data: Arc<Mutex<Option<String>>>,
 }
 
 impl MockRpc {
@@ -39,6 +55,30 @@ impl MockRpc {
             }),
         );
     }
+
+    /// `eth_call`'s raw return bytes (no `0x` prefix) for every call this
+    /// mock receives from now on — a single configured response is
+    /// enough for every oracle driving this mock against one view
+    /// function at a time (`CyberAgreementRegistry.agreements`).
+    pub fn set_eth_call_result(&self, hex_no_prefix: &str) {
+        *self.eth_call_result.lock().expect("eth_call_result lock") = Some(hex_no_prefix.to_string());
+    }
+
+    /// `eth_getBalance`'s wei balance, as a `0x`-prefixed hex quantity.
+    pub fn set_balance(&self, hex_quantity: &str) {
+        *self.balance.lock().expect("balance lock") = hex_quantity.to_string();
+    }
+
+    /// `eth_getLogs`'s result array.
+    pub fn set_logs(&self, logs: Vec<serde_json::Value>) {
+        *self.logs.lock().expect("logs lock") = logs;
+    }
+
+    /// The most recent `eth_sendTransaction`'s `data` field (a
+    /// `0x`-prefixed hex string), if any transaction has been sent yet.
+    pub fn last_send_transaction_data(&self) -> Option<String> {
+        self.last_send_transaction_data.lock().expect("last_send_transaction_data lock").clone()
+    }
 }
 
 /// Spawns the server on an OS-assigned loopback port, answering forever
@@ -51,7 +91,16 @@ pub fn spawn(account: &str) -> MockRpc {
     let addr = listener.local_addr().expect("mock RPC local_addr");
     let base_url = format!("http://{addr}");
     let receipts: Arc<Mutex<HashMap<String, serde_json::Value>>> = Arc::new(Mutex::new(HashMap::new()));
+    let eth_call_result: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let balance: Arc<Mutex<String>> = Arc::new(Mutex::new("0x0".to_string()));
+    let logs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let last_send_transaction_data: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
     let receipts_for_thread = Arc::clone(&receipts);
+    let eth_call_result_for_thread = Arc::clone(&eth_call_result);
+    let balance_for_thread = Arc::clone(&balance);
+    let logs_for_thread = Arc::clone(&logs);
+    let last_send_transaction_data_for_thread = Arc::clone(&last_send_transaction_data);
     let account = account.to_string();
     let tx_counter = AtomicU64::new(1);
 
@@ -73,6 +122,10 @@ pub fn spawn(account: &str) -> MockRpc {
             let result = match method {
                 "eth_accounts" => serde_json::json!([account]),
                 "eth_sendTransaction" => {
+                    if let Some(data) = body["params"][0].get("data").and_then(|d| d.as_str()) {
+                        *last_send_transaction_data_for_thread.lock().expect("last_send_transaction_data lock") =
+                            Some(data.to_string());
+                    }
                     let n = tx_counter.fetch_add(1, Ordering::SeqCst);
                     serde_json::json!(format!("0x{n:064x}"))
                 }
@@ -80,6 +133,16 @@ pub fn spawn(account: &str) -> MockRpc {
                     let tx_hash = body["params"][0].as_str().unwrap_or("").to_lowercase();
                     let guard = receipts_for_thread.lock().expect("receipts lock");
                     guard.get(&tx_hash).cloned().unwrap_or(serde_json::Value::Null)
+                }
+                "eth_call" => {
+                    let guard = eth_call_result_for_thread.lock().expect("eth_call_result lock");
+                    serde_json::json!(format!("0x{}", guard.as_deref().unwrap_or("")))
+                }
+                "eth_getBalance" => {
+                    serde_json::json!(balance_for_thread.lock().expect("balance lock").clone())
+                }
+                "eth_getLogs" => {
+                    serde_json::json!(logs_for_thread.lock().expect("logs lock").clone())
                 }
                 other => serde_json::json!({ "unsupported_method": other }),
             };
@@ -89,5 +152,5 @@ pub fn spawn(account: &str) -> MockRpc {
         }
     });
 
-    MockRpc { base_url, receipts }
+    MockRpc { base_url, receipts, eth_call_result, balance, logs, last_send_transaction_data }
 }

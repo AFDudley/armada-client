@@ -25,3 +25,13 @@ export {
   encodeIsValidSignature,
   encodeDepositBinding,
 } from "./hub-custodian.js";
+export {
+  CYBER_AGREEMENT_REGISTRY_SIGN_CONTRACT_FOR_SELECTOR,
+  CYBER_AGREEMENT_REGISTRY_VOID_CONTRACT_FOR_SELECTOR,
+  CYBER_AGREEMENT_REGISTRY_AGREEMENTS_SELECTOR,
+  type CyberAgreement,
+  encodeSignContractFor,
+  encodeVoidContractFor,
+  encodeAgreements,
+  decodeAgreements,
+} from "./metalex/cybersign.js";
