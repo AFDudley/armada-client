@@ -349,6 +349,27 @@ impl HubCustodianRpcClient {
         receipt.contract_address.ok_or_else(|| RpcError("deployment receipt missing contractAddress".to_string()))
     }
 
+    /// Deploys arbitrary already-assembled EVM init code — pebble arc-7fe's
+    /// real-anvil pool-event test fixture (a tiny hand-assembled contract
+    /// that `LOG1`s its calldata verbatim under a fixed topic0, standing in
+    /// for the pool contract this repo ships no compiled bytecode for)
+    /// deploys through this, never through a mocked RPC peer. `Err` (never
+    /// a placeholder address) on a reverted deployment.
+    pub fn deploy_raw(&self, deployer: Address, init_code: &[u8]) -> Result<Address, RpcError> {
+        let receipt = self.send_and_wait(deployer, None, init_code, U256::ZERO)?;
+        if !receipt.status {
+            return Err(RpcError("raw deployment reverted".to_string()));
+        }
+        receipt.contract_address.ok_or_else(|| RpcError("deployment receipt missing contractAddress".to_string()))
+    }
+
+    /// Sends an arbitrary call against an already-deployed contract and
+    /// waits for its receipt — `deploy_raw`'s generic call-side
+    /// counterpart.
+    pub fn call_and_wait(&self, from: Address, to: Address, data: &[u8]) -> Result<Receipt, RpcError> {
+        self.send_and_wait(from, Some(to), data, U256::ZERO)
+    }
+
     /// `execute(target, value, data, signature)` — a FROST-signed
     /// operation. `Ok(Receipt)` always (even `status == false`, a real
     /// on-chain revert) so a test can assert on EITHER outcome; a
@@ -588,10 +609,29 @@ impl HubCustodianRpcClient {
     }
 
     /// `eth_blockNumber`: the real chain's current block height —
-    /// `relay.rs`'s `/health` wiring (`RelayShared::chain_head`), never a
-    /// locally-faked counter.
+    /// `relay.rs`'s `/health` wiring (`RelayShared::chain_head_result`)
+    /// and `watcher.rs`'s poller/reorg detection both read this directly,
+    /// never a locally-faked counter.
     pub fn block_number(&self) -> Result<u64, RpcError> {
         parse_hex_u64(&self.call("eth_blockNumber", json!([]))?)
+    }
+
+    /// `evm_snapshot` (the Anvil/Hardhat JSON-RPC extension): a real
+    /// point-in-time chain-state snapshot id — pebble arc-7fe's reorg test
+    /// uses this plus `evm_revert` below to force a REAL chain reorg on a
+    /// real `anvil`, never a simulated one.
+    pub fn evm_snapshot(&self) -> Result<String, RpcError> {
+        let result = self.call("evm_snapshot", json!([]))?;
+        result.as_str().map(str::to_string).ok_or_else(|| RpcError("evm_snapshot: expected string id".to_string()))
+    }
+
+    /// `evm_revert`: restores the chain to a prior `evm_snapshot` id — a
+    /// real state rollback on the real `anvil` process. Mining a different
+    /// real transaction afterward then produces a genuine parent-hash
+    /// mismatch at the same height, for the poller's reorg check to catch.
+    pub fn evm_revert(&self, snapshot_id: &str) -> Result<bool, RpcError> {
+        let result = self.call("evm_revert", json!([snapshot_id]))?;
+        result.as_bool().ok_or_else(|| RpcError("evm_revert: expected bool".to_string()))
     }
 
     /// `eth_estimateGas` (AC-012 step 7): the real on-chain gas-estimation

@@ -450,29 +450,54 @@ pub fn run(config: Config) -> std::io::Result<()> {
     let _shutdown_guard = ShutdownGuard(Arc::clone(&shutdown));
 
     let poll_interval_ms = config.poll_interval_ms.unwrap_or(1000);
-    if let (Some(rpc_url), true) = (&config.evm_rpc_url, poll_interval_ms > 0) {
-        let poller_client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
-            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
-        let poller_cfg = watcher::PollerConfig {
-            chain_id,
-            deploy_block: config.deploy_block,
-            pool: config.pool,
-            adjudicator: config.adjudicator,
-        };
-        let poller_state = Arc::clone(&shared_state);
-        let poller_shutdown = Arc::clone(&shutdown);
+    if poll_interval_ms > 0 {
         let interval = Duration::from_millis(poll_interval_ms);
-        std::thread::spawn(move || {
-            while !poller_shutdown.load(Ordering::Relaxed) {
-                if let Err(e) = watcher::poll_evm_once(&poller_state, &db_path, &poller_client, &poller_cfg) {
-                    eprintln!("armada-daemon: evm poller error: {e}");
-                }
-                if poller_shutdown.load(Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(interval);
-            }
-        });
+
+        // Hub chain poller: pool + adjudicator (ChallengeRegistered ->
+        // autonomous watchtower checkpoint).
+        if let Some(rpc_url) = &config.evm_rpc_url {
+            let poller_client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
+                .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+            let poller_cfg = watcher::PollerConfig {
+                chain_id,
+                deploy_block: config.deploy_block,
+                pool: config.pool,
+                adjudicator: config.adjudicator,
+            };
+            spawn_evm_poller(
+                Arc::clone(&shared_state),
+                db_path.clone(),
+                poller_client,
+                poller_cfg,
+                interval,
+                Arc::clone(&shutdown),
+            );
+        }
+
+        // Pebble arc-7fe: one poller per configured `--client-chain`,
+        // polling that chain's own pool target alongside the hub —
+        // ChallengeRegistered/watchtower checkpoints are a hub-only
+        // concept, so client-chain pollers carry no `adjudicator` target —
+        // and recording its own `chain_sync` height, never conflated with
+        // the hub's.
+        for client_chain in &config.client_chains {
+            let poller_client = hub_custodian_rpc::HubCustodianRpcClient::new(&client_chain.rpc_url)
+                .map_err(|e| std::io::Error::other(format!("--client-chain {}: {e}", client_chain.chain_id)))?;
+            let poller_cfg = watcher::PollerConfig {
+                chain_id: client_chain.chain_id,
+                deploy_block: config.deploy_block,
+                pool: Some(client_chain.pool),
+                adjudicator: None,
+            };
+            spawn_evm_poller(
+                Arc::clone(&shared_state),
+                db_path.clone(),
+                poller_client,
+                poller_cfg,
+                interval,
+                Arc::clone(&shutdown),
+            );
+        }
     }
 
     let socket_timeout = Some(Duration::from_secs(30));
@@ -518,6 +543,31 @@ pub fn run(config: Config) -> std::io::Result<()> {
         });
     }
     Ok(())
+}
+
+/// One background poller thread for one configured chain (the hub, or
+/// one `--client-chain`) — `lib.rs::run` spawns one of these per polled
+/// chain, each against its own real RPC connection, each advancing its
+/// own `chain_sync` row independently.
+fn spawn_evm_poller(
+    shared_state: Arc<Mutex<server::AppState>>,
+    db_path: PathBuf,
+    client: hub_custodian_rpc::HubCustodianRpcClient,
+    cfg: watcher::PollerConfig,
+    interval: Duration,
+    shutdown: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        while !shutdown.load(Ordering::Relaxed) {
+            if let Err(e) = watcher::poll_evm_once(&shared_state, &db_path, &client, &cfg) {
+                eprintln!("armada-daemon: evm poller error (chain {}): {e}", cfg.chain_id);
+            }
+            if shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(interval);
+        }
+    });
 }
 
 #[cfg(test)]

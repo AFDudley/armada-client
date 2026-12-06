@@ -4385,6 +4385,102 @@ function runVerifyRelayerCbc() {
   })();
 }
 
+// Pebble arc-7fe: the hardened-poller behavior oracle
+// (`scripts/test.mjs --verify-poller-cbc`) this pebble's spec names
+// directly. `crates/daemon/tests/poller_cbc_anvil.rs` (AC-010 — zero
+// `mock_rpc`) is the real behavioral proof, driven against real `anvil`
+// instances: typed `Unshield`/`ChallengeRegistered` decode + atomic
+// `pool_event`/`indexed_event`/`watchtower_response` persistence, a REAL
+// chain reorg (`evm_snapshot`/`evm_revert`) cascading away the stale
+// branch, and two independent real chains polled into their own
+// `chain_sync` rows with arithmetic-honest `/health`. Each of its three
+// `#[test]` functions is run here BY NAME so this oracle's four booleans
+// bind to a SPECIFIC real-chain claim, never a bare "did cargo test exit
+// 0" proxy — paired with a cheap, deterministic source-shape check (zero
+// hand-pasted `_TOPIC0` byte tables, a real `ON DELETE CASCADE` FK on
+// `pool_event`, one poller thread per `--client-chain`, `/health` sourced
+// from `chain_sync_height`) so a claim cannot pass by accidentally
+// satisfying the runtime behavior through a shape this pebble forbids.
+function runPollerCbcAnvilTest(cwd, daemonBuiltOk, testName) {
+  if (!daemonBuiltOk) return false;
+  const r = spawnSync(
+    "cargo",
+    [
+      "test",
+      "--manifest-path",
+      join(cwd, "crates/daemon/Cargo.toml"),
+      "--test",
+      "poller_cbc_anvil",
+      "--",
+      testName,
+      "--exact",
+    ],
+    { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+  );
+  return r.status === 0 && /test result: ok\. 1 passed/.test(r.stdout || "");
+}
+
+function runVerifyPollerCbc() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const typed_events_anvil_ok = runPollerCbcAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "real_anvil_typed_pool_event_and_watchtower_atomic_persistence",
+    );
+    const atomic_reorg_cascade_anvil_ok = runPollerCbcAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "real_anvil_reorg_rolls_back_pool_event_and_watchtower_response_atomically",
+    );
+    const multichain_and_health_anvil_ok = runPollerCbcAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "real_anvil_multichain_poller_and_honest_health",
+    );
+
+    const watcherSrc = readFileSync(join(cwd, "crates/daemon/src/watcher.rs"), "utf8");
+    const zero_hand_pasted_topic0_tables = !/pub const (?:SHIELD|TRANSACT|NULLIFIED|UNSHIELD|CHALLENGE_REGISTERED)_TOPIC0\s*:\s*\[u8;\s*32\]/.test(
+      watcherSrc,
+    );
+    const topic0_computed_via_keccak256 =
+      /fn event_topic0\(signature: &str\) -> B256 \{\s*keccak256\(signature\.as_bytes\(\)\)/.test(watcherSrc);
+    const pool_event_fk_cascade =
+      /CREATE TABLE IF NOT EXISTS pool_event[\s\S]*?block_hash TEXT NOT NULL REFERENCES block_progress\(block_hash\) ON DELETE CASCADE/.test(
+        watcherSrc,
+      );
+    const one_atomic_transaction_per_chunk =
+      /fn persist_polled_chunk\([\s\S]*?transaction_with_behavior\(TransactionBehavior::Immediate\)/.test(watcherSrc);
+
+    const libSrc = readFileSync(join(cwd, "crates/daemon/src/lib.rs"), "utf8");
+    const client_chains_polled = /for client_chain in &config\.client_chains \{[\s\S]*?spawn_evm_poller\(/.test(libSrc);
+
+    const serverSrc = readFileSync(join(cwd, "crates/daemon/src/server.rs"), "utf8");
+    const health_sourced_from_chain_sync = /crate::watcher::chain_sync_height\(&state\.db_path, chain_id\)/.test(serverSrc);
+
+    const typed_events_ok = typed_events_anvil_ok && zero_hand_pasted_topic0_tables && topic0_computed_via_keccak256;
+    const atomic_reorg_cascade_ok =
+      atomic_reorg_cascade_anvil_ok && pool_event_fk_cascade && one_atomic_transaction_per_chunk;
+    const multichain_poller_ok = multichain_and_health_anvil_ok && client_chains_polled;
+    const honest_health_ok = multichain_and_health_anvil_ok && health_sourced_from_chain_sync;
+
+    const ok = daemon_built_ok && typed_events_ok && atomic_reorg_cascade_ok && multichain_poller_ok && honest_health_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        atomic_reorg_cascade_ok,
+        multichain_poller_ok,
+        typed_events_ok,
+        honest_health_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 function runVerifyEvmPoller() {
   return (async () => {
     const cwd = process.cwd();
@@ -6601,6 +6697,12 @@ if (args.includes("--verify-relayer-cbc")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-poller-cbc")) {
+  runVerifyPollerCbc().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -6635,7 +6737,8 @@ if (
   !args.includes("--verify-metalex-relay") &&
   !args.includes("--verify-metalex-cybersign") &&
   !args.includes("--verify-metalex-funding") &&
-  !args.includes("--verify-relayer-cbc")
+  !args.includes("--verify-relayer-cbc") &&
+  !args.includes("--verify-poller-cbc")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

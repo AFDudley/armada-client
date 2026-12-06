@@ -555,29 +555,40 @@ impl RelayShared {
         resolve_chain_broadcast(self, chain_id)
     }
 
-    /// Real on-chain block height for `chain_id` when it has a configured
-    /// RPC connection, else `fallback` (the watcher's own last-processed
-    /// block, for the hub — the best local stand-in for "chain head" this
-    /// daemon has without a live RPC peer). A transient RPC failure here
-    /// also falls back rather than failing `/health` itself — `/health`
-    /// reporting its own dependency is down is strictly worse than a
-    /// slightly-stale `chainHead`.
-    pub fn chain_head(&self, chain_id: u64, fallback: u64) -> u64 {
-        match self.evm_by_chain.get(&chain_id) {
-            Some(chain_broadcast) => chain_broadcast.client.block_number().unwrap_or(fallback),
-            None => fallback,
-        }
+    /// Real on-chain head for `chain_id`, distinguishing "no RPC
+    /// configured" (`None`) from "RPC configured but the call failed"
+    /// (`Some(Err)`) — pebble arc-7fe's honest `/health` needs that
+    /// distinction to report `degraded` truthfully. The historical
+    /// `chain_head`/`fallback` helper this replaces collapsed both into
+    /// one `u64`, which could only ever report a lag of zero even while
+    /// the real chain was unreachable.
+    pub fn chain_head_result(&self, chain_id: u64) -> Option<Result<u64, String>> {
+        self.evm_by_chain.get(&chain_id).map(|cb| cb.client.block_number().map_err(|e| e.to_string()))
     }
 
-    /// Count of distinct transactions this process has relayed since
-    /// boot — `/health`'s `chains[0].pendingCount`. This daemon does not
-    /// run a background poller reconciling relayed transactions against
-    /// their real on-chain outcome (`GET /status/:txHash` is the
-    /// authoritative, on-demand check for any ONE transaction), so
-    /// "pending" here means "relayed this boot," not "confirmed not yet
-    /// observed" — documented rather than silently approximated.
-    pub fn pending_count(&self) -> u64 {
-        self.dedup.len() as u64
+    /// Real in-flight count for `chain_id` (AC-030, honest `/health`):
+    /// every tx hash this process has submitted on that chain (`tx_chain`)
+    /// whose real `eth_getTransactionReceipt` still answers `null` (not
+    /// yet mined). Never `dedup.len()` (the "relayed this boot"
+    /// approximation this replaces) — that counted every relay this
+    /// process ever made, confirmed or not, forever. With no real RPC
+    /// configured for `chain_id` (offline mode), a submitted tx hash can
+    /// never be confirmed through this daemon at all, so every one of
+    /// them counts as pending — documented, not silently approximated as
+    /// zero.
+    pub fn pending_count_for_chain(&self, chain_id: u64) -> u64 {
+        let chain_broadcast = self.evm_by_chain.get(&chain_id);
+        self.tx_chain
+            .iter()
+            .filter(|(_, &cid)| cid == chain_id)
+            .filter(|(tx_hash, _)| match chain_broadcast {
+                Some(cb) => match tx_hash.parse::<B256>() {
+                    Ok(hash) => matches!(cb.client.get_transaction_receipt_status(hash), Ok(None)),
+                    Err(_) => false,
+                },
+                None => true,
+            })
+            .count() as u64
     }
 
     /// Records a real observed CCTP delivery outcome for `messageHash` —
