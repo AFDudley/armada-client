@@ -236,18 +236,19 @@ fn revoke_delegate_schedules_revocation_honored_after_the_delay() {
 
     let now = anvil.client.block_timestamp().expect("block timestamp");
     assert!(scheduled > now, "revocation must be scheduled strictly in the future");
-    let remaining = scheduled - now;
 
-    // One second before the scheduled revocation: still an active,
-    // valid delegate.
-    if remaining > 1 {
-        anvil.client.increase_time(remaining - 1).expect("evm_increaseTime");
-    }
+    // One second before the scheduled revocation: still an active, valid
+    // delegate. `set_next_block_timestamp` pins this EXACT absolute
+    // timestamp (unlike the wall-clock-relative `increase_time`), so the
+    // boundary does not drift under `cargo test --workspace`'s parallel
+    // anvil load (pebble arc-5cb).
+    anvil.client.set_next_block_timestamp(scheduled - 1).expect("evm_setNextBlockTimestamp before revocation");
     let still_valid = anvil.client.is_valid_signature(custodian, approval_hash, &delegate_sig).expect("isValidSignature before revocation");
     assert_eq!(still_valid, armada_crypto::HUB_CUSTODIAN_EIP1271_MAGIC_VALUE, "delegate must remain valid up to (not including) the scheduled revocation time");
 
-    // Cross the scheduled revocation instant.
-    anvil.client.increase_time(2).expect("evm_increaseTime past revocation");
+    // Cross the scheduled revocation instant (two seconds past the prior
+    // exact pin, mirroring the original `increase_time(2)` offset).
+    anvil.client.set_next_block_timestamp(scheduled + 1).expect("evm_setNextBlockTimestamp past revocation");
     let now_rejected = anvil.client.is_valid_signature(custodian, approval_hash, &delegate_sig).expect("isValidSignature after revocation");
     assert_eq!(now_rejected, armada_crypto::EIP1271_INVALID_VALUE, "a revoked delegate's signature must be rejected after the revocation delay elapses");
 }

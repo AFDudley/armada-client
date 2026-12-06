@@ -7876,6 +7876,60 @@ if (args.includes("--verify-no-relayer-poller-mocks")) {
     process.exit(1);
   });
 }
+// Pebble arc-5cb (AC-000/AC-010): proves the default no-flag sweep itself —
+// not a hand-picked subset — runs LKB, the InvariantIRRegistry/manifest
+// check, and crates/daemon's live-anvil CbC suites, by actually shelling
+// out to `npm run check` and reading back the markers/test names that
+// sweep prints, rather than re-deriving the same verdicts in-process
+// (which would prove nothing about what the real command does).
+function runVerifyStandingCheck() {
+  const r = spawnSync("npm", ["run", "check"], {
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+  process.stdout.write(output);
+
+  const npm_run_check_ok = r.status === 0;
+  const lkb_in_default_ok = /default-sweep-lkb: \{"ok":true,/.test(output);
+  const registry_in_default_ok = /default-sweep-registry: \{"ok":true,/.test(output);
+  const daemonCbcTestFiles = [
+    "poller_cbc_anvil",
+    "relayer_cbc_anvil",
+    "relayer_fee_cbc_anvil",
+    "watchtower_cctp_anvil",
+  ];
+  // Presence alone (not proximity to a "test result: ok." line) is the
+  // right check: cargo runs the workspace's test binaries concurrently,
+  // so their "Running tests/<name>.rs" headers (cargo's own stderr) and
+  // "test result: ok." lines (each binary's own stdout) interleave
+  // across binaries — a per-binary contiguous match is not guaranteed
+  // even when every binary passed. `npm_run_check_ok` above already
+  // proves nothing in the whole run failed (`cargo test` exits nonzero
+  // on ANY failing test anywhere in the workspace), so substring
+  // presence of the header is sufficient to prove this specific binary
+  // was selected and ran (not filtered out) rather than re-deriving a
+  // per-binary pass/fail verdict from interleaved text.
+  const daemon_cbc_in_default_ok = daemonCbcTestFiles.every((name) =>
+    output.includes(`Running tests/${name}.rs`),
+  );
+
+  const ok =
+    npm_run_check_ok && lkb_in_default_ok && registry_in_default_ok && daemon_cbc_in_default_ok;
+  process.stdout.write(
+    `${JSON.stringify({
+      ok,
+      npm_run_check_ok,
+      lkb_in_default_ok,
+      registry_in_default_ok,
+      daemon_cbc_in_default_ok,
+    })}\n`,
+  );
+  process.exit(ok ? 0 : 1);
+}
+if (args.includes("--verify-standing-check")) {
+  runVerifyStandingCheck();
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -7920,8 +7974,48 @@ if (
   !args.includes("--verify-watchtower-cctp-cbc") &&
   !args.includes("--verify-cctp-v2-cbc") &&
   !args.includes("--verify-watchtower-signed-checkpoint") &&
-  !args.includes("--verify-no-relayer-poller-mocks")
+  !args.includes("--verify-no-relayer-poller-mocks") &&
+  !args.includes("--verify-standing-check")
 ) {
+  // AC-000/AC-010 (pebble arc-5cb): the default no-flag sweep IS `npm run
+  // check`'s standing regression gate (package.json's `check` script runs
+  // `npm test` == `node scripts/test.mjs` with no flags), so it must fail
+  // closed on the InvariantIRRegistry's own LKB glossary/lexicon closure
+  // and its IR/emitter drift before it ever reaches a test runner — a
+  // green `npm test` that silently skipped these would let AC-000's
+  // "zero skipped checks" invariant regress unnoticed. Markers below
+  // (`default-sweep-lkb`/`default-sweep-registry`) are read back by
+  // `--verify-standing-check`'s subprocess capture, not just printed for
+  // humans.
+  const lkbResult = verifyLkb();
+  const lkbOk = lkbResult.ok && lkbResult.missingLexiconTerms === 0;
+  console.log(
+    `default-sweep-lkb: ${JSON.stringify({ ok: lkbOk, missing_lexicon_terms: lkbResult.missingLexiconTerms })}`,
+  );
+  if (!lkbOk) {
+    console.error(
+      "verifyLkb() failed closed: missing_lexicon_terms > 0 or lexicon not well-formed",
+    );
+    process.exit(1);
+  }
+
+  const irResult = validateIrAndEmitter();
+  const registryOk =
+    irResult.irOk && irResult.drift_count === 0 && irResult.count === EXPECTED_COUNT;
+  console.log(
+    `default-sweep-registry: ${JSON.stringify({
+      ok: registryOk,
+      count: irResult.count,
+      drift_count: irResult.drift_count,
+    })}`,
+  );
+  if (!registryOk) {
+    console.error(
+      "validateIrAndEmitter() failed closed: drift_count > 0 or count !== EXPECTED_COUNT",
+    );
+    process.exit(1);
+  }
+
   const files = [];
   for (const root of ["packages", "apps"]) {
     if (!existsSync(root)) continue;
@@ -7936,14 +8030,20 @@ if (
     console.error("no test files under packages/*/test or apps/*/test");
     process.exit(1);
   }
-  const cargoManifest = "packages/rust-core/Cargo.toml";
+  // Workspace root (not `packages/rust-core/Cargo.toml` alone): the root
+  // `Cargo.toml` already lists `crates/core-model`, `crates/daemon`,
+  // `crates/armada-crypto`, and `packages/rust-core` as members, so
+  // `cargo test --workspace` is the one command that runs every crate's
+  // suite — including `crates/daemon/tests/*_cbc_anvil.rs`'s live-anvil
+  // relayer/poller/watchtower/CCTP CbC tests — under the default sweep.
+  const cargoManifest = "Cargo.toml";
   const r = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], {
     stdio: "inherit",
   });
   const nodeStatus = r.status ?? 1;
   let exitCode = nodeStatus;
   if (existsSync(cargoManifest)) {
-    const cr = spawnSync("cargo", ["test", "--manifest-path", cargoManifest], {
+    const cr = spawnSync("cargo", ["test", "--workspace"], {
       stdio: "inherit",
     });
     exitCode = Math.max(nodeStatus, cr.status ?? 1);

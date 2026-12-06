@@ -273,6 +273,20 @@ impl HubCustodianRpcClient {
         Ok(())
     }
 
+    /// Pins the NEXT mined block's timestamp to an EXACT absolute value
+    /// via `evm_setNextBlockTimestamp`, then mines it. Unlike
+    /// `increase_time` (a wall-clock-relative `evm_increaseTime`), the
+    /// mined timestamp here cannot drift with how much real time elapses
+    /// between RPC calls — a boundary assertion ("valid up to, not
+    /// including, timestamp T") needs that determinism to stay reliable
+    /// under the system load `cargo test --workspace`'s full parallel
+    /// anvil fan-out produces (pebble arc-5cb).
+    pub fn set_next_block_timestamp(&self, timestamp: u64) -> Result<(), RpcError> {
+        self.call("evm_setNextBlockTimestamp", json!([timestamp]))?;
+        self.call("evm_mine", json!([]))?;
+        Ok(())
+    }
+
     /// `eth_call` (read-only, no transaction mined).
     pub fn eth_call(&self, to: Address, data: &[u8]) -> Result<Vec<u8>, RpcError> {
         let result =
