@@ -1,0 +1,120 @@
+{
+  "id": "derived-arc-551",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a relayer validates a calldata then the relayer relays the calldata.\nWhat holds now? Describe the current, observed state. The daemon relayer handles privacy pool, adjudicator, gasless wrapper, and yield adapter targets on the standard relay route, and exposes no MetaLeX relay route, no repeatable MetaLeX target allow-list flag, and no MetaLeX 4-byte selector allow-list.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The MetaLeX relayer verification output reports ok equal to true, disabled_by_default_ok equal to true, metalex_selector_allowlist_ok equal to true, disallowed_selector_rejected_ok equal to true, gasless_wrapper_preserved_ok equal to true, and evm_broadcast_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-metalex-relay returning single-line JSON {ok, disabled_by_default_ok, metalex_selector_allowlist_ok, disallowed_selector_rejected_ok, gasless_wrapper_preserved_ok, evm_broadcast_ok} (exit 0 iff ok===true). Supersedes obsolete parked pebble arc-2f0; build directly on arc-1c5's RelayConfig, allowed_selectors(), and evm_by_chain in crates/daemon/src/relay.rs with zero new crates and zero duplicate flags (do NOT add --gasless-shield-wrapper; reuse existing --gasless-wrapper and GASLESS_SHIELD_SELECTOR '0x6e53fbcb' already landed by arc-1c5): (1) Add repeatable --metalex-target <0xaddr> CLI flag in crates/daemon/src/lib.rs and main.rs stored as RelayConfig.metalex_targets: Vec<String> (defaulting when empty to CyberAgreementRegistry 0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134). (2) Add POST /relay/metalex in crates/daemon/src/server.rs and crates/daemon/src/relay.rs, gated strictly behind AppState.relayer_enabled (returning server.rs::relayer_disabled() 404 relayer_disabled when --enable-relayer is absent per AC-009) and excluded from serve_static SPA fallback. (3) Enforce a single MetaLeX allow-list helper validating configured metalex_targets and the exact 6 canonical 4-byte MetaLeX selectors (CyberAgreementRegistry signContractFor and voidContractFor, LeXscroW execute 0x61461954 and depositTokensWithPermit, RicardianTripler adoptBORGParticipationAgreementWithSignature, Gnosis Safe execTransaction 0x6a761202), failing closed with 400 INVALID_TARGET on unlisted targets and 400 INVALID_DATA on unknown selectors, and reusing RelayShared::evm_by_chain (EvmBroadcast) for real JSON-RPC eth_sendTransaction broadcast and GET /status/:txHash receipt polling when --evm-rpc-url is set. (4) Add --verify-metalex-relay to scripts/test.mjs (excluded from default sweep) exercising cargo test plus live HTTP against compiled armada-daemon (with and without --enable-relayer, verifying existing --gasless-wrapper still works on POST /relay, and live broadcast against a real JSON-RPC peer or anvil). Keep --verify-interface-relayer, --verify-interface-relayer-multichain, --verify-stage1-unified, and npm run check green. Use scripts/test.mjs with interpreter node and args ['--verify-metalex-relay'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/relay.rs, crates/daemon/src/server.rs, crates/daemon/src/lib.rs, crates/daemon/src/main.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing relayer and calldata vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed metalex_targets to RelayConfig and POST /relay/metalex handler reusing evm_by_chain.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Preserve AC-009 disabled-by-default and fail-closed MetaLeX target and selector allow-listing.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate chain_id, repeatable --metalex-target allow-list, and 4-byte MetaLeX selector at the HTTP boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test (forbid(unsafe_code)) and npm run build green with zero new crates.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-metalex-relay, --verify-interface-relayer-multichain, and npm run check pass.",
+  "restatement": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2."
+    }
+  ],
+  "goal": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2.",
+  "acceptance_criteria": [
+    "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a relayer X1 validates a calldata X2 then the relayer X1 relays the calldata X2. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "disabled_by_default_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "metalex_selector_allowlist_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "disallowed_selector_rejected_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "gasless_wrapper_preserved_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "evm_broadcast_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-metalex-relay"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing relayer and calldata vocabulary."
+    },
+    {
+      "acceptance": "Add typed metalex_targets to RelayConfig and POST /relay/metalex handler reusing evm_by_chain.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Preserve AC-009 disabled-by-default and fail-closed MetaLeX target and selector allow-listing.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate chain_id, repeatable --metalex-target allow-list, and 4-byte MetaLeX selector at the HTTP boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test (forbid(unsafe_code)) and npm run build green with zero new crates.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-metalex-relay, --verify-interface-relayer-multichain, and npm run check pass.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-009",
+    "AC-038"
+  ]
+}
