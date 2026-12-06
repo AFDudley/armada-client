@@ -145,42 +145,46 @@ fn guarded_logger_init_bytecode(guard_selector: [u8; 4], topic0: B256) -> Vec<u8
 }
 
 /// Hand-assembled EVM init code for a contract that, on ANY calldata
-/// shaped `[topic1_word(32)][topic2_word(32)][data...]`, emits a real
-/// `LOG3(topic0, topic1, topic2, data)` — `data` is everything after the
-/// first 64 bytes. Used to drive a real `MessageReceived`-shaped log
-/// (`caller`/`nonce` indexed, matching the real Circle ABI).
+/// shaped `[topic1_word(32)][topic2_word(32)][topic3_word(32)][data...]`,
+/// emits a real `LOG4(topic0, topic1, topic2, topic3, data)` — `data` is
+/// everything after the first 96 bytes. Used to drive a real CCTP V2
+/// `MessageReceived`-shaped log (`caller`/`nonce`/
+/// `finalityThresholdExecuted` indexed, matching the real Circle V2 ABI).
 ///
-/// Runtime: `PUSH1 0x40 CALLDATASIZE SUB PUSH1 0x40 PUSH1 0 CALLDATACOPY
-/// PUSH1 0x20 CALLDATALOAD PUSH1 0 CALLDATALOAD PUSH32 <topic0> PUSH1 0x40
-/// CALLDATASIZE SUB PUSH1 0 LOG3 STOP`.
-fn logger3_init_bytecode(topic0: B256) -> Vec<u8> {
+/// Runtime: `PUSH1 0x60 CALLDATASIZE SUB PUSH1 0x60 PUSH1 0 CALLDATACOPY
+/// PUSH1 0x40 CALLDATALOAD PUSH1 0x20 CALLDATALOAD PUSH1 0 CALLDATALOAD
+/// PUSH32 <topic0> PUSH1 0x60 CALLDATASIZE SUB PUSH1 0 LOG4 STOP`.
+fn logger4_init_bytecode(topic0: B256) -> Vec<u8> {
     let mut runtime: Vec<u8> = Vec::new();
     runtime.push(0x60);
-    runtime.push(0x40); // PUSH1 0x40
+    runtime.push(0x60); // PUSH1 0x60
     runtime.push(0x36); // CALLDATASIZE
-    runtime.push(0x03); // SUB -> len = calldatasize - 0x40
+    runtime.push(0x03); // SUB -> len = calldatasize - 0x60
     runtime.push(0x60);
-    runtime.push(0x40); // PUSH1 0x40 (offset)
+    runtime.push(0x60); // PUSH1 0x60 (offset)
     runtime.push(0x60);
     runtime.push(0x00); // PUSH1 0 (destOffset)
-    runtime.push(0x37); // CALLDATACOPY(destOffset=0, offset=0x40, length)
+    runtime.push(0x37); // CALLDATACOPY(destOffset=0, offset=0x60, length)
+    runtime.push(0x60);
+    runtime.push(0x40); // PUSH1 0x40
+    runtime.push(0x35); // CALLDATALOAD -> topic4 candidate (finalityThresholdExecuted)
     runtime.push(0x60);
     runtime.push(0x20); // PUSH1 0x20
-    runtime.push(0x35); // CALLDATALOAD -> topic2 candidate (nonce)
+    runtime.push(0x35); // CALLDATALOAD -> topic3 candidate (nonce)
     runtime.push(0x60);
     runtime.push(0x00); // PUSH1 0
-    runtime.push(0x35); // CALLDATALOAD -> topic3 candidate (caller)
+    runtime.push(0x35); // CALLDATALOAD -> topic2 candidate (caller)
     runtime.push(0x7f); // PUSH32 topic0 (topic1)
     runtime.extend_from_slice(topic0.as_slice());
     runtime.push(0x60);
-    runtime.push(0x40); // PUSH1 0x40
+    runtime.push(0x60); // PUSH1 0x60
     runtime.push(0x36); // CALLDATASIZE
     runtime.push(0x03); // SUB -> size
     runtime.push(0x60);
     runtime.push(0x00); // PUSH1 0 (offset)
-    runtime.push(0xa3); // LOG3
+    runtime.push(0xa4); // LOG4
     runtime.push(0x00); // STOP
-    assert_eq!(runtime.len(), 56, "logger3 runtime must be exactly 56 bytes");
+    assert_eq!(runtime.len(), 59, "logger4 runtime must be exactly 59 bytes");
 
     let runtime_len = u8::try_from(runtime.len()).expect("fits in one byte");
     let init_len: u8 = 11;
@@ -219,8 +223,8 @@ fn deploy_plain_logger(client: &HubCustodianRpcClient, deployer: Address, topic0
     client.deploy_raw(deployer, &init).expect("deploy plain logger")
 }
 
-fn deploy_logger3(client: &HubCustodianRpcClient, deployer: Address, topic0: B256) -> Address {
-    client.deploy_raw(deployer, &logger3_init_bytecode(topic0)).expect("deploy logger3")
+fn deploy_logger4(client: &HubCustodianRpcClient, deployer: Address, topic0: B256) -> Address {
+    client.deploy_raw(deployer, &logger4_init_bytecode(topic0)).expect("deploy logger4")
 }
 
 struct Daemon {
@@ -335,26 +339,33 @@ fn abi_encode_bytes(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A real CCTP message (`Message.sol`'s packed header +
-/// `BurnMessage.sol`'s packed body) — see `cctp.rs`'s own doc comment for
-/// the ground truth these byte offsets come from.
-fn build_cctp_message(source_domain: u32, destination_domain: u32, nonce: u64, amount: u64) -> Vec<u8> {
+/// A real CCTP V2 message (`MessageV2.sol`'s packed 148-byte header +
+/// `BurnMessageV2.sol`'s packed burn body) — see `cctp.rs`'s own doc
+/// comment for the ground truth these byte offsets come from. `nonce` is
+/// a real `bytes32` (V2, not V1's `uint64`); `fee_executed` is embedded
+/// as a genuine non-zero on-chain fact, never hardcoded.
+fn build_cctp_message_v2(source_domain: u32, destination_domain: u32, nonce: B256, amount: u64, fee_executed: u64) -> Vec<u8> {
     let mut body = Vec::new();
-    body.extend_from_slice(&1u32.to_be_bytes()); // BurnMessage version
+    body.extend_from_slice(&1u32.to_be_bytes()); // BurnMessageV2 version
     body.extend_from_slice(&[0xc0; 32]); // burnToken
     body.extend_from_slice(&[0xd0; 32]); // mintRecipient
     body.extend_from_slice(&U256::from(amount).to_be_bytes::<32>()); // amount
     body.extend_from_slice(&[0xe0; 32]); // messageSender
-    assert_eq!(body.len(), 132);
+    body.extend_from_slice(&U256::ZERO.to_be_bytes::<32>()); // maxFee
+    body.extend_from_slice(&U256::from(fee_executed).to_be_bytes::<32>()); // feeExecuted
+    body.extend_from_slice(&U256::ZERO.to_be_bytes::<32>()); // expirationBlock
+    assert_eq!(body.len(), 228);
 
     let mut message = Vec::new();
     message.extend_from_slice(&1u32.to_be_bytes()); // version
     message.extend_from_slice(&source_domain.to_be_bytes());
     message.extend_from_slice(&destination_domain.to_be_bytes());
-    message.extend_from_slice(&nonce.to_be_bytes());
+    message.extend_from_slice(nonce.as_slice());
     message.extend_from_slice(&[0xaa; 32]); // sender
     message.extend_from_slice(&[0xbb; 32]); // recipient
     message.extend_from_slice(&[0u8; 32]); // destinationCaller
+    message.extend_from_slice(&3000u32.to_be_bytes()); // minFinalityThreshold
+    message.extend_from_slice(&2000u32.to_be_bytes()); // finalityThresholdExecuted
     message.extend_from_slice(&body);
     message
 }
@@ -429,11 +440,14 @@ fn real_anvil_stale_challenge_triggers_a_real_mined_checkpoint_broadcast() {
     assert_eq!(&input[0..4], &checkpoint_selector(), "mined calldata must start with the real checkpoint() selector");
 }
 
-/// `cctp_delivery_observed_ok`: a real `MessageSent` on one real anvil
-/// chain (source domain) and a real `MessageReceived` on a SECOND,
-/// independent real anvil chain (destination domain) — correlated purely
-/// via their real on-chain `(sourceDomain, nonce)` — produce a real
-/// `delivered` answer from `GET /cctp-status/:messageHash`.
+/// `cctp_v2_two_chain_anvil_ok`: a real CCTP V2 `MessageSent` on one real
+/// anvil chain (source domain) and a real V2 `MessageReceived` on a
+/// SECOND, independent real anvil chain (destination domain) —
+/// correlated purely via their real on-chain `(sourceDomain, bytes32
+/// nonce)` — produce a real `delivered` answer from
+/// `GET /cctp-status/:messageHash`, with the exact real `destTxHash`,
+/// the real decoded `amount`, AND a real non-zero `feeExecuted` (never
+/// the V1-era hardcoded `0`).
 #[test]
 fn real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_status() {
     let source_chain = Anvil::spawn();
@@ -442,7 +456,7 @@ fn real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_stat
     let dest_deployer = dest_chain.accounts[0];
 
     let message_transmitter_source = deploy_plain_logger(&source_chain.client, source_deployer, message_sent_topic0());
-    let message_transmitter_dest = deploy_logger3(&dest_chain.client, dest_deployer, message_received_topic0());
+    let message_transmitter_dest = deploy_logger4(&dest_chain.client, dest_deployer, message_received_topic0());
 
     let db = scratch_db("cctp-delivery");
     let daemon = spawn_daemon_args(&[
@@ -475,9 +489,10 @@ fn real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_stat
 
     let source_domain: u32 = 3;
     let destination_domain: u32 = 9;
-    let nonce: u64 = 42;
+    let nonce = B256::from(U256::from(42u64).to_be_bytes::<32>());
     let amount: u64 = 777_000;
-    let message = build_cctp_message(source_domain, destination_domain, nonce, amount);
+    let fee_executed: u64 = 1_500;
+    let message = build_cctp_message_v2(source_domain, destination_domain, nonce, amount, fee_executed);
     let message_hash = keccak256(&message);
 
     // Real `MessageSent(bytes message)` on the source chain.
@@ -500,23 +515,26 @@ fn real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_stat
         "cctp-status to honestly report pending before the destination MessageReceived lands",
     );
 
-    // Real `MessageReceived(address indexed caller, uint32 sourceDomain,
-    // uint64 indexed nonce, bytes32 sender, bytes messageBody)` on the
-    // SECOND, independent real anvil chain — calldata shaped
-    // `[caller(32)][nonce(32)][sourceDomain(32)][sender(32)][messageBody
-    // offset(32)][messageBody length(32)][messageBody bytes]` for
-    // `logger3_init_bytecode` to emit as a real `LOG3`.
+    // Real CCTP V2 `MessageReceived(address indexed caller, uint32
+    // sourceDomain, bytes32 indexed nonce, bytes32 sender, uint32 indexed
+    // finalityThresholdExecuted, bytes messageBody)` on the SECOND,
+    // independent real anvil chain — calldata shaped
+    // `[caller(32)][nonce(32)][finalityThresholdExecuted(32)]
+    // [sourceDomain(32)][sender(32)][messageBody offset(32)][messageBody
+    // length(32)][messageBody bytes]` for `logger4_init_bytecode` to emit
+    // as a real `LOG4`.
     let mut received_calldata = Vec::new();
     received_calldata.extend_from_slice(&{
         let mut caller = [0u8; 32];
         caller[12..32].copy_from_slice(dest_deployer.as_slice());
         caller
     });
-    received_calldata.extend_from_slice(&U256::from(nonce).to_be_bytes::<32>());
+    received_calldata.extend_from_slice(nonce.as_slice());
+    received_calldata.extend_from_slice(&U256::from(2000u64).to_be_bytes::<32>()); // finalityThresholdExecuted
     received_calldata.extend_from_slice(&U256::from(source_domain).to_be_bytes::<32>());
-    received_calldata.extend_from_slice(&[0xaa; 32]); // sender (matches build_cctp_message's sender)
-    let message_body = &message[116..];
-    received_calldata.extend_from_slice(&U256::from(0x60u64).to_be_bytes::<32>()); // messageBody offset
+    received_calldata.extend_from_slice(&[0xaa; 32]); // sender (matches build_cctp_message_v2's sender)
+    let message_body = &message[148..];
+    received_calldata.extend_from_slice(&U256::from(0xa0u64).to_be_bytes::<32>()); // messageBody offset
     received_calldata.extend_from_slice(&U256::from(message_body.len() as u64).to_be_bytes::<32>());
     received_calldata.extend_from_slice(message_body);
     let pad = (32 - (message_body.len() % 32)) % 32;
@@ -538,10 +556,12 @@ fn real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_stat
             cctp_status["status"] == "delivered"
         },
         Duration::from_secs(10),
-        "a real cross-chain CCTP delivery to be observed and reported as delivered",
+        "a real cross-chain CCTP V2 delivery to be observed and reported as delivered",
     );
 
     assert_eq!(cctp_status["amount"], amount.to_string());
+    assert_eq!(cctp_status["feeExecuted"], fee_executed.to_string(), "feeExecuted must be the REAL decoded BurnMessageV2 value, never a hardcoded 0");
+    assert_ne!(cctp_status["feeExecuted"], "0", "feeExecuted must be genuinely non-zero, never the V1-era hardcoded placeholder");
     let reported_dest_tx_hash: B256 = cctp_status["destTxHash"].as_str().expect("destTxHash is a string").parse().expect("valid tx hash");
     assert_eq!(reported_dest_tx_hash, dest_tx_hash, "reported destTxHash must be the REAL destination-chain MessageReceived transaction");
 }

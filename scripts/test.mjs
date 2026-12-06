@@ -4649,6 +4649,58 @@ function runVerifyWatchtowerCctpCbc() {
   })();
 }
 
+// Pebble arc-e27: the CCTP V2 (MessageV2/BurnMessageV2/V2
+// MessageReceived) behavior oracle (`scripts/test.mjs
+// --verify-cctp-v2-cbc`) this pebble's spec names directly.
+// `cctp_v2_header_ok` and `cctp_v2_fee_executed_ok` are each a SPECIFIC
+// `crates/daemon/src/cctp.rs` unit test run by name via
+// `runDaemonUnitTestFilter` — the real 148-byte `MessageV2` header decode
+// (every field including the `bytes32` nonce and both finality fields)
+// and the real `BurnMessageV2` `feeExecuted` extraction (a genuine
+// non-zero value, never the V1-era hardcoded `0`), never a bare "did
+// cargo test exit 0" proxy. `cctp_v2_two_chain_anvil_ok` is the SAME
+// real two-independent-`anvil`-chain acceptance
+// `--verify-watchtower-cctp-cbc`'s own `cctp_delivery_observed_ok` runs
+// (`crates/daemon/tests/watchtower_cctp_anvil.rs`'s
+// `real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_status`),
+// now asserting the real V2 layout end to end: pending -> delivered with
+// exact destTxHash, amount, and non-zero feeExecuted.
+function runVerifyCctpV2Cbc() {
+  return (async () => {
+    const cwd = process.cwd();
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    const cctp_v2_header_ok = runDaemonUnitTestFilter(
+      cwd,
+      daemon_built_ok,
+      "cctp::tests::parses_the_real_148_byte_message_v2_header_including_bytes32_nonce_and_finality_fields",
+    );
+    const cctp_v2_fee_executed_ok = runDaemonUnitTestFilter(
+      cwd,
+      daemon_built_ok,
+      "cctp::tests::burn_message_v2_amounts_extracts_real_amount_and_a_real_nonzero_fee_executed",
+    );
+    const cctp_v2_two_chain_anvil_ok = runWatchtowerCctpAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_status",
+    );
+
+    const ok = daemon_built_ok && cctp_v2_header_ok && cctp_v2_fee_executed_ok && cctp_v2_two_chain_anvil_ok;
+
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        cctp_v2_header_ok,
+        cctp_v2_fee_executed_ok,
+        cctp_v2_two_chain_anvil_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
+
 function runVerifyEvmPoller() {
   return (async () => {
     const cwd = process.cwd();
@@ -7028,6 +7080,12 @@ if (args.includes("--verify-watchtower-cctp-cbc")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-cctp-v2-cbc")) {
+  runVerifyCctpV2Cbc().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 
 if (
   !args.includes("--verify-config") &&
@@ -7066,7 +7124,8 @@ if (
   !args.includes("--verify-relayer-cbc") &&
   !args.includes("--verify-poller-cbc") &&
   !args.includes("--verify-health-status-cbc") &&
-  !args.includes("--verify-watchtower-cctp-cbc")
+  !args.includes("--verify-watchtower-cctp-cbc") &&
+  !args.includes("--verify-cctp-v2-cbc")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
