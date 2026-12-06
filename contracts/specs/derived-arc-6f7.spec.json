@@ -1,0 +1,101 @@
+{
+  "id": "derived-arc-6f7",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry checks a manifest.\nWhat holds now? Describe the current, observed state. Eight sentences in the domain glossary covering rust-watcher, block-progress, hub-custodian, core-model, and translation-validation use nouns or verbs absent from the user lexicon, and APE parsing refuses them during intake refinement.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The LKB verification output reports ok equal to true, glossary_lexicon_closed equal to true, and missing_lexicon_terms equal to 0 as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-lkb returning single-line JSON {ok:true, glossary_lexicon_closed:true, missing_lexicon_terms:0} (exit 0) and running inside the default npm run check sweep (never excluded). (1) Add every noun and transitive verb referenced by .exophial/lkb/glossary.txt that is missing from .exophial/lkb/lexicon.ulex: nouns lean-core, lean-proof, hub-custodian, shield, stratum, parent-hash; transitive verbs emit/emits/emitted, consume/consumes/consumed, yield/yields/yielded, glue/glues/glued, track/tracks/tracked, monitor/monitors/monitored, load/loads/loaded. (2) Strengthen verifyLkb() in scripts/test.mjs so it parses every SVO sentence in .exophial/lkb/glossary.txt, extracts its subject noun, verb, and object noun, and fails closed if any noun or verb is undeclared in .exophial/lkb/lexicon.ulex, and expose --verify-lkb returning JSON {ok, glossary_lexicon_closed, missing_lexicon_terms} while keeping verifyLkb() active in default npm run check. Use scripts/test.mjs with interpreter node and args ['--verify-lkb'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) .exophial/lkb/lexicon.ulex, .exophial/lkb/glossary.txt, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Declare all missing glossary nouns and verbs in .exophial/lkb/lexicon.ulex so every glossary sentence parses in APE.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Declare closed noun_sg/noun_pl and tv_finsg/tv_infpl/tv_pp lexicon entries covering all glossary domain types.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No invariant IR record modified; closes stratum_0/stratum_1 vocabulary closure.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No HTTP or config boundary modified.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No TypeScript or Rust compiler changes required.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-lkb reports missing_lexicon_terms=0 and npm run check passes.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 checks a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 checks a manifest."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 checks a manifest.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 checks a manifest. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 checks a manifest. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 checks a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 checks a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "glossary_lexicon_closed",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "missing_lexicon_terms",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 60,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-lkb"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "acceptance": "Declare all missing glossary nouns and verbs in .exophial/lkb/lexicon.ulex so every glossary sentence parses in APE.",
+      "form": "work",
+      "phase": "stratum_0"
+    },
+    {
+      "acceptance": "Declare closed noun_sg/noun_pl and tv_finsg/tv_infpl/tv_pp lexicon entries covering all glossary domain types.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_2",
+      "reason": "No invariant IR record modified; closes stratum_0/stratum_1 vocabulary closure."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_3",
+      "reason": "No HTTP or config boundary modified."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_5",
+      "reason": "No TypeScript or Rust compiler changes required."
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-lkb reports missing_lexicon_terms=0 and npm run check passes.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-030"
+  ]
+}
