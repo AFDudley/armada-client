@@ -1,0 +1,116 @@
+{
+  "id": "derived-arc-7fe",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon validates a manifest then the daemon persists a block-progress.\nWhat holds now? Describe the current, observed state. The daemon poller does not index configured client chains, leaves stale pool events behind after a parent-hash reorg, can record partial block progress without matching watchtower responses on crash, and reports zero lag and stale block heights on /health.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The live EVM poller and health verification output reports ok equal to true, atomic_reorg_cascade_ok equal to true, multichain_poller_ok equal to true, typed_events_ok equal to true, and honest_health_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-poller-cbc returning single-line JSON {ok, atomic_reorg_cascade_ok, multichain_poller_ok, typed_events_ok, honest_health_ok} (exit 0 iff ok===true) with timeout_seconds 180 and included in the default npm run check sweep (NEVER excluded from default sweep). Zero new Cargo crates (offline Nix cargoVendor), preserve #![forbid(unsafe_code)]. (1) Replace untyped serde_json::Value variants in DecodedPoolLog with closed typed Rust structs (ShieldEvent, TransactEvent, NullifierEvent, UnshieldEvent) and compute event TOPIC0 hashes from canonical ABI signature strings via keccak256 (verified against compiled artifacts in packages/contracts/abi/, zero hand-pasted byte tables). (2) Anchor pool_event and watchtower_response to block_progress via foreign keys with ON DELETE CASCADE (AC-007) and execute each polled block chunk (block_progress parent_hash reorg check/rollback + pool_event + chain_sync + indexed_event + watchtower_response) in ONE atomic SQLite IMMEDIATE transaction (deleting split multi-connection writes in persist_polled_chunk). (3) Extend the background poller in lib.rs to poll configured --client-chain RPCs alongside the hub chain, recording per-chain chain_sync height. (4) Make GET /health honest in server.rs: compute hub and client lastProcessedBlock strictly from chain_sync, lagBlocks = chainHead.saturating_sub(lastProcessedBlock), status degraded/stale when RPC fails or lag exceeds threshold, and pendingCount strictly from in-flight unconfirmed relayed txs. (5) Verify against real live anvil instances (AC-010, zero mock_rpc acceptance) in crates/daemon/tests/poller_cbc_anvil.rs and scripts/test.mjs --verify-poller-cbc. Use scripts/test.mjs with interpreter node and args ['--verify-poller-cbc'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/watcher.rs, crates/daemon/src/server.rs, crates/daemon/src/lib.rs, crates/daemon/tests/poller_cbc_anvil.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing daemon, manifest, and block-progress vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Replace untyped serde_json::Value DecodedPoolLog blobs and hand-pasted topic tables with closed typed event structs and canonical ABI topic derivation.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-007, AC-008, and AC-030 atomic ON DELETE CASCADE reorg rollback, multi-chain polling, and honest /health.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate polled block headers, parent hashes, and event logs strictly at the RPC boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile Rust workspace under #![forbid(unsafe_code)] and pass cargo test and npm run build.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run scripts/test.mjs --verify-poller-cbc against real live anvil chains inside the standing npm run check gate with zero excluded checks.",
+  "restatement": "If a daemon X1 validates a manifest then the daemon X1 persists a block-progress.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon X1 validates a manifest then the daemon X1 persists a block-progress."
+    }
+  ],
+  "goal": "If a daemon X1 validates a manifest then the daemon X1 persists a block-progress.",
+  "acceptance_criteria": [
+    "If a daemon X1 validates a manifest then the daemon X1 persists a block-progress. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon X1 validates a manifest then the daemon X1 persists a block-progress. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon X1 validates a manifest then the daemon X1 persists a block-progress. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon X1 validates a manifest then the daemon X1 persists a block-progress. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "atomic_reorg_cascade_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "multichain_poller_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "typed_events_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "honest_health_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-poller-cbc"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing daemon, manifest, and block-progress vocabulary."
+    },
+    {
+      "acceptance": "Replace untyped serde_json::Value DecodedPoolLog blobs and hand-pasted topic tables with closed typed event structs and canonical ABI topic derivation.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-007, AC-008, and AC-030 atomic ON DELETE CASCADE reorg rollback, multi-chain polling, and honest /health.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate polled block headers, parent hashes, and event logs strictly at the RPC boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile Rust workspace under #![forbid(unsafe_code)] and pass cargo test and npm run build.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run scripts/test.mjs --verify-poller-cbc against real live anvil chains inside the standing npm run check gate with zero excluded checks.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-007",
+    "AC-008",
+    "AC-010",
+    "AC-030"
+  ]
+}
