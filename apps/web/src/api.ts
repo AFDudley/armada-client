@@ -350,6 +350,40 @@ export async function fundFromPool(
   return postJson<FundFromPoolResponse>(baseUrl, "/metalex/fund-from-pool", request, [200, 422]);
 }
 
+/**
+ * `POST /metalex/fund-from-nitro` (M7, pebble arc-622d): the
+ * HubCustodian standing-inventory Nitro-hub funding route —
+ * `crates/daemon/src/metalex_nitro.rs`'s co-signed off-chain channel
+ * update (AC-031), real FROST-signed `HubCustodian.execute` payout, and
+ * AC-038 provenance, reused verbatim from `fundFromPool`'s own
+ * `ArmadaNitroHub` source. `channel_update_signature_hex` (the hub
+ * delegate's own signature) and the `execute_signature_*` FROST
+ * `GroupSignature` components are produced OUT-OF-BAND by the armada-nitro
+ * hub's own committee — this browser panel never derives or holds that
+ * key material, only passes whatever the operator supplies straight
+ * through to the daemon, which re-verifies every one of them itself.
+ */
+export type FundFromNitroResponse =
+  | { accepted: true; address: string; channel_update_verified: boolean; payout_status: boolean; nonce_hex: string }
+  | { accepted: false; rejection: string };
+
+export async function fundFromNitro(
+  baseUrl: string,
+  request: {
+    chain_id: number;
+    target_address: string;
+    channel_id_hex: string;
+    amount_hex: string;
+    channel_update_digest_hex: string;
+    channel_update_signature_hex: string;
+    execute_signature_commitment_x_hex: string;
+    execute_signature_commitment_y_hex: string;
+    execute_signature_z_hex: string;
+  }
+): Promise<FundFromNitroResponse> {
+  return postJson<FundFromNitroResponse>(baseUrl, "/metalex/fund-from-nitro", request, [200, 422]);
+}
+
 /** `POST /metalex/return-to-pool` (AC-038 outbound half) — a `"0zk..."`-prefixed `destination` shields gaslessly back to the pool. */
 export async function returnToPool(
   baseUrl: string,

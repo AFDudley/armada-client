@@ -22,6 +22,7 @@ import {
   getMetalexEngagements,
   signAndRelayMetalexAgreement,
   fundFromPool,
+  fundFromNitro,
   returnToPool,
   submitEoi,
   recallEoi,
@@ -285,17 +286,42 @@ class App {
   }
 
   /**
-   * MetaLeX Act 2 (cyberRAISE, pebble arc-da3): funds the engagement's
-   * derived clean address ("0xClean_3" in the pebble statement) from the
-   * configured `PrivacyPool` — the daemon refuses unless a real inbound
-   * ERC-20 `Transfer` log confirms the pool as the EXCLUSIVE source
-   * (AC-038 inbound provenance), never a client-claimed amount.
+   * MetaLeX Act 2 (cyberRAISE, pebble arc-da3; M7/arc-622d adds the
+   * "Fund via Nitro Hub" source): funds the engagement's derived clean
+   * address ("0xClean_3" in the pebble statement) either from the
+   * configured `PrivacyPool` (the daemon refuses unless a real inbound
+   * ERC-20 `Transfer` log confirms the pool as the EXCLUSIVE source —
+   * AC-038 inbound provenance, never a client-claimed amount) or from the
+   * armada-nitro `HubCustodian`'s own standing inventory
+   * (`POST /metalex/fund-from-nitro`): a co-signed off-chain channel
+   * update (AC-031) plus a real FROST-signed `HubCustodian.execute`
+   * payout, both re-verified daemon-side — this panel only ever passes
+   * the operator-supplied hub-delegate/FROST signature fields straight
+   * through, never deriving or holding that key material itself.
    */
   async cyberraiseFundFromPool(): Promise<void> {
     const output = requireElement<HTMLElement>("cyberraise-output");
     try {
       const chain_id = requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id"));
       const target_address = requireElement<HTMLInputElement>("cyberraise-clean-address").value;
+      const source = requireElement<HTMLSelectElement>("cyberraise-funding-source").value;
+      if (source === "armada_nitro_hub") {
+        const response = await fundFromNitro(this.baseUrl(), {
+          chain_id,
+          target_address,
+          channel_id_hex: requireElement<HTMLInputElement>("cyberraise-nitro-channel-id").value,
+          amount_hex: requireElement<HTMLInputElement>("cyberraise-nitro-amount-hex").value,
+          channel_update_digest_hex: requireElement<HTMLInputElement>("cyberraise-nitro-channel-update-digest").value,
+          channel_update_signature_hex: requireElement<HTMLInputElement>("cyberraise-nitro-channel-update-signature").value,
+          execute_signature_commitment_x_hex: requireElement<HTMLInputElement>("cyberraise-nitro-execute-commitment-x").value,
+          execute_signature_commitment_y_hex: requireElement<HTMLInputElement>("cyberraise-nitro-execute-commitment-y").value,
+          execute_signature_z_hex: requireElement<HTMLInputElement>("cyberraise-nitro-execute-z").value,
+        });
+        output.textContent = response.accepted
+          ? `funded via Nitro Hub: address=${response.address} channelUpdateVerified=${String(response.channel_update_verified)} payoutStatus=${String(response.payout_status)}`
+          : `rejected: ${response.rejection}`;
+        return;
+      }
       const response = await fundFromPool(this.baseUrl(), { chain_id, target_address, source: "privacy_pool" });
       output.textContent = response.accepted
         ? `funded: address=${response.address} source=${response.source}`

@@ -4577,6 +4577,229 @@ function runVerifyMetalexCyberraise() {
   })();
 }
 
+// Pebble arc-622d (M7): proves the MetaLeX HubCustodian standing-inventory
+// Nitro-hub funding HTTP surface — `POST /metalex/fund-from-nitro` —
+// reusing M6's AC-038 provenance checker and HubCustodian.execute/
+// EIP-1271 Shield-settlement plumbing. When `FIXTURENET_MANIFEST` is set
+// this drives `scripts/metalex-fixturenet-nitro-funding.mjs` LIVE against
+// the real armada-nitro fixturenet (M8), never a toy anvil deployment
+// (supersedes the anvil-fallback pebble arc-034). Inside an isolated
+// CI/gate container with no `FIXTURENET_MANIFEST`, this instead (1)
+// proves that exact live runner fails loud rather than silently falling
+// back to anvil, (2) runs `cargo test --test metalex_nitro` — REAL
+// `armada_crypto::FrostGroup`/`DelegateKey` signing against a real
+// (mocked) TCP JSON-RPC peer, zero anvil contract deployment — confirming
+// channel-update signing, HubCustodian.execute calldata,
+// `AllocationType::Shield` (`== 3`) settlement encoding, and AC-038
+// provenance, and (3) repeats the REACHABLE-without-FROST-key-material
+// rejection paths (no `--hub-custodian` configured, a non-derived
+// target, a channel-update digest that does not match the real
+// recomputed `deposit_binding`) live over HTTP against the COMPILED
+// `armada-daemon` binary wired to a real loopback JSON-RPC server (pure
+// Node `node:http`, zero external npm dependencies) — the real FROST-
+// signed accepted path is `cargo_test_ok`'s own job, mirrored by neither
+// JS oracle below (this repo's FROST signing lives only in
+// `crates/armada-crypto`, never reimplemented in JS).
+function runVerifyMetalexNitroFunding() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    if (process.env.FIXTURENET_MANIFEST) {
+      // Live path: drive the real runner against the real fixturenet and
+      // relay its own verdict straight through — this oracle never
+      // re-derives a second, independent judgment of a live chain result.
+      const r = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-nitro-funding.mjs")], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
+      process.stdout.write(`${r.stdout ?? ""}`);
+      process.stderr.write(`${r.stderr ?? ""}`);
+      process.exit(r.status ?? 1);
+      return;
+    }
+
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    // `scripts/metalex-fixturenet-nitro-funding.mjs` fails loud without a
+    // manifest — run it with `FIXTURENET_MANIFEST` explicitly unset,
+    // regardless of whatever this process's own env carries.
+    const withoutManifestEnv = { ...process.env };
+    delete withoutManifestEnv.FIXTURENET_MANIFEST;
+    const withoutManifest = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-nitro-funding.mjs")], {
+      cwd,
+      encoding: "utf8",
+      env: withoutManifestEnv,
+    });
+    const fixturenet_manifest_required_ok = withoutManifest.status !== 0;
+
+    // `cargo test --test metalex_nitro` — real FROST-signed channel
+    // update + `HubCustodian.execute` calldata + `AllocationType::Shield`
+    // settlement encoding + AC-038 provenance, all against a real
+    // (mocked) TCP JSON-RPC peer, zero anvil contract deployment.
+    const cargo_test_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "metalex_nitro"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    // Compiled-binary-level HTTP checks (never only `cargo test`'s own
+    // harness) — real loopback JSON-RPC + the COMPILED `armada-daemon`
+    // binary, mirroring `runVerifyMetalexFunding`'s own pattern. Every
+    // check below is refused by `crate::metalex_nitro::fund_from_nitro`'s
+    // own fixed-order pipeline BEFORE it ever touches a FROST/delegate
+    // signature, so none of them need real committee key material.
+    let http_no_hub_custodian_ok = false;
+    let http_target_not_derived_ok = false;
+    let http_wrong_binding_ok = false;
+    if (daemon_built_ok) {
+      const http = await import("node:http");
+      const workDir = mkdtempSync(join(tmpdir(), "metalex-nitro-http-"));
+      const SENDER = "0x3333333333333333333333333333333333333333";
+      const CUSTODIAN = "0x00000000000000000000000000000000000ab1de";
+      const USDC = "0x0000000000000000000000000000000000000002";
+      const CHAIN_ID = 31337;
+      const bogusRequest = (targetAddress, channelIdHex, digestHex) => ({
+        chain_id: CHAIN_ID,
+        target_address: targetAddress,
+        channel_id_hex: channelIdHex,
+        amount_hex: "0xf4240",
+        channel_update_digest_hex: digestHex,
+        channel_update_signature_hex: `0x${"00".repeat(65)}`,
+        execute_signature_commitment_x_hex: "0x1",
+        execute_signature_commitment_y_hex: "0x1",
+        execute_signature_z_hex: "0x1",
+      });
+
+      const rpc = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          let result = null;
+          if (body.method === "eth_accounts") result = [SENDER];
+          else if (body.method === "eth_blockNumber") result = "0x2a";
+          else if (body.method === "eth_getCode") result = "0x01";
+          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
+          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          res.end(payload);
+        });
+      });
+
+      let daemonA = null;
+      let daemonB = null;
+      try {
+        await new Promise((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+        const rpcUrl = `http://127.0.0.1:${rpc.address().port}`;
+        const rootSecretHex = `0x${"ab".repeat(32)}`;
+
+        // Daemon A: no `--hub-custodian` at all — a hard `502` before any
+        // chain read, the SAME convention `fund_from_pool`'s own
+        // `ArmadaNitroHub` source already uses.
+        daemonA = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "no-hub.sqlite3"),
+          "--enable-relayer",
+          "--chain-id",
+          String(CHAIN_ID),
+          "--evm-rpc-url",
+          rpcUrl,
+          "--usdc-address",
+          USDC,
+        ]);
+        const e1 = await postJson(daemonA.baseUrl, "/metalex/engagements", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          kind: "ephemeral",
+          index: 1,
+        });
+        const cleanAddress1 = e1.json?.address;
+        const noHubResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/fund-from-nitro",
+          bogusRequest(cleanAddress1, `0x${"11".repeat(32)}`, `0x${"00".repeat(32)}`),
+        );
+        http_no_hub_custodian_ok = noHubResp.status === 502 && noHubResp.json?.code === "NO_HUB_CUSTODIAN_CONFIGURED";
+
+        // Daemon B: `--hub-custodian` configured — `target_not_derived`
+        // and `channel_update_wrong_binding` rejections.
+        daemonB = await spawnStage0DaemonArgs(cwd, [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "with-hub.sqlite3"),
+          "--enable-relayer",
+          "--chain-id",
+          String(CHAIN_ID),
+          "--evm-rpc-url",
+          rpcUrl,
+          "--usdc-address",
+          USDC,
+          "--hub-custodian",
+          CUSTODIAN,
+        ]);
+        const foreignResp = await postJson(
+          daemonB.baseUrl,
+          "/metalex/fund-from-nitro",
+          bogusRequest("0x9999999999999999999999999999999999999999", `0x${"11".repeat(32)}`, `0x${"00".repeat(32)}`),
+        );
+        http_target_not_derived_ok = foreignResp.status === 422 && foreignResp.json?.rejection === "target_not_derived";
+
+        const e2 = await postJson(daemonB.baseUrl, "/metalex/engagements", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          kind: "ephemeral",
+          index: 1,
+        });
+        const cleanAddress2 = e2.json?.address;
+        const wrongBindingResp = await postJson(
+          daemonB.baseUrl,
+          "/metalex/fund-from-nitro",
+          bogusRequest(cleanAddress2, `0x${"22".repeat(32)}`, `0x${"ff".repeat(32)}`),
+        );
+        http_wrong_binding_ok =
+          wrongBindingResp.status === 422 && wrongBindingResp.json?.rejection === "channel_update_wrong_binding";
+      } catch {
+        // A judge never fails open: a mid-sequence failure leaves every
+        // flag above at its honest `false` default.
+      } finally {
+        if (daemonA) await stopStage0Daemon(daemonA.child);
+        if (daemonB) await stopStage0Daemon(daemonB.child);
+        rpc.close();
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const channel_update_signed_ok = cargo_test_ok && http_wrong_binding_ok;
+    const hub_inventory_payout_ok = cargo_test_ok && http_target_not_derived_ok && http_no_hub_custodian_ok;
+    const shield_settlement_ok = cargo_test_ok;
+    const provenance_assertion_ok = cargo_test_ok;
+
+    const ok =
+      fixturenet_manifest_required_ok &&
+      cargo_test_ok &&
+      channel_update_signed_ok &&
+      hub_inventory_payout_ok &&
+      shield_settlement_ok &&
+      provenance_assertion_ok;
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        channel_update_signed_ok,
+        hub_inventory_payout_ok,
+        shield_settlement_ok,
+        provenance_assertion_ok,
+        fixturenet_manifest_required_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 // Pebble arc-465: background EVM log poller for live /v2/quick-sync and
 // autonomous watchtower. Runs `cargo test --test evm_poller` plus live
 // HTTP checks against the compiled `armada-daemon` binary wired to a real
@@ -7599,6 +7822,12 @@ if (args.includes("--verify-metalex-cyberraise")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-metalex-nitro-funding")) {
+  runVerifyMetalexNitroFunding().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("--verify-relayer-cbc")) {
   runVerifyRelayerCbc().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -7683,6 +7912,7 @@ if (
   !args.includes("--verify-metalex-cybersign") &&
   !args.includes("--verify-metalex-funding") &&
   !args.includes("--verify-metalex-cyberraise") &&
+  !args.includes("--verify-metalex-nitro-funding") &&
   !args.includes("--verify-relayer-cbc") &&
   !args.includes("--verify-relayer-fee-cbc") &&
   !args.includes("--verify-poller-cbc") &&

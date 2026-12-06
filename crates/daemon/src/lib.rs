@@ -22,6 +22,7 @@ pub mod json;
 pub mod metalex;
 pub mod metalex_cyberraise;
 pub mod metalex_funding;
+pub mod metalex_nitro;
 pub mod poseidon;
 pub mod relay;
 pub mod routes;

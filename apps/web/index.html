@@ -133,7 +133,28 @@
       <input id="cyberraise-chain-id" type="number" value="31337" min="0" />
       <label for="cyberraise-clean-address">Clean address (0xClean_3, from the engagement above)</label>
       <input id="cyberraise-clean-address" type="text" size="42" />
-      <button id="btn-cyberraise-fund-from-pool" type="button">Fund from pool</button>
+      <label for="cyberraise-funding-source">Funding source</label>
+      <select id="cyberraise-funding-source">
+        <option value="privacy_pool" selected>PrivacyPool (unshield)</option>
+        <option value="armada_nitro_hub">Fund via Nitro Hub (HubCustodian standing inventory)</option>
+      </select>
+      <button id="btn-cyberraise-fund-from-pool" type="button">Fund</button>
+    </div>
+    <div class="steps">
+      <label for="cyberraise-nitro-channel-id">Nitro channel id (bytes32, 0x-hex)</label>
+      <input id="cyberraise-nitro-channel-id" type="text" size="68" value="0x1100000000000000000000000000000000000000000000000000000000000000" />
+      <label for="cyberraise-nitro-amount-hex">Standing-inventory payout amount (0x-hex)</label>
+      <input id="cyberraise-nitro-amount-hex" type="text" value="0xf4240" />
+      <label for="cyberraise-nitro-channel-update-digest">Channel-update digest (bytes32, 0x-hex)</label>
+      <input id="cyberraise-nitro-channel-update-digest" type="text" size="68" />
+      <label for="cyberraise-nitro-channel-update-signature">Hub delegate channel-update signature (65-byte, 0x-hex)</label>
+      <input id="cyberraise-nitro-channel-update-signature" type="text" size="132" />
+      <label for="cyberraise-nitro-execute-commitment-x">Execute GroupSignature commitment X (0x-hex)</label>
+      <input id="cyberraise-nitro-execute-commitment-x" type="text" />
+      <label for="cyberraise-nitro-execute-commitment-y">Execute GroupSignature commitment Y (0x-hex)</label>
+      <input id="cyberraise-nitro-execute-commitment-y" type="text" />
+      <label for="cyberraise-nitro-execute-z">Execute GroupSignature Z (0x-hex)</label>
+      <input id="cyberraise-nitro-execute-z" type="text" />
     </div>
     <div class="steps">
       <label for="cyberraise-round-manager">RoundManager address</label>

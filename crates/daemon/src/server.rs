@@ -151,6 +151,13 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 crate::metalex_funding::fund_from_pool(&state.db_path, &state.relay, state.hub_custodian.as_ref(), &request.body)
             }
         }
+        ("POST", "/metalex/fund-from-nitro") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                crate::metalex_nitro::fund_from_nitro(&state.db_path, &state.relay, state.hub_custodian.as_ref(), &request.body)
+            }
+        }
         ("POST", "/metalex/return-to-pool") => {
             if !state.relayer_enabled {
                 relayer_disabled()

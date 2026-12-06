@@ -75,7 +75,7 @@ fn parse_source(s: &str) -> Option<FundingSource> {
 
 // -- `metalex_funding_event` replay ---------------------------------------
 
-fn encode_funding_event(event: &EngagementEvent) -> serde_json::Value {
+pub(crate) fn encode_funding_event(event: &EngagementEvent) -> serde_json::Value {
     match event {
         EngagementEvent::FundInbound { source } => {
             serde_json::json!({ "type": "fund_inbound", "source": encode_source(*source) })
@@ -142,7 +142,7 @@ fn address_from_topic(topic: Option<&B256>) -> Option<Address> {
 /// "could not verify," never "verified clean"), and EVERY log whose `to
 /// == target` also has `from == expected_source` (one tainted-source log
 /// is enough to refuse the whole claim).
-fn assert_inbound_from(client: &HubCustodianRpcClient, token: Address, target: Address, expected_source: Address) -> Result<(), String> {
+pub(crate) fn assert_inbound_from(client: &HubCustodianRpcClient, token: Address, target: Address, expected_source: Address) -> Result<(), String> {
     let head = client.block_number().map_err(|e| format!("eth_blockNumber: {e}"))?;
     let logs = client
         .get_logs(token, 0, head, Some(&[transfer_event_topic0()]))
@@ -202,7 +202,7 @@ struct FundFromPoolRequest {
     source: String,
 }
 
-fn rejected(rejection: &'static str) -> Response {
+pub(crate) fn rejected(rejection: &'static str) -> Response {
     json_response(422, &serde_json::json!({ "accepted": false, "rejection": rejection }))
 }
 

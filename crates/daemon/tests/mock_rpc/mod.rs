@@ -28,6 +28,14 @@ pub struct MockRpc {
     /// `eth_getBalance`'s configured wei balance, as a `0x`-prefixed hex
     /// quantity — `"0x0"` until `set_balance` is called.
     balance: Arc<Mutex<String>>,
+    /// `eth_getCode`'s configured raw hex return (no `0x` prefix) for
+    /// `eth_getCode` — a non-empty default (`"01"`) so
+    /// `HubCustodianRpcClient::has_code` answers `true` for every test
+    /// that never calls `set_code` itself (mirrors a real node reporting
+    /// a deployed contract at the configured custodian address, the
+    /// common case every existing caller of this mock implicitly
+    /// assumes).
+    code: Arc<Mutex<String>>,
     /// `eth_blockNumber`'s configured chain head, as a `0x`-prefixed hex
     /// quantity — `"0x0"` until `set_block_number` is called.
     block_number: Arc<Mutex<String>>,
@@ -53,14 +61,26 @@ impl MockRpc {
     /// (`"0x1"`/`"0x0"`), `block_number` to the real `blockNumber` hex.
     /// Absent until this is called, so a fresh broadcast's first status
     /// poll sees `null` (pending), exactly a real not-yet-mined
-    /// transaction.
+    /// transaction. `logs` is always present (empty by default) so
+    /// `HubCustodianRpcClient::execute`'s own `parse_receipt` (which
+    /// requires a `logs` array, unlike `get_transaction_receipt_status`'s
+    /// lighter parse) never fails on a receipt this mock produced.
     pub fn set_receipt(&self, tx_hash: &str, confirmed: bool, block_number: u64) {
+        self.set_receipt_with_logs(tx_hash, confirmed, block_number, Vec::new());
+    }
+
+    /// `set_receipt`'s own sibling for a caller that needs the resulting
+    /// receipt to carry specific logs (`HubCustodianRpcClient::execute`'s
+    /// real event-decoding callers) — never a second receipt map.
+    #[allow(dead_code)]
+    pub fn set_receipt_with_logs(&self, tx_hash: &str, confirmed: bool, block_number: u64, logs: Vec<serde_json::Value>) {
         let mut guard = self.receipts.lock().expect("receipts lock");
         guard.insert(
             tx_hash.to_lowercase(),
             serde_json::json!({
                 "status": if confirmed { "0x1" } else { "0x0" },
                 "blockNumber": format!("0x{block_number:x}"),
+                "logs": logs,
             }),
         );
     }
@@ -83,6 +103,13 @@ impl MockRpc {
     #[allow(dead_code)]
     pub fn set_block_number(&self, hex_quantity: &str) {
         *self.block_number.lock().expect("block_number lock") = hex_quantity.to_string();
+    }
+
+    /// `eth_getCode`'s raw hex return (no `0x` prefix) — defaults to a
+    /// non-empty `"01"` (see this field's own doc comment on `MockRpc`).
+    #[allow(dead_code)]
+    pub fn set_code(&self, hex_no_prefix: &str) {
+        *self.code.lock().expect("code lock") = hex_no_prefix.to_string();
     }
 
     /// `eth_getLogs`'s result array.
@@ -117,6 +144,7 @@ pub fn spawn(account: &str) -> MockRpc {
     let receipts: Arc<Mutex<HashMap<String, serde_json::Value>>> = Arc::new(Mutex::new(HashMap::new()));
     let eth_call_result: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let balance: Arc<Mutex<String>> = Arc::new(Mutex::new("0x0".to_string()));
+    let code: Arc<Mutex<String>> = Arc::new(Mutex::new("01".to_string()));
     let block_number: Arc<Mutex<String>> = Arc::new(Mutex::new("0x0".to_string()));
     let logs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
     let last_send_transaction_data: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -124,6 +152,7 @@ pub fn spawn(account: &str) -> MockRpc {
     let receipts_for_thread = Arc::clone(&receipts);
     let eth_call_result_for_thread = Arc::clone(&eth_call_result);
     let balance_for_thread = Arc::clone(&balance);
+    let code_for_thread = Arc::clone(&code);
     let block_number_for_thread = Arc::clone(&block_number);
     let logs_for_thread = Arc::clone(&logs);
     let last_send_transaction_data_for_thread = Arc::clone(&last_send_transaction_data);
@@ -189,6 +218,9 @@ pub fn spawn(account: &str) -> MockRpc {
                 "eth_getLogs" => {
                     serde_json::json!(logs_for_thread.lock().expect("logs lock").clone())
                 }
+                "eth_getCode" => {
+                    serde_json::json!(format!("0x{}", code_for_thread.lock().expect("code lock").clone()))
+                }
                 other => serde_json::json!({ "unsupported_method": other }),
             };
             let response_body = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
@@ -196,5 +228,5 @@ pub fn spawn(account: &str) -> MockRpc {
         }
     });
 
-    MockRpc { base_url, receipts, eth_call_result, balance, block_number, logs, last_send_transaction_data, fail_gas_estimate }
+    MockRpc { base_url, receipts, eth_call_result, balance, code, block_number, logs, last_send_transaction_data, fail_gas_estimate }
 }
