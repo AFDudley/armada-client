@@ -22,6 +22,7 @@ pub mod deposit_binding;
 pub mod hub_custodian;
 pub mod kdf;
 pub mod metalex;
+pub mod metalex_eip712;
 pub mod primitives;
 
 // Re-exported so `crates/daemon`'s HTTP boundary can hex-encode/decode,
@@ -43,4 +44,14 @@ pub use hub_custodian::{
 };
 pub use kdf::{derive_engagement_key, derive_root_secret, derive_wallet_id, KdfError, METALEX_ENGAGEMENT_KEY_LEN};
 pub use metalex::{derive_persona_signing_key, MetalexError, PersonaSigningKey};
+pub use metalex_eip712::{
+    cyber_agreement_registry_domain_separator, eip712_domain_separator, eip712_domain_typehash, officer_signature_digest,
+    permit_digest, permit_struct_hash, permit_typehash, ricardian_tripler_adoption_digest, safe_domain_separator,
+    safe_domain_typehash, safe_tx_digest, safe_tx_struct_hash, safe_tx_typehash, shield_intent_digest,
+    shield_intent_domain_separator, shield_intent_struct_hash, shield_intent_typehash, signature_data_digest,
+    signature_data_struct_hash, signature_data_typehash, void_signature_data_digest, void_signature_data_struct_hash,
+    void_signature_data_typehash, Permit, SafeTx, SignatureData, ShieldIntentV1, VoidSignatureData,
+    ARMADA_GASLESS_SHIELD_NAME, ARMADA_GASLESS_SHIELD_VERSION, CYBER_AGREEMENT_REGISTRY_NAME,
+    CYBER_AGREEMENT_REGISTRY_VERSION,
+};
 pub use primitives::{anti_phish_checksum, hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, sha256};

@@ -1813,6 +1813,207 @@ function runVerifyMetalexKeys() {
   process.exit(ok ? 0 : 1);
 }
 
+// pebble arc-a42 (M3): MetaLeX EIP-712 typed-data digest builders
+// (`crates/armada-crypto/src/metalex_eip712.rs`) — CyberAgreementRegistry
+// `SignatureData`/`VoidSignatureData`, dynamic-domain officer signatures,
+// RicardianTripler's raw digest, Gnosis Safe `SafeTx`, EIP-2612 `Permit`,
+// and `ArmadaGaslessShield` `ShieldIntent`. Every flag below is proven two
+// independent ways: (1) the real `cargo test` against the real crate
+// (`check`, mirroring `runVerifyMetalexKeys` above), and (2) this
+// function's OWN from-scratch `cast keccak`/`cast abi-encode` recomputation
+// of each domain typehash/struct typehash against the exact ground-truth
+// hex the pebble pins — never reading the Rust module's source, so a cast
+// parity failure cannot be masked by a bug shared between this oracle and
+// the crate it is checking.
+function runVerifyMetalexDigests() {
+  const cwd = process.cwd();
+  const cryptoManifestPath = join(cwd, "crates/armada-crypto/Cargo.toml");
+  const env = cargoRuntimeEnv();
+
+  function runCargoTest(filter) {
+    const args = ["test", "--manifest-path", cryptoManifestPath];
+    if (filter) args.push(filter);
+    const r = spawnSync("cargo", args, { encoding: "utf8", env });
+    return { ok: r.status === 0, stdout: r.stdout ?? "" };
+  }
+
+  function check(filter, names) {
+    const r = runCargoTest(filter);
+    let ok = r.ok;
+    for (const n of names) {
+      if (!r.stdout.includes(n + " ... ok")) ok = false;
+    }
+    return ok;
+  }
+
+  function castAbiEncode(sig, ...args) {
+    const r = spawnSync("cast", ["abi-encode", sig, ...args], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`cast abi-encode "${sig}" failed: ${r.stderr}`);
+    return r.stdout.trim();
+  }
+
+  function castKeccakHex(hexStr) {
+    const r = spawnSync("cast", ["keccak", hexStr], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`cast keccak "${hexStr}" failed: ${r.stderr}`);
+    return r.stdout.trim();
+  }
+
+  const CYBER_AGREEMENT_REGISTRY = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+  const EIP712_DOMAIN_TYPE =
+    "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)";
+  const SAFE_DOMAIN_TYPE = "EIP712Domain(uint256 chainId,address verifyingContract)";
+  const SIGNATURE_DATA_TYPE =
+    "SignatureData(bytes32 contractId,address signer,string legalContractUri,string[] globalFields,string[] partyFields,string[] globalValues,string[] partyValues)";
+  const VOID_SIGNATURE_DATA_TYPE = "VoidSignatureData(bytes32 contractId,address party)";
+  const PERMIT_TYPE = "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)";
+  const SHIELD_INTENT_TYPE =
+    "ShieldIntent(address owner,address pool,bytes32 commitment,uint256 amount,uint256 nonce,uint256 deadline)";
+  const SAFE_TX_TYPE =
+    "SafeTx(address to,uint256 value,bytes data,uint8 operation,uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,address gasToken,address refundReceiver,uint256 nonce)";
+
+  let castDomainSeparatorMatches;
+  let castSignatureDataTypehashMatches;
+  let castVoidTypehashMatches;
+  let castPermitTypehashMatches;
+  let castShieldIntentTypehashMatches;
+  let castSafeDomainTypehashMatches;
+  let castSafeTxTypehashMatches;
+  try {
+    const domainTypehash = castKeccakUtf8(EIP712_DOMAIN_TYPE);
+    const nameHash = castKeccakUtf8("CyberAgreementRegistry");
+    const versionHash = castKeccakUtf8("1");
+    const domainSeparator = castKeccakHex(
+      castAbiEncode("f(bytes32,bytes32,bytes32,uint256,address)", domainTypehash, nameHash, versionHash, "1", CYBER_AGREEMENT_REGISTRY)
+    );
+    castDomainSeparatorMatches =
+      domainSeparator.toLowerCase() === "0x2449d9cb31bee23a0bc07db884e744da4fdb3d6614e0811a30fb96d3b874a4f4";
+
+    castSignatureDataTypehashMatches =
+      castKeccakUtf8(SIGNATURE_DATA_TYPE).toLowerCase() ===
+      "0xe37d17c3ab7740aee31093101f9d27d139a5c3b35324b266efe5d085d6486f05";
+
+    castVoidTypehashMatches =
+      castKeccakUtf8(VOID_SIGNATURE_DATA_TYPE).toLowerCase() ===
+      "0x1043cbec5fb235e9476e2138b618a5ea2ce04efc2a9811170f42c81b0d72f95d";
+
+    castPermitTypehashMatches =
+      castKeccakUtf8(PERMIT_TYPE).toLowerCase() === "0x6e71edae12b1b97f4d1f60370fef10105fa2faae0126114a169c64845d6126c9";
+
+    castShieldIntentTypehashMatches =
+      castKeccakUtf8(SHIELD_INTENT_TYPE).toLowerCase() ===
+      "0x82fa8937c9926ef549e0276e944e275f9e29b105a9c00da2c05ffa57bb3dc26c";
+
+    castSafeDomainTypehashMatches =
+      castKeccakUtf8(SAFE_DOMAIN_TYPE).toLowerCase() === "0x47e79534a245952e8b16893a336b85a3d9ea9fa8c573f3d803afb92a79469218";
+
+    castSafeTxTypehashMatches =
+      castKeccakUtf8(SAFE_TX_TYPE).toLowerCase() === "0xbb8310d486368db6bd6f849402fdd73ad53d316b5a4b2644ad6efe0f941286d8";
+  } catch {
+    castDomainSeparatorMatches = false;
+    castSignatureDataTypehashMatches = false;
+    castVoidTypehashMatches = false;
+    castPermitTypehashMatches = false;
+    castShieldIntentTypehashMatches = false;
+    castSafeDomainTypehashMatches = false;
+    castSafeTxTypehashMatches = false;
+  }
+
+  let cybersign_domain_separator_ok;
+  let signaturedata_typehash_ok;
+  let void_digest_ok;
+  let permit_and_shield_intent_ok;
+
+  try {
+    cybersign_domain_separator_ok =
+      castDomainSeparatorMatches &&
+      check("metalex_eip712::tests::", [
+        "metalex_eip712::tests::cyber_agreement_registry_domain_separator_matches_mainnet_ground_truth",
+      ]);
+  } catch {
+    cybersign_domain_separator_ok = false;
+  }
+
+  try {
+    signaturedata_typehash_ok =
+      castSignatureDataTypehashMatches &&
+      check("metalex_eip712::tests::", [
+        "metalex_eip712::tests::signature_data_typehash_matches_cast_ground_truth",
+        "metalex_eip712::tests::signature_data_digest_matches_cast_known_answer_vector",
+      ]);
+  } catch {
+    signaturedata_typehash_ok = false;
+  }
+
+  try {
+    void_digest_ok =
+      castVoidTypehashMatches &&
+      check("metalex_eip712::tests::", [
+        "metalex_eip712::tests::void_signature_data_typehash_matches_cast_ground_truth",
+        "metalex_eip712::tests::void_signature_data_digest_matches_cast_known_answer_vector",
+      ]);
+  } catch {
+    void_digest_ok = false;
+  }
+
+  try {
+    permit_and_shield_intent_ok =
+      castPermitTypehashMatches &&
+      castShieldIntentTypehashMatches &&
+      check("metalex_eip712::tests::", [
+        "metalex_eip712::tests::permit_digest_matches_cast_known_answer_vector",
+        "metalex_eip712::tests::shield_intent_digest_matches_cast_known_answer_vector",
+      ]);
+  } catch {
+    permit_and_shield_intent_ok = false;
+  }
+
+  // Independent cast cross-check across every digest category this module
+  // builds — domain typehashes, the CyberAgreementRegistry domain
+  // separator, every struct typehash (SignatureData, VoidSignatureData,
+  // Permit, ShieldIntent, Safe's domain and SafeTx) — plus the officer
+  // dynamic-domain and SafeTx/RicardianTripler digests already proven by
+  // `cargo test` above (`officer_signature_digest_matches_cast_known_answer_vector`,
+  // `safe_tx_digest_matches_cast_known_answer_vector`,
+  // `ricardian_tripler_adoption_digest_matches_cast_known_answer_vector`).
+  let cast_parity_ok;
+  try {
+    cast_parity_ok =
+      castDomainSeparatorMatches &&
+      castSignatureDataTypehashMatches &&
+      castVoidTypehashMatches &&
+      castPermitTypehashMatches &&
+      castShieldIntentTypehashMatches &&
+      castSafeDomainTypehashMatches &&
+      castSafeTxTypehashMatches &&
+      check("metalex_eip712::tests::", [
+        "metalex_eip712::tests::officer_signature_digest_matches_cast_known_answer_vector",
+        "metalex_eip712::tests::safe_tx_digest_matches_cast_known_answer_vector",
+        "metalex_eip712::tests::ricardian_tripler_adoption_digest_matches_cast_known_answer_vector",
+      ]);
+  } catch {
+    cast_parity_ok = false;
+  }
+
+  const ok =
+    cybersign_domain_separator_ok &&
+    signaturedata_typehash_ok &&
+    void_digest_ok &&
+    permit_and_shield_intent_ok &&
+    cast_parity_ok;
+  process.stdout.write(
+    `${JSON.stringify({
+      ok,
+      cybersign_domain_separator_ok,
+      signaturedata_typehash_ok,
+      void_digest_ok,
+      permit_and_shield_intent_ok,
+      cast_parity_ok,
+    })}\n`
+  );
+  process.exit(ok ? 0 : 1);
+}
+
+
 // Stage 0 (S0-1) core-model gates: static (Lean import separation, Rust
 // purity boundary, zero-sorry, emitter drift), mutation (Stratum 5
 // non-exhaustive-match), and execution (Lean build + Rust test suite
@@ -5271,6 +5472,9 @@ if (args.includes("--verify-mpc-core")) {
 if (args.includes("--verify-metalex-keys")) {
   runVerifyMetalexKeys();
 }
+if (args.includes("--verify-metalex-digests")) {
+  runVerifyMetalexDigests();
+}
 if (args.includes("--verify-core-model")) {
   runVerifyCoreModel();
 }
@@ -5408,7 +5612,8 @@ if (
   !args.includes("--verify-interface-relayer") &&
   !args.includes("--verify-evm-poller") &&
   !args.includes("--verify-interface-relayer-multichain") &&
-  !args.includes("--verify-metalex-keys")
+  !args.includes("--verify-metalex-keys") &&
+  !args.includes("--verify-metalex-digests")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {
