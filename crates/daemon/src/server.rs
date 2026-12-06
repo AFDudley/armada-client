@@ -135,6 +135,15 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 relay::relay_metalex(&mut state.relay, &request.body)
             }
         }
+        ("POST", "/metalex/engagements") => crate::metalex::create_engagement(&state.db_path, &request.body),
+        ("GET", "/metalex/engagements") => crate::metalex::list_engagements(&state.db_path),
+        ("POST", "/metalex/cybersign/sign-and-relay") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                crate::metalex::sign_and_relay(&state.db_path, &state.relay, &request.body)
+            }
+        }
         ("POST", "/watcher/ingest-block") => crate::watcher::ingest_block(state, &request.body),
         ("GET", "/v1/logs") => crate::watcher::get_logs(state, &request.query),
         ("GET", "/watchtower/responses") => crate::watcher::get_watchtower_responses(state),
@@ -345,6 +354,7 @@ const STATIC_EXCLUDED_PREFIXES: &[&str] = &[
     "/hub-custodian/",
     "/watchtower/",
     "/transport/",
+    "/metalex/",
 ];
 
 fn is_api_path(path: &str) -> bool {

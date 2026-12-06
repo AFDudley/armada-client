@@ -545,6 +545,16 @@ impl RelayShared {
         self.evm_by_chain.insert(chain_id, Arc::new(ChainBroadcast { client, sender, submit_lock: Mutex::new(()) }));
     }
 
+    /// The real broadcast wiring (RPC client + sender) for `chain_id`,
+    /// when one is configured — `crate::metalex`'s cyberSign
+    /// sign-and-relay route reads a real `CyberAgreementRegistry.agreements`
+    /// view through this SAME per-chain connection (never a second RPC
+    /// client construction) before broadcasting `signContractFor` through
+    /// it.
+    pub fn evm_client(&self, chain_id: u64) -> Option<Arc<ChainBroadcast>> {
+        resolve_chain_broadcast(self, chain_id)
+    }
+
     /// Real on-chain block height for `chain_id` when it has a configured
     /// RPC connection, else `fallback` (the watcher's own last-processed
     /// block, for the hub — the best local stand-in for "chain head" this
@@ -752,7 +762,7 @@ fn verify_calldata_fee(config: &RelayConfig, selector: [u8; 4], data: &[u8], adv
 /// own state-machine doctrine: each variant routes to its own distinct
 /// HTTP status/`code`, `submit_failure_response` below is the one place
 /// that mapping lives).
-enum SubmitFailure {
+pub(crate) enum SubmitFailure {
     /// Step 6: another request already holds this chain's `submit_lock`.
     Busy,
     /// Step 7: the real `eth_estimateGas` call failed — on a real node
@@ -763,7 +773,7 @@ enum SubmitFailure {
     SubmissionFailed,
 }
 
-fn submit_failure_response(failure: SubmitFailure) -> Response {
+pub(crate) fn submit_failure_response(failure: SubmitFailure) -> Response {
     match failure {
         SubmitFailure::Busy => error_response(503, "RELAYER_BUSY", "RELAYER_BUSY"),
         SubmitFailure::GasEstimationFailed => error_response(502, "GAS_ESTIMATION_FAILED", "GAS_ESTIMATION_FAILED"),
@@ -791,7 +801,7 @@ fn duplicate_tx_response(prior_tx_hash: &str) -> Response {
 /// `RelayShared` borrow, no lock on anything but this ONE chain's own
 /// `submit_lock` — so `relay_live` can call this with the `AppState`
 /// mutex already dropped.
-fn submit_now(chain_broadcast: &ChainBroadcast, to: Address, data: &[u8]) -> Result<String, SubmitFailure> {
+pub(crate) fn submit_now(chain_broadcast: &ChainBroadcast, to: Address, data: &[u8]) -> Result<String, SubmitFailure> {
     let _submit_guard = chain_broadcast.submit_lock.try_lock().map_err(|_| SubmitFailure::Busy)?;
     let gas_estimate = chain_broadcast
         .client

@@ -1,0 +1,119 @@
+{
+  "id": "derived-arc-2dc",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a shielded-wallet unshields a proof then the shielded-wallet shields a proof.\nWhat holds now? Describe the current, observed state. The wallet default port returns placeholder transaction structs instead of live PrivacyPool unshield proofs and gaslessShield return payloads, and the daemon has no MetaLeX pool-funding or pool-return routes enforcing inbound and outbound privacy provenance against the fixturenet.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The MetaLeX funding verification output reports ok equal to true, unshield_to_clean_address_ok equal to true, gasless_shield_return_ok equal to true, provenance_assertion_ok equal to true, non_derived_target_rejected_ok equal to true, and fixturenet_manifest_required_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-metalex-funding returning single-line JSON {ok, unshield_to_clean_address_ok, gasless_shield_return_ok, provenance_assertion_ok, non_derived_target_rejected_ok, fixturenet_manifest_required_ok} (exit 0 iff ok===true). Supersedes anvil-fallback pebble arc-fab (do NOT deploy toy contracts on anvil; armada-client builds no chain environment of its own per docs/SPEC.md \u00a74). Enforce AC-038 and atomic deletion of placeholder stubs on top of M1 (core_model::engagement_step), M2 (metalex_engagement store), M3 (ShieldIntent and EIP-2612 permit builders), and M4b/arc-1c5 (--gasless-wrapper): (1) Replace placeholder DefaultPort and makeTransactionStruct stub paths in packages/wallet/src/wallet.ts (deleting the placeholder stubs atomically in the same change) with live PrivacyPool sync, unshield transaction construction, and gaslessShield (0x6e53fbcb, ArmadaGaslessShield v1 ShieldIntent + EIP-2612 permit) return support while keeping unit tests injecting ShieldedSdkPort green. (2) Add crates/daemon/src/metalex_funding.rs (disjoint module from M5's metalex.rs) exposing POST /metalex/fund-from-pool and POST /metalex/return-to-pool wired in server.rs and lib.rs: step through core_model::engagement_step(FundingSource::PrivacyPool / WithdrawalDestination::ZeroZk), refuse any funding target not present in the SQLite metalex_engagement table as a derived clean address, and refuse any return destination that is not the user's 0zk shielded address. (3) Implement a reusable on-chain privacy provenance checker inspecting real EVM block logs and transfers to assert every inbound transfer to a clean engagement address originates strictly from PrivacyPool, the relayer, or the armada-nitro hub, and outbound returns shield back to 0zk. (4) Add scripts/metalex-fixturenet-funding.mjs requiring FIXTURENET_MANIFEST (failing loud when unset or missing armada.pool / armada.usdc \u2014 zero anvil fallback) to drive live shield -> unshield to derived clean address -> gaslessShield return to 0zk + provenance check on the armada-nitro fixturenet. (5) Add --verify-metalex-funding to scripts/test.mjs (excluded from default sweep): when FIXTURENET_MANIFEST is set, run scripts/metalex-fixturenet-funding.mjs against the live fixturenet; inside isolated CI/gate containers without FIXTURENET_MANIFEST, verify scripts/metalex-fixturenet-funding.mjs fails loud without a manifest (fixturenet_manifest_required_ok), verify DefaultPort placeholder stubs are deleted, and run cargo test + compiled armada-daemon HTTP checks against a local JSON-RPC boundary test server (zero anvil contract deployment) verifying unshield/gaslessShield calldata wiring, AC-038 provenance verifier (positive + tainted-source rejection), and non-derived-target rejection. Keep cargo test, npm run build, --verify-wallet, and npm run check green. Use scripts/test.mjs with interpreter node and args ['--verify-metalex-funding'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) packages/wallet/src/wallet.ts, crates/daemon/src/metalex_funding.rs, crates/daemon/src/server.rs, crates/daemon/src/lib.rs, scripts/metalex-fixturenet-funding.mjs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing shielded-wallet, proof, and relayer vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed fund-from-pool and return-to-pool routes in crates/daemon/src/metalex_funding.rs and live wallet port methods.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-038 derived-target and 0zk-return invariants via core_model::engagement_step.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Reject non-derived funding addresses, non-0zk return destinations, and missing fixturenet manifest at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Atomically delete placeholder DefaultPort stub paths in packages/wallet/src/wallet.ts and keep cargo test and tsc -b green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-metalex-funding, --verify-wallet, and npm run check pass.",
+  "restatement": "If a shielded-wallet X1 unshields a proof X2 then the shielded-wallet X1 shields the proof X2.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a shielded-wallet X1 unshields a proof X2 then the shielded-wallet X1 shields the proof X2."
+    }
+  ],
+  "goal": "If a shielded-wallet X1 unshields a proof X2 then the shielded-wallet X1 shields the proof X2.",
+  "acceptance_criteria": [
+    "If a shielded-wallet X1 unshields a proof X2 then the shielded-wallet X1 shields the proof X2. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a shielded-wallet X1 unshields a proof X2 then the shielded-wallet X1 shields the proof X2. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a shielded-wallet X1 unshields a proof X2 then the shielded-wallet X1 shields the proof X2. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a shielded-wallet X1 unshields a proof X2 then the shielded-wallet X1 shields the proof X2. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "unshield_to_clean_address_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "gasless_shield_return_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "provenance_assertion_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "non_derived_target_rejected_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "fixturenet_manifest_required_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-metalex-funding"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing shielded-wallet, proof, and relayer vocabulary."
+    },
+    {
+      "acceptance": "Add typed fund-from-pool and return-to-pool routes in crates/daemon/src/metalex_funding.rs and live wallet port methods.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-038 derived-target and 0zk-return invariants via core_model::engagement_step.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Reject non-derived funding addresses, non-0zk return destinations, and missing fixturenet manifest at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Atomically delete placeholder DefaultPort stub paths in packages/wallet/src/wallet.ts and keep cargo test and tsc -b green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-metalex-funding, --verify-wallet, and npm run check pass.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-038"
+  ]
+}

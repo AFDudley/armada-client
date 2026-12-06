@@ -542,6 +542,34 @@ impl HubCustodianRpcClient {
         array.iter().map(parse_log).collect()
     }
 
+    /// `eth_getBalance(address, "latest")` — the real on-chain native ETH
+    /// balance, in wei. `crate::metalex`'s cyberSign engagement routes use
+    /// this directly (never a derived/cached guess) to confirm a freshly
+    /// derived clean address has received zero inbound native-ETH value.
+    pub fn get_balance(&self, address: Address) -> Result<U256, RpcError> {
+        parse_hex_u256(&self.call("eth_getBalance", json!([address.to_string(), "latest"]))?)
+    }
+
+    /// `eth_getLogs` over `[from_block, to_block]` filtered by `topics`
+    /// ONLY — no `address` key in the filter, so this scans every
+    /// contract on the chain rather than one specific deployment.
+    /// `crate::metalex`'s "zero inbound ERC-20 transfers to a clean
+    /// address" check uses this (topic0 = the standard `Transfer` event
+    /// signature, topic2 = the padded recipient) since a freshly derived
+    /// clean address is not itself a deployed contract this client could
+    /// otherwise scope the filter to.
+    pub fn get_logs_for_topics(&self, topics: &[B256], from_block: u64, to_block: u64) -> Result<Vec<Log>, RpcError> {
+        let list: Vec<String> = topics.iter().map(|t| t.to_string()).collect();
+        let filter = json!({
+            "fromBlock": format!("0x{from_block:x}"),
+            "toBlock": format!("0x{to_block:x}"),
+            "topics": list,
+        });
+        let result = self.call("eth_getLogs", json!([filter]))?;
+        let array = result.as_array().ok_or_else(|| RpcError("eth_getLogs: expected array".to_string()))?;
+        array.iter().map(parse_log).collect()
+    }
+
     /// `eth_getBlockByNumber` (header only, `includeTransactions = false`),
     /// returning `None` when the node answers `null` for an unmined height.
     pub fn get_block_by_number(&self, num: u64) -> Result<Option<BlockHeader>, RpcError> {

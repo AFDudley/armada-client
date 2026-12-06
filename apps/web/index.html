@@ -98,6 +98,33 @@
     </div>
     <pre id="fees-output"></pre>
 
+    <h2>MetaLeX Act 1 (cyberSign)</h2>
+    <div class="steps">
+      <label for="metalex-root-secret">Root secret (0x-hex)</label>
+      <input id="metalex-root-secret" type="text" size="68" value="0xab00000000000000000000000000000000000000000000000000000000000000" />
+      <label for="metalex-persona-tag">Persona tag</label>
+      <input id="metalex-persona-tag" type="text" value="wallet" />
+      <label for="metalex-index">Engagement index</label>
+      <input id="metalex-index" type="number" value="1" min="1" />
+      <button id="btn-metalex-create-engagement" type="button">Create engagement</button>
+    </div>
+    <pre id="metalex-engagement-output"></pre>
+
+    <div class="steps">
+      <button id="btn-metalex-engagements-refresh" type="button">Refresh engagement list</button>
+    </div>
+    <pre id="metalex-engagements-list"></pre>
+
+    <div class="steps">
+      <label for="metalex-chain-id">Chain id</label>
+      <input id="metalex-chain-id" type="number" value="31337" min="0" />
+      <label for="metalex-contract-id">Contract id (bytes32, 0x-hex)</label>
+      <input id="metalex-contract-id" type="text" size="68" value="0xcd00000000000000000000000000000000000000000000000000000000000000" />
+      <label for="metalex-legal-uri">Legal contract URI</label>
+      <input id="metalex-legal-uri" type="text" value="ipfs://agreement" />
+      <button id="btn-metalex-sign-and-relay" type="button">Sign and relay agreement</button>
+    </div>
+    <pre id="metalex-sign-output"></pre>
 
     <h2>Log</h2>
     <pre id="log"></pre>

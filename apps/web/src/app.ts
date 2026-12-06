@@ -18,6 +18,9 @@ import {
   getLogs,
   getWatchtowerResponses,
   getFees,
+  createMetalexEngagement,
+  getMetalexEngagements,
+  signAndRelayMetalexAgreement,
   DaemonApiError,
   type ClientEvent,
   type BackupEnvelope,
@@ -192,6 +195,89 @@ class App {
       output.textContent = `error: ${message}`;
     }
   }
+
+  /**
+   * MetaLeX Act 1 (cyberSign, pebble arc-326): creates an ephemeral
+   * engagement — the daemon enforces AC-036 monotonic non-reuse via
+   * `core_model::engagement_step` before ever deriving the clean address,
+   * so a resubmitted/lower index comes back `accepted: false`, never an
+   * exception. "0 ETH" is the invariant a freshly derived engagement
+   * address carries BY CONSTRUCTION (it has never been disclosed before
+   * this call), not a live chain read — this panel has no RPC
+   * credentials of its own, only the daemon's HTTP API.
+   */
+  async metalexCreateEngagement(): Promise<void> {
+    const output = requireElement<HTMLElement>("metalex-engagement-output");
+    try {
+      const root_secret_hex = requireElement<HTMLInputElement>("metalex-root-secret").value;
+      const persona_tag = requireElement<HTMLInputElement>("metalex-persona-tag").value;
+      const index = requireNumber(requireElement<HTMLInputElement>("metalex-index"));
+      const response = await createMetalexEngagement(this.baseUrl(), {
+        root_secret_hex,
+        persona_tag,
+        kind: "ephemeral",
+        index,
+      });
+      if (response.accepted) {
+        output.textContent = `address: ${response.address}\nbalance: 0 ETH (freshly derived — never funded)`;
+      } else {
+        output.textContent = `rejected: ${response.rejection}`;
+      }
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  async metalexRefreshEngagements(): Promise<void> {
+    const output = requireElement<HTMLElement>("metalex-engagements-list");
+    try {
+      const response = await getMetalexEngagements(this.baseUrl());
+      output.textContent = JSON.stringify(response.engagements, null, 2);
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  /**
+   * Signs and relays a cyberSign agreement: the daemon verifies the real
+   * on-chain `CyberAgreementRegistry.agreements(contractId)` has
+   * `finalizer == address(0)` before ever deriving a signature, signs the
+   * EIP-712 `SignatureData` digest with the engagement's own key (zero
+   * raw key material crosses this HTTP call — only the derived address
+   * and the final signature do), and submits `signContractFor` through
+   * the daemon's relayer pipeline.
+   */
+  async metalexSignAndRelay(): Promise<void> {
+    const output = requireElement<HTMLElement>("metalex-sign-output");
+    try {
+      const root_secret_hex = requireElement<HTMLInputElement>("metalex-root-secret").value;
+      const persona_tag = requireElement<HTMLInputElement>("metalex-persona-tag").value;
+      const index = requireNumber(requireElement<HTMLInputElement>("metalex-index"));
+      const chain_id = requireNumber(requireElement<HTMLInputElement>("metalex-chain-id"));
+      const contract_id_hex = requireElement<HTMLInputElement>("metalex-contract-id").value;
+      const legal_contract_uri = requireElement<HTMLInputElement>("metalex-legal-uri").value;
+      const response = await signAndRelayMetalexAgreement(this.baseUrl(), {
+        root_secret_hex,
+        persona_tag,
+        index,
+        chain_id,
+        contract_id_hex,
+        legal_contract_uri,
+        global_fields: [],
+        party_fields: [],
+        global_values: [],
+        party_values: [],
+        fill_unallocated: false,
+        secret: "",
+      });
+      output.textContent = `txHash: ${response.tx_hash}\nsigner: ${response.signer}\nonChainSignatureVerified: ${String(response.on_chain_signature_verified)}`;
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
 }
 
 function bindClick(id: string, handler: () => Promise<void>): void {
@@ -217,6 +303,9 @@ function main(): void {
   bindClick("btn-logs-refresh", () => app.refreshLogs());
   bindClick("btn-watchtower-refresh", () => app.refreshWatchtower());
   bindClick("btn-fees-refresh", () => app.refreshFees());
+  bindClick("btn-metalex-create-engagement", () => app.metalexCreateEngagement());
+  bindClick("btn-metalex-engagements-refresh", () => app.metalexRefreshEngagements());
+  bindClick("btn-metalex-sign-and-relay", () => app.metalexSignAndRelay());
 }
 
 document.addEventListener("DOMContentLoaded", main);

@@ -29,6 +29,13 @@ import {
   encodeRotateGroupKey,
   encodeIsValidSignature,
   encodeDepositBinding,
+  CYBER_AGREEMENT_REGISTRY_SIGN_CONTRACT_FOR_SELECTOR,
+  CYBER_AGREEMENT_REGISTRY_VOID_CONTRACT_FOR_SELECTOR,
+  CYBER_AGREEMENT_REGISTRY_AGREEMENTS_SELECTOR,
+  encodeSignContractFor,
+  encodeVoidContractFor,
+  encodeAgreements,
+  decodeAgreements,
 } from "../src/index.js";
 
 // Ground-truth values come from `cast` (Foundry), not from running this code.
@@ -368,3 +375,72 @@ describe("HubCustodian (pebble arc-016)", () => {
     }
   );
 });
+
+describe("CyberAgreementRegistry cybersign (pebble arc-326, M5)", () => {
+  it("selectors match cast sig ground truth", () => {
+    // $ cast sig "signContractFor(address,bytes32,string[],bytes,bool,string)" -> 0xb080df3a
+    // $ cast sig "voidContractFor(bytes32,address,bytes)" -> 0x59074800
+    // $ cast sig "agreements(bytes32)" -> 0x9e1f68c7
+    assert.equal(CYBER_AGREEMENT_REGISTRY_SIGN_CONTRACT_FOR_SELECTOR, "0xb080df3a");
+    assert.equal(CYBER_AGREEMENT_REGISTRY_VOID_CONTRACT_FOR_SELECTOR, "0x59074800");
+    assert.equal(CYBER_AGREEMENT_REGISTRY_AGREEMENTS_SELECTOR, "0x9e1f68c7");
+  });
+
+  it("encodeSignContractFor matches the cast calldata ground truth crates/daemon/src/metalex.rs pins", () => {
+    // $ cast calldata "signContractFor(address,bytes32,string[],bytes,bool,string)" \
+    //     0x1111111111111111111111111111111111111111 \
+    //     0x2222222222222222222222222222222222222222222222222222222222222222 \
+    //     '["a","bb"]' 0xdeadbeef true "sek"
+    const expected =
+      "0xb080df3a0000000000000000000000001111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222200000000000000000000000000000000000000000000000000000000000000c000000000000000000000000000000000000000000000000000000000000001a0000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000001e000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000016100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000262620000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004deadbeef00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000373656b0000000000000000000000000000000000000000000000000000000000";
+    const calldata = encodeSignContractFor(
+      "0x1111111111111111111111111111111111111111",
+      "0x2222222222222222222222222222222222222222222222222222222222222222",
+      ["a", "bb"],
+      "0xdeadbeef",
+      true,
+      "sek"
+    );
+    assert.equal(calldata, expected);
+  });
+
+  it("encodeVoidContractFor starts with its real selector and round-trips through ethers decode", () => {
+    const contractId = "0x3333333333333333333333333333333333333333333333333333333333333333";
+    const party = "0x4444444444444444444444444444444444444444";
+    const signature = "0xbeef";
+    const calldata = encodeVoidContractFor(contractId, party, signature);
+    assert.ok(calldata.startsWith(CYBER_AGREEMENT_REGISTRY_VOID_CONTRACT_FOR_SELECTOR));
+    const decoded = new Interface(["function voidContractFor(bytes32,address,bytes)"]).decodeFunctionData(
+      "voidContractFor",
+      calldata
+    );
+    assert.equal(decoded[0], contractId);
+    assert.equal((decoded[1] as string).toLowerCase(), party);
+    assert.equal(decoded[2], signature);
+  });
+
+  it("encodeAgreements / decodeAgreements round-trip a synthetic (cast abi-encode) return value", () => {
+    const contractId = "0x5555555555555555555555555555555555555555555555555555555555555555";
+    const calldata = encodeAgreements(contractId);
+    assert.ok(calldata.startsWith(CYBER_AGREEMENT_REGISTRY_AGREEMENTS_SELECTOR));
+
+    // $ cast abi-encode "f(bytes32,uint256,address,bool,bool,bytes32,uint256)" \
+    //     0xaaaa...aa 3 0x4444444444444444444444444444444444444444 true false 0xbbbb...bb 999
+    const returnData =
+      ("0x" +
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
+        "0000000000000000000000000000000000000000000000000000000000000003" +
+        "0000000000000000000000004444444444444444444444444444444444444444" +
+        "0000000000000000000000000000000000000000000000000000000000000001" +
+        "0000000000000000000000000000000000000000000000000000000000000000" +
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" +
+        "00000000000000000000000000000000000000000000000000000000000003e7") as `0x${string}`;
+    const agreement = decodeAgreements(returnData);
+    assert.equal(agreement.finalizer.toLowerCase(), "0x4444444444444444444444444444444444444444");
+    assert.equal(agreement.numSignatures, 3n);
+    assert.equal(agreement.finalized, true);
+    assert.equal(agreement.voided, false);
+    assert.equal(agreement.expiry, 999n);
+  });
+});
+
