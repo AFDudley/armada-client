@@ -198,45 +198,81 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
     }
 }
 
+/// Pebble arc-7fe (AC-030): a lag above this many blocks, with a live RPC
+/// connection still answering, reports `status: "stale"` rather than
+/// `"healthy"` — chosen generously above `MAX_LOG_CHUNK_BLOCKS` (2000) so
+/// an in-progress bulk catch-up scan is never misreported as stuck.
+const HEALTH_LAG_STALE_THRESHOLD_BLOCKS: u64 = 2_500;
+
+struct ChainHealth {
+    last_processed_block: u64,
+    chain_head: u64,
+    lag_blocks: u64,
+    status: &'static str,
+    last_error: Option<String>,
+    pending_count: u64,
+}
+
+/// Pebble arc-7fe (AC-030): `lastProcessedBlock` comes STRICTLY from
+/// `chain_sync` (the live poller's own per-chain progress) — never a
+/// fallback that mirrors `chainHead`, which used to make every chain
+/// report zero lag whether or not the poller had ever run.
+/// `chain_head`/`status`/`last_error` come from a REAL `eth_blockNumber`
+/// call when `chain_id` has a configured RPC connection: a transient RPC
+/// failure reports `degraded` (never a silent fallback to zero lag), and
+/// a real lag past `HEALTH_LAG_STALE_THRESHOLD_BLOCKS` reports `stale`.
+fn compute_chain_health(state: &AppState, chain_id: u64) -> ChainHealth {
+    let last_processed_block = crate::watcher::chain_sync_height(&state.db_path, chain_id);
+    let (chain_head, last_error) = match state.relay.chain_head_result(chain_id) {
+        Some(Ok(head)) => (head, None),
+        Some(Err(e)) => (last_processed_block, Some(e)),
+        None => (last_processed_block, None),
+    };
+    let lag_blocks = chain_head.saturating_sub(last_processed_block);
+    let status = if last_error.is_some() {
+        "degraded"
+    } else if lag_blocks > HEALTH_LAG_STALE_THRESHOLD_BLOCKS {
+        "stale"
+    } else {
+        "healthy"
+    };
+    let pending_count = state.relay.pending_count_for_chain(chain_id);
+    ChainHealth { last_processed_block, chain_head, lag_blocks, status, last_error, pending_count }
+}
+
 /// Pebble arc-28e: preserves every existing `armada-client` field
 /// (`status`/`core_model`/`relayer_enabled`/`mode`) and adds
 /// `armada-interface`'s `RelayerHealth` fields — `generatedAt` and
 /// `chains` (pebble arc-1c5: one entry for the hub, plus one for every
-/// configured `--client-chain`, never just the hub). `lastProcessedBlock`
-/// reuses `watcher.rs`'s own ingest tip query for the hub (never a
-/// second copy of "how far has the watcher gotten"; client chains have
-/// no watcher ingest of their own yet, so their `lastProcessedBlock`
-/// mirrors their own `chainHead`); `chainHead` is the real on-chain
-/// height when that chain has a configured RPC connection, else the
-/// fallback (`RelayShared::chain_head`).
+/// configured `--client-chain`, never just the hub). Pebble arc-7fe made
+/// every per-chain field in `chains[]` honest: see `compute_chain_health`.
 fn health(state: &AppState) -> Response {
-    let last_processed_block = crate::watcher::latest_canonical_block(&state.db_path).unwrap_or(0);
     let hub_chain_id = state.relay.config().chain_id;
-    let chain_head = state.relay.chain_head(hub_chain_id, last_processed_block);
     let generated_at = relay::now_iso8601_utc();
+    let hub = compute_chain_health(state, hub_chain_id);
     let mut chains = vec![Value::obj(vec![
         ("chainName", Value::String("local".to_string())),
         ("domain", Value::Number(100)),
-        ("status", Value::String("healthy".to_string())),
-        ("lastProcessedBlock", Value::Number(last_processed_block as i64)),
-        ("chainHead", Value::Number(chain_head as i64)),
-        ("lagBlocks", Value::Number(0)),
+        ("status", Value::String(hub.status.to_string())),
+        ("lastProcessedBlock", Value::Number(hub.last_processed_block as i64)),
+        ("chainHead", Value::Number(hub.chain_head as i64)),
+        ("lagBlocks", Value::Number(hub.lag_blocks as i64)),
         ("lastScanAt", Value::String(generated_at.clone())),
-        ("lastError", Value::Null),
-        ("pendingCount", Value::Number(state.relay.pending_count() as i64)),
+        ("lastError", hub.last_error.map(Value::String).unwrap_or(Value::Null)),
+        ("pendingCount", Value::Number(hub.pending_count as i64)),
     ])];
     for client in &state.relay.config().client_chains {
-        let client_chain_head = state.relay.chain_head(client.chain_id, 0);
+        let c = compute_chain_health(state, client.chain_id);
         chains.push(Value::obj(vec![
             ("chainName", Value::String(format!("client-{}", client.chain_id))),
             ("domain", Value::Number(client.chain_id as i64)),
-            ("status", Value::String("healthy".to_string())),
-            ("lastProcessedBlock", Value::Number(client_chain_head as i64)),
-            ("chainHead", Value::Number(client_chain_head as i64)),
-            ("lagBlocks", Value::Number(0)),
+            ("status", Value::String(c.status.to_string())),
+            ("lastProcessedBlock", Value::Number(c.last_processed_block as i64)),
+            ("chainHead", Value::Number(c.chain_head as i64)),
+            ("lagBlocks", Value::Number(c.lag_blocks as i64)),
             ("lastScanAt", Value::String(generated_at.clone())),
-            ("lastError", Value::Null),
-            ("pendingCount", Value::Number(0)),
+            ("lastError", c.last_error.map(Value::String).unwrap_or(Value::Null)),
+            ("pendingCount", Value::Number(c.pending_count as i64)),
         ]));
     }
     let body = Value::obj(vec![

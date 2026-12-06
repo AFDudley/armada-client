@@ -21,8 +21,8 @@ use armada_daemon::http::{read_request, write_response, Response};
 use armada_daemon::hub_custodian_rpc::{HubCustodianRpcClient, Log};
 use armada_daemon::poseidon::{poseidon3, SNARK_SCALAR_FIELD};
 use armada_daemon::watcher::{
-    decode_challenge_registered_turn, decode_pool_log, DecodedPoolLog, CHALLENGE_REGISTERED_TOPIC0,
-    NULLIFIED_TOPIC0, SHIELD_TOPIC0, TRANSACT_TOPIC0, UNSHIELD_TOPIC0,
+    challenge_registered_topic0, decode_challenge_registered_turn, decode_pool_log, nullified_topic0, shield_topic0,
+    transact_topic0, unshield_topic0, DecodedPoolLog,
 };
 
 const POOL_ADDR: &str = "0x1111111111111111111111111111111111111111";
@@ -486,7 +486,7 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
     );
     let shield_log = Log {
         address: pool,
-        topics: vec![B256::from(SHIELD_TOPIC0)],
+        topics: vec![shield_topic0()],
         data: shield_data,
         block_number: 10,
         block_hash,
@@ -497,12 +497,12 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
         panic!("expected shield");
     };
     assert_eq!(shields.len(), 2);
-    assert_eq!(shields[0]["tree"], 0);
-    assert_eq!(shields[0]["position"], 4);
-    assert_eq!(shields[0]["hash"], "09dfe038a8e24ca7e324730f864faa87bf078140b8eab5425755e9839ef5418f");
-    assert_eq!(shields[0]["fee"], "2500");
-    assert_eq!(shields[0]["tokenData"]["tokenAddress"], "0x5fbdb2315678afecb367f032d93f642f64180aa3");
-    assert!(shields[1].get("fee").is_none());
+    assert_eq!(shields[0].tree, 0);
+    assert_eq!(shields[0].position, 4);
+    assert_eq!(shields[0].hash, "09dfe038a8e24ca7e324730f864faa87bf078140b8eab5425755e9839ef5418f");
+    assert_eq!(shields[0].fee.as_deref(), Some("2500"));
+    assert_eq!(shields[0].token_data.token_address, "0x5fbdb2315678afecb367f032d93f642f64180aa3");
+    assert!(shields[1].fee.is_none());
 
     // Non-ERC20 tokenHash check: keccak256(abi.encode(tokenData)) % SNARK_SCALAR_FIELD
     let mut tok_enc = [0u8; 96];
@@ -511,7 +511,7 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
     tok_enc[64..96].copy_from_slice(&U256::from(42u64).to_be_bytes::<32>());
     let tok_hash = U256::from_be_bytes(keccak256(tok_enc).0) % SNARK_SCALAR_FIELD;
     let expected_h2 = poseidon3(U256::from(2u64), tok_hash, U256::from(500u64));
-    assert_eq!(shields[1]["hash"], format!("{expected_h2:064x}"));
+    assert_eq!(shields[1].hash, format!("{expected_h2:064x}"));
 
     // 2. Transact
     let transact_data = encode_transact_data(
@@ -525,7 +525,7 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
     );
     let transact_log = Log {
         address: pool,
-        topics: vec![B256::from(TRANSACT_TOPIC0)],
+        topics: vec![transact_topic0()],
         data: transact_data,
         block_number: 10,
         block_hash,
@@ -536,12 +536,12 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
         panic!("expected transact");
     };
     assert_eq!(transacts.len(), 2);
-    assert_eq!(transacts[0]["position"], 10);
-    assert_eq!(transacts[0]["ciphertext"]["annotationData"], "dead");
-    assert_eq!(transacts[0]["ciphertext"]["memo"], "cafe");
-    assert_eq!(transacts[1]["position"], 11);
-    assert_eq!(transacts[1]["ciphertext"]["annotationData"], "");
-    assert_eq!(transacts[1]["ciphertext"]["memo"], "1234");
+    assert_eq!(transacts[0].position, 10);
+    assert_eq!(transacts[0].ciphertext.annotation_data, "dead");
+    assert_eq!(transacts[0].ciphertext.memo, "cafe");
+    assert_eq!(transacts[1].position, 11);
+    assert_eq!(transacts[1].ciphertext.annotation_data, "");
+    assert_eq!(transacts[1].ciphertext.memo, "1234");
 
     // 3. Nullified
     let mut nul1 = [0u8; 32];
@@ -551,7 +551,7 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
     let nullified_data = encode_nullified_data(2, &[nul1, nul2]);
     let nullified_log = Log {
         address: pool,
-        topics: vec![B256::from(NULLIFIED_TOPIC0)],
+        topics: vec![nullified_topic0()],
         data: nullified_data,
         block_number: 10,
         block_hash,
@@ -562,9 +562,9 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
         panic!("expected nullifier");
     };
     assert_eq!(nullifiers.len(), 2);
-    assert_eq!(nullifiers[0]["tree"], 2);
-    assert_eq!(nullifiers[0]["nullifier"], "42");
-    assert_eq!(nullifiers[1]["nullifier"], "256");
+    assert_eq!(nullifiers[0].tree, 2);
+    assert_eq!(nullifiers[0].nullifier, "42");
+    assert_eq!(nullifiers[1].nullifier, "256");
 
     // 4. Unshield
     let unshield_data = encode_unshield_data(
@@ -577,7 +577,7 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
     );
     let unshield_log = Log {
         address: pool,
-        topics: vec![B256::from(UNSHIELD_TOPIC0)],
+        topics: vec![unshield_topic0()],
         data: unshield_data,
         block_number: 10,
         block_hash,
@@ -587,14 +587,14 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
     let DecodedPoolLog::Unshield(unshield) = decode_pool_log(&unshield_log).expect("decode").expect("unshield") else {
         panic!("expected unshield");
     };
-    assert_eq!(unshield["to"], "0x2222222222222222222222222222222222222222");
-    assert_eq!(unshield["amount"], "999000");
-    assert_eq!(unshield["fee"], "1000");
+    assert_eq!(unshield.to, "0x2222222222222222222222222222222222222222");
+    assert_eq!(unshield.amount, "999000");
+    assert_eq!(unshield.fee, "1000");
 
     // 5. ChallengeRegistered
     let challenge_log = Log {
         address: adj,
-        topics: vec![B256::from(CHALLENGE_REGISTERED_TOPIC0), B256::ZERO],
+        topics: vec![challenge_registered_topic0(), B256::ZERO],
         data: encode_challenge_registered_data(999, 7),
         block_number: 11,
         block_hash,
@@ -679,7 +679,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
     );
     rpc.push_log(
         POOL_ADDR,
-        vec![format!("0x{}", hex::encode(SHIELD_TOPIC0))],
+        vec![shield_topic0().to_string()],
         &shield_data,
         2506,
         0,
@@ -694,7 +694,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
     );
     rpc.push_log(
         POOL_ADDR,
-        vec![format!("0x{}", hex::encode(TRANSACT_TOPIC0))],
+        vec![transact_topic0().to_string()],
         &transact_data,
         2506,
         1,
@@ -706,7 +706,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
     let nullified_data = encode_nullified_data(0, &[nul]);
     rpc.push_log(
         POOL_ADDR,
-        vec![format!("0x{}", hex::encode(NULLIFIED_TOPIC0))],
+        vec![nullified_topic0().to_string()],
         &nullified_data,
         2506,
         2,
@@ -723,7 +723,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
     );
     rpc.push_log(
         POOL_ADDR,
-        vec![format!("0x{}", hex::encode(UNSHIELD_TOPIC0))],
+        vec![unshield_topic0().to_string()],
         &unshield_data,
         2506,
         3,
@@ -734,7 +734,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
     rpc.push_log(
         ADJ_ADDR,
         vec![
-            format!("0x{}", hex::encode(CHALLENGE_REGISTERED_TOPIC0)),
+            challenge_registered_topic0().to_string(),
             format!("0x{:064x}", 1),
         ],
         &challenge_data,
