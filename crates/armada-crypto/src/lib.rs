@@ -21,6 +21,7 @@ pub mod backup;
 pub mod deposit_binding;
 pub mod hub_custodian;
 pub mod kdf;
+pub mod metalex;
 pub mod primitives;
 
 // Re-exported so `crates/daemon`'s HTTP boundary can hex-encode/decode,
@@ -41,4 +42,5 @@ pub use hub_custodian::{
     OPERATION_TYPEHASH,
 };
 pub use kdf::{derive_engagement_key, derive_root_secret, derive_wallet_id, KdfError, METALEX_ENGAGEMENT_KEY_LEN};
+pub use metalex::{derive_persona_signing_key, MetalexError, PersonaSigningKey};
 pub use primitives::{anti_phish_checksum, hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, sha256};

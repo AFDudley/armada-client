@@ -115,11 +115,15 @@ fn derive_key(passphrase: &str, salt: &[u8; SALT_LEN], iterations: u32) -> Zeroi
     key
 }
 
-/// Seals `payload` as a `CipherSuiteId::Aes256GcmPbkdf2HmacSha256V1`
-/// envelope under `(salt, nonce)` — see `random_salt_and_nonce` for the
-/// one correct way to source them in production.
-pub fn seal_backup(
-    payload: &BackupPayload,
+/// Seals arbitrary-length `plaintext` as a
+/// `CipherSuiteId::Aes256GcmPbkdf2HmacSha256V1` envelope under `(salt,
+/// nonce)` — the general AES-256-GCM primitive both `seal_backup` (the
+/// fixed-width `BackupPayload` shape below) and
+/// `crates/daemon/src/store.rs`'s MetaLeX engagement-registry backup
+/// (arbitrary serialized rows, AC-019/AC-020) build on, so there is one
+/// audited AEAD call site, never two independently-maintained ones.
+pub fn seal_bytes(
+    plaintext: &[u8],
     passphrase: &str,
     iterations: u32,
     salt: [u8; SALT_LEN],
@@ -132,13 +136,9 @@ pub fn seal_backup(
     let key = derive_key(passphrase, &salt, iterations);
     let cipher = Aes256Gcm::new((&*key).into());
 
-    let mut plaintext = [0u8; PAYLOAD_LEN];
-    plaintext[..ROOT_SECRET_LEN].copy_from_slice(&*payload.root_secret);
-    plaintext[ROOT_SECRET_LEN..].copy_from_slice(&payload.creation_block.to_be_bytes());
-
     let header = header_bytes(suite, iterations, &salt);
     let mut sealed = cipher
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: &plaintext, aad: &header })
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &header })
         .map_err(|_| BackupError("AES-256-GCM encryption failed".to_string()))?;
 
     let tag_start = sealed.len() - TAG_LEN;
@@ -149,11 +149,13 @@ pub fn seal_backup(
     Ok(BackupBlob { suite, salt, iterations, nonce, ciphertext: sealed, tag })
 }
 
-/// Opens `blob`. Fails closed (`BackupError`) on a wrong passphrase, or any
-/// 1-bit tamper of the ciphertext, tag, or header (suite/iterations/salt)
-/// bound into the AEAD's associated data — AES-256-GCM authentication
-/// rejects the forgery before any plaintext is returned (AC-019, AC-020).
-pub fn open_backup(blob: &BackupBlob, passphrase: &str) -> Result<BackupPayload, BackupError> {
+/// Opens `blob` into its plaintext bytes (zeroized on drop — the
+/// plaintext may itself be key material). Fails closed (`BackupError`) on
+/// a wrong passphrase, or any 1-bit tamper of the ciphertext, tag, or
+/// header (suite/iterations/salt) bound into the AEAD's associated data —
+/// AES-256-GCM authentication rejects the forgery before any plaintext is
+/// returned (AC-019, AC-020).
+pub fn open_bytes(blob: &BackupBlob, passphrase: &str) -> Result<Zeroizing<Vec<u8>>, BackupError> {
     if blob.iterations == 0 {
         return Err(BackupError("iterations must be >= 1".to_string()));
     }
@@ -170,6 +172,31 @@ pub fn open_backup(blob: &BackupBlob, passphrase: &str) -> Result<BackupPayload,
         .map_err(|_| {
             BackupError("authentication failed (wrong passphrase or tampered ciphertext/tag/header)".to_string())
         })?;
+    Ok(Zeroizing::new(plaintext))
+}
+
+/// Seals `payload` as a `CipherSuiteId::Aes256GcmPbkdf2HmacSha256V1`
+/// envelope under `(salt, nonce)` — see `random_salt_and_nonce` for the
+/// one correct way to source them in production.
+pub fn seal_backup(
+    payload: &BackupPayload,
+    passphrase: &str,
+    iterations: u32,
+    salt: [u8; SALT_LEN],
+    nonce: [u8; NONCE_LEN],
+) -> Result<BackupBlob, BackupError> {
+    let mut plaintext = [0u8; PAYLOAD_LEN];
+    plaintext[..ROOT_SECRET_LEN].copy_from_slice(&*payload.root_secret);
+    plaintext[ROOT_SECRET_LEN..].copy_from_slice(&payload.creation_block.to_be_bytes());
+    seal_bytes(&plaintext, passphrase, iterations, salt, nonce)
+}
+
+/// Opens `blob`. Fails closed (`BackupError`) on a wrong passphrase, or any
+/// 1-bit tamper of the ciphertext, tag, or header (suite/iterations/salt)
+/// bound into the AEAD's associated data — AES-256-GCM authentication
+/// rejects the forgery before any plaintext is returned (AC-019, AC-020).
+pub fn open_backup(blob: &BackupBlob, passphrase: &str) -> Result<BackupPayload, BackupError> {
+    let plaintext = open_bytes(blob, passphrase)?;
     if plaintext.len() != PAYLOAD_LEN {
         return Err(BackupError(format!(
             "decrypted payload must be {PAYLOAD_LEN} bytes, got {}",

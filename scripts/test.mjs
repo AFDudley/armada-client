@@ -1729,6 +1729,90 @@ function runVerifyMpcCore() {
   process.exit(ok ? 0 : 1);
 }
 
+// pebble arc-bbe (M2): MetaLeX secp256k1 k256 signer, persona KDF, and
+// encrypted SQLite engagement registry (AC-007, AC-016, AC-019, AC-020,
+// AC-036, AC-037). Every flag below is proven by a real `cargo test`
+// against the real `crates/armada-crypto`/`crates/daemon` code — never a
+// mocked recomputation of the same claim in JS — matching `runVerifyMpcCore`
+// above: filter to the specific test names and require each to print
+// `... ok` in the real `cargo test` stdout.
+function runVerifyMetalexKeys() {
+  const cwd = process.cwd();
+  const cryptoManifestPath = join(cwd, "crates/armada-crypto/Cargo.toml");
+  const daemonManifestPath = join(cwd, "crates/daemon/Cargo.toml");
+  const env = cargoRuntimeEnv();
+
+  function runCargoTest(manifestPath, filter) {
+    const args = ["test", "--manifest-path", manifestPath];
+    if (filter) args.push(filter);
+    const r = spawnSync("cargo", args, { encoding: "utf8", env });
+    return { ok: r.status === 0, stdout: r.stdout ?? "" };
+  }
+
+  function check(manifestPath, filter, names) {
+    const r = runCargoTest(manifestPath, filter);
+    let ok = r.ok;
+    for (const n of names) {
+      if (!r.stdout.includes(n + " ... ok")) ok = false;
+    }
+    return ok;
+  }
+
+  let persona_kdf_disjoint_ok;
+  let k256_signer_ecrecover_ok;
+  let sqlite_restart_persistence_ok;
+  let backup_roundtrip_ok;
+
+  try {
+    persona_kdf_disjoint_ok = check(cryptoManifestPath, "metalex::kdf::tests::", [
+      "metalex::kdf::tests::derive_persona_key_is_disjoint_from_engagement_key_and_wallet_id",
+      "metalex::kdf::tests::derive_persona_key_is_deterministic_and_domain_separated",
+    ]);
+  } catch {
+    persona_kdf_disjoint_ok = false;
+  }
+
+  try {
+    k256_signer_ecrecover_ok = check(cryptoManifestPath, "metalex::signer::tests::", [
+      "metalex::signer::tests::address_matches_cast_known_answer_vector_for_private_key_one",
+      "metalex::signer::tests::sign_raw_digest_matches_cast_known_answer_vector",
+      "metalex::signer::tests::sign_eip191_personal_matches_cast_known_answer_vector",
+      "metalex::signer::tests::sign_eip712_digest_matches_cast_known_answer_vector",
+      "metalex::signer::tests::ecrecover_round_trips_every_signing_mode",
+    ]);
+  } catch {
+    k256_signer_ecrecover_ok = false;
+  }
+
+  try {
+    sqlite_restart_persistence_ok = check(daemonManifestPath, "metalex_engagement_persists_across_a_fresh_process_view", [
+      "store::tests::metalex_engagement_persists_across_a_fresh_process_view",
+    ]);
+  } catch {
+    sqlite_restart_persistence_ok = false;
+  }
+
+  try {
+    backup_roundtrip_ok = check(daemonManifestPath, "metalex_backup_round_trips_through_wipe_and_restore", [
+      "store::tests::metalex_backup_round_trips_through_wipe_and_restore",
+    ]);
+  } catch {
+    backup_roundtrip_ok = false;
+  }
+
+  const ok = persona_kdf_disjoint_ok && k256_signer_ecrecover_ok && sqlite_restart_persistence_ok && backup_roundtrip_ok;
+  process.stdout.write(
+    `${JSON.stringify({
+      ok,
+      persona_kdf_disjoint_ok,
+      k256_signer_ecrecover_ok,
+      sqlite_restart_persistence_ok,
+      backup_roundtrip_ok,
+    })}\n`
+  );
+  process.exit(ok ? 0 : 1);
+}
+
 // Stage 0 (S0-1) core-model gates: static (Lean import separation, Rust
 // purity boundary, zero-sorry, emitter drift), mutation (Stratum 5
 // non-exhaustive-match), and execution (Lean build + Rust test suite
@@ -5184,6 +5268,9 @@ if (args.includes("--verify-rust-core")) {
 if (args.includes("--verify-mpc-core")) {
   runVerifyMpcCore();
 }
+if (args.includes("--verify-metalex-keys")) {
+  runVerifyMetalexKeys();
+}
 if (args.includes("--verify-core-model")) {
   runVerifyCoreModel();
 }
@@ -5320,7 +5407,8 @@ if (
   !args.includes("--verify-interface-quicksync") &&
   !args.includes("--verify-interface-relayer") &&
   !args.includes("--verify-evm-poller") &&
-  !args.includes("--verify-interface-relayer-multichain")
+  !args.includes("--verify-interface-relayer-multichain") &&
+  !args.includes("--verify-metalex-keys")
 ) {
   const files = [];
   for (const root of ["packages", "apps"]) {

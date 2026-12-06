@@ -14,6 +14,19 @@
 //! note) — history for a session the process never actually initialized is
 //! unrepresentable.
 //!
+//! M2 adds `metalex_engagement` (AC-036/AC-037): one row per MetaLeX
+//! persona/engagement index — `(idx, kind, persona, address_hex,
+//! encrypted_meta_blob)` — foreign-keyed to the same `state` row with
+//! `ON DELETE CASCADE`, so an engagement row for a session the process
+//! never initialized is equally unrepresentable. `wipe_metalex_engagements`
+//! clears the table directly (AC-016); `export_metalex_backup` /
+//! `import_metalex_backup` round-trip every row through
+//! `armada_crypto::backup::seal_bytes`/`open_bytes`'s real AES-256-GCM
+//! envelope (AC-019, AC-020) — the same audited AEAD primitive
+//! `crates/daemon/src/routes.rs`'s `/backup/export`/`/backup/restore`
+//! already use for the root secret, generalized to arbitrary bytes rather
+//! than re-implemented.
+//!
 //! Each call below opens its own short-lived `Connection` (matching the
 //! call shape the Stage 0 `sqlite3`-subprocess version already used, and
 //! what `server.rs` still calls per-request) rather than holding one open
@@ -51,6 +64,15 @@ CREATE TABLE IF NOT EXISTS history (
   event_json TEXT NOT NULL,
   effect_json TEXT NOT NULL,
   mode_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS metalex_engagement (
+  state_id INTEGER NOT NULL REFERENCES state(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  persona TEXT NOT NULL,
+  address_hex TEXT NOT NULL,
+  encrypted_meta_blob BLOB NOT NULL,
+  PRIMARY KEY (state_id, idx)
 );
 ";
 const IDLE_MODE_JSON: &str = "{\"type\":\"Idle\"}";
@@ -129,6 +151,159 @@ pub fn history(db_path: &Path) -> Result<Vec<HistoryRow>, StoreError> {
         out.push(row?);
     }
     Ok(out)
+}
+
+/// A `metalex_engagement` row (AC-036/AC-037): `idx` is the engagement
+/// index, `kind` distinguishes an ephemeral engagement row from a durable
+/// persona row, `persona` is the persona tag that produced `address_hex`
+/// via `armada_crypto::derive_persona_signing_key`, and
+/// `encrypted_meta_blob` is caller-encrypted engagement metadata — never
+/// raw key material (AC-037: "zero raw keys cross into JS/TS").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetalexEngagementRow {
+    pub idx: u32,
+    pub kind: String,
+    pub persona: String,
+    pub address_hex: String,
+    pub encrypted_meta_blob: Vec<u8>,
+}
+
+/// Upserts one `metalex_engagement` row under the singleton `state` row —
+/// re-deriving the same `idx` (e.g. after a persona key rotation) replaces
+/// the prior row rather than leaving two engagement rows for one index.
+pub fn put_metalex_engagement(db_path: &Path, row: &MetalexEngagementRow) -> Result<(), StoreError> {
+    let conn = open(db_path)?;
+    conn.execute(
+        "INSERT INTO metalex_engagement (state_id, idx, kind, persona, address_hex, encrypted_meta_blob)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(state_id, idx) DO UPDATE SET
+           kind = excluded.kind,
+           persona = excluded.persona,
+           address_hex = excluded.address_hex,
+           encrypted_meta_blob = excluded.encrypted_meta_blob",
+        params![row.idx, row.kind, row.persona, row.address_hex, row.encrypted_meta_blob],
+    )?;
+    Ok(())
+}
+
+/// Every `metalex_engagement` row, ordered by `idx` — survives a daemon
+/// restart (AC-007) exactly as `history` does, via a fresh `Connection`
+/// against the same on-disk file.
+pub fn metalex_engagements(db_path: &Path) -> Result<Vec<MetalexEngagementRow>, StoreError> {
+    let conn = open(db_path)?;
+    let mut stmt =
+        conn.prepare("SELECT idx, kind, persona, address_hex, encrypted_meta_blob FROM metalex_engagement ORDER BY idx ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(MetalexEngagementRow {
+            idx: row.get(0)?,
+            kind: row.get(1)?,
+            persona: row.get(2)?,
+            address_hex: row.get(3)?,
+            encrypted_meta_blob: row.get(4)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// Clears every `metalex_engagement` row (AC-016) — targets the table
+/// directly rather than deleting the `state` row (which would also
+/// cascade-delete `history`): a MetaLeX wipe resets personas/engagements
+/// only, never the client's `ClientMode`/history.
+pub fn wipe_metalex_engagements(db_path: &Path) -> Result<(), StoreError> {
+    let conn = open(db_path)?;
+    conn.execute("DELETE FROM metalex_engagement", [])?;
+    Ok(())
+}
+
+/// Length-prefixed, big-endian-`u32`-delimited encoding of every
+/// `metalex_engagement` row — the plaintext `export_metalex_backup` seals
+/// and `import_metalex_backup` parses back after authentication. Kept
+/// private: the wire shape is this module's own implementation detail,
+/// never a second format `armada_crypto` or an HTTP boundary needs to
+/// agree on.
+fn encode_metalex_rows(rows: &[MetalexEngagementRow]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&(rows.len() as u32).to_be_bytes());
+    for row in rows {
+        buf.extend_from_slice(&row.idx.to_be_bytes());
+        for field in [row.kind.as_bytes(), row.persona.as_bytes(), row.address_hex.as_bytes()] {
+            buf.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            buf.extend_from_slice(field);
+        }
+        buf.extend_from_slice(&(row.encrypted_meta_blob.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&row.encrypted_meta_blob);
+    }
+    buf
+}
+
+fn decode_metalex_rows(buf: &[u8]) -> Result<Vec<MetalexEngagementRow>, StoreError> {
+    fn take<'a>(buf: &mut &'a [u8], len: usize) -> Result<&'a [u8], StoreError> {
+        if buf.len() < len {
+            return Err(StoreError("truncated metalex backup payload".to_string()));
+        }
+        let (head, tail) = buf.split_at(len);
+        *buf = tail;
+        Ok(head)
+    }
+    fn take_u32(buf: &mut &[u8]) -> Result<u32, StoreError> {
+        let bytes: [u8; 4] = take(buf, 4)?.try_into().expect("take(4) returns exactly 4 bytes");
+        Ok(u32::from_be_bytes(bytes))
+    }
+    fn take_string(buf: &mut &[u8]) -> Result<String, StoreError> {
+        let len = take_u32(buf)? as usize;
+        let bytes = take(buf, len)?;
+        String::from_utf8(bytes.to_vec()).map_err(|e| StoreError(format!("non-UTF-8 metalex backup field: {e}")))
+    }
+
+    let mut cursor = buf;
+    let row_count = take_u32(&mut cursor)?;
+    let mut rows = Vec::with_capacity(row_count as usize);
+    for _ in 0..row_count {
+        let idx = take_u32(&mut cursor)?;
+        let kind = take_string(&mut cursor)?;
+        let persona = take_string(&mut cursor)?;
+        let address_hex = take_string(&mut cursor)?;
+        let blob_len = take_u32(&mut cursor)? as usize;
+        let encrypted_meta_blob = take(&mut cursor, blob_len)?.to_vec();
+        rows.push(MetalexEngagementRow { idx, kind, persona, address_hex, encrypted_meta_blob });
+    }
+    Ok(rows)
+}
+
+/// Seals every `metalex_engagement` row into one `armada_crypto::BackupBlob`
+/// (AC-019, AC-020) — the real AES-256-GCM envelope `routes.rs`'s
+/// `/backup/export` already uses, generalized via `backup::seal_bytes` to
+/// arbitrary plaintext instead of the fixed 40-byte root-secret shape.
+pub fn export_metalex_backup(
+    db_path: &Path,
+    passphrase: &str,
+    iterations: u32,
+) -> Result<armada_crypto::BackupBlob, StoreError> {
+    let rows = metalex_engagements(db_path)?;
+    let plaintext = encode_metalex_rows(&rows);
+    let (salt, nonce) = armada_crypto::backup::random_salt_and_nonce();
+    armada_crypto::backup::seal_bytes(&plaintext, passphrase, iterations, salt, nonce)
+        .map_err(|e| StoreError(e.to_string()))
+}
+
+/// Opens `blob` (fails closed on a wrong passphrase or any tamper — AC-019,
+/// AC-020) and upserts every decoded row via `put_metalex_engagement`, so a
+/// restore never leaves a stale row from before the backup was taken.
+pub fn import_metalex_backup(
+    db_path: &Path,
+    blob: &armada_crypto::BackupBlob,
+    passphrase: &str,
+) -> Result<(), StoreError> {
+    let plaintext = armada_crypto::backup::open_bytes(blob, passphrase).map_err(|e| StoreError(e.to_string()))?;
+    let rows = decode_metalex_rows(&plaintext)?;
+    for row in &rows {
+        put_metalex_engagement(db_path, row)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -215,5 +390,104 @@ mod tests {
         conn.execute("DELETE FROM state WHERE id = 1", []).expect("delete state row");
         let remaining: i64 = conn.query_row("SELECT COUNT(*) FROM history", [], |row| row.get(0)).expect("count");
         assert_eq!(remaining, 0);
+    }
+
+    fn sample_row(idx: u32) -> MetalexEngagementRow {
+        MetalexEngagementRow {
+            idx,
+            kind: "persona".to_string(),
+            persona: "wallet".to_string(),
+            address_hex: format!("0x{:040x}", idx),
+            encrypted_meta_blob: vec![idx as u8; 8],
+        }
+    }
+
+    #[test]
+    fn metalex_engagement_persists_across_a_fresh_process_view() {
+        let dir = scratch_dir("store-metalex-restart");
+        let db = dir.join("daemon.sqlite3");
+        let _ = fs::remove_file(&db);
+        init(&db).expect("init");
+
+        put_metalex_engagement(&db, &sample_row(0)).expect("put");
+        put_metalex_engagement(&db, &sample_row(1)).expect("put");
+
+        // Simulate a daemon restart: load again through a brand new
+        // `rusqlite::Connection` pointed at the same database file (AC-007).
+        let rows = metalex_engagements(&db).expect("load after restart");
+        assert_eq!(rows, vec![sample_row(0), sample_row(1)]);
+    }
+
+    #[test]
+    fn metalex_engagement_upsert_replaces_the_prior_row_for_the_same_index() {
+        let dir = scratch_dir("store-metalex-upsert");
+        let db = dir.join("daemon.sqlite3");
+        let _ = fs::remove_file(&db);
+        init(&db).expect("init");
+
+        put_metalex_engagement(&db, &sample_row(0)).expect("put");
+        let mut replaced = sample_row(0);
+        replaced.persona = "trading".to_string();
+        put_metalex_engagement(&db, &replaced).expect("put replacement");
+
+        let rows = metalex_engagements(&db).expect("load");
+        assert_eq!(rows, vec![replaced]);
+    }
+
+    #[test]
+    fn metalex_engagement_cascades_with_the_state_row() {
+        let dir = scratch_dir("store-metalex-fk-cascade");
+        let db = dir.join("daemon.sqlite3");
+        let _ = fs::remove_file(&db);
+        init(&db).expect("init");
+        put_metalex_engagement(&db, &sample_row(0)).expect("put");
+
+        let conn = open(&db).expect("open");
+        conn.execute("DELETE FROM state WHERE id = 1", []).expect("delete state row");
+        let remaining: i64 =
+            conn.query_row("SELECT COUNT(*) FROM metalex_engagement", [], |row| row.get(0)).expect("count");
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn wipe_metalex_engagements_clears_the_table_without_touching_state() {
+        let dir = scratch_dir("store-metalex-wipe");
+        let db = dir.join("daemon.sqlite3");
+        let _ = fs::remove_file(&db);
+        init(&db).expect("init");
+        append(&db, "{}", "{}", "{\"type\":\"Idle\"}").expect("append");
+        put_metalex_engagement(&db, &sample_row(0)).expect("put");
+
+        wipe_metalex_engagements(&db).expect("wipe");
+
+        assert!(metalex_engagements(&db).expect("load").is_empty());
+        let (mode_json, count) = load_current(&db).expect("load state");
+        assert_eq!(mode_json, "{\"type\":\"Idle\"}");
+        assert_eq!(count, 1, "wiping engagements must not touch history");
+    }
+
+    #[test]
+    fn metalex_backup_round_trips_through_wipe_and_restore() {
+        let dir = scratch_dir("store-metalex-backup");
+        let db = dir.join("daemon.sqlite3");
+        let _ = fs::remove_file(&db);
+        init(&db).expect("init");
+        put_metalex_engagement(&db, &sample_row(0)).expect("put");
+        put_metalex_engagement(&db, &sample_row(1)).expect("put");
+
+        let blob = export_metalex_backup(&db, "correct horse battery staple", 10_000).expect("export");
+
+        wipe_metalex_engagements(&db).expect("wipe");
+        assert!(metalex_engagements(&db).expect("load").is_empty(), "wipe must clear the table before restore");
+
+        import_metalex_backup(&db, &blob, "correct horse battery staple").expect("import");
+        let restored = metalex_engagements(&db).expect("load after restore");
+        assert_eq!(restored, vec![sample_row(0), sample_row(1)]);
+
+        // AC-020: a wrong passphrase must fail closed, never restore
+        // anything.
+        wipe_metalex_engagements(&db).expect("wipe");
+        assert!(import_metalex_backup(&db, &blob, "wrong passphrase").is_err());
+        assert!(metalex_engagements(&db).expect("load").is_empty());
     }
 }
