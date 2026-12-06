@@ -1,0 +1,120 @@
+{
+  "id": "derived-arc-622d",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a custodian verifies a proof then the custodian submits a calldata.\nWhat holds now? Describe the current, observed state. MetaLeX clean engagement addresses can be funded only via direct PrivacyPool unshield, with no daemon route, web toggle, or fixturenet runner executing a HubCustodian standing-inventory payout backed by a co-signed Nitro channel update and SHIELD settlement.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The MetaLeX Nitro funding verification output reports ok equal to true, channel_update_signed_ok equal to true, hub_inventory_payout_ok equal to true, shield_settlement_ok equal to true, provenance_assertion_ok equal to true, and fixturenet_manifest_required_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-metalex-nitro-funding returning single-line JSON {ok, channel_update_signed_ok, hub_inventory_payout_ok, shield_settlement_ok, provenance_assertion_ok, fixturenet_manifest_required_ok} (exit 0 iff ok===true). Supersedes anvil-fallback pebble arc-034 (do NOT deploy toy contracts on anvil; armada-client builds no chain environment of its own per docs/SPEC.md \u00a74). Build on M6 and M9 reusing existing HubCustodian and Nitro channel plumbing with zero duplicated custody code: (1) Add crates/daemon/src/metalex_nitro.rs (disjoint module from metalex.rs, metalex_funding.rs, and metalex_cyberraise.rs) exposing POST /metalex/fund-from-nitro wired in server.rs and lib.rs: step through core_model::engagement_step(FundingSource::ArmadaNitroHub), reuse crates/daemon/src/hub_custodian_rpc.rs and crates/armada-crypto/src/hub_custodian.rs (AC-031) to co-sign an off-chain ArmadaNitroAdjudicator channel update with the hub delegate, trigger HubCustodian.execute standing-inventory payout to the SQLite-verified derived clean engagement address, and verify hub reimbursement settlement via AllocationType.SHIELD = 3. (2) Add a Fund via Nitro Hub funding-source toggle to the apps/web Act 2 panel (zero node:* imports). (3) Add scripts/metalex-fixturenet-nitro-funding.mjs requiring FIXTURENET_MANIFEST (failing loud when unset or missing armadaNitro.hubCustodian / armadaNitro.adjudicator \u2014 zero anvil fallback) to run live against the armada-nitro fixturenet and reuse M6's AC-038 provenance checker to confirm inbound payout originates from HubCustodian/armada-nitro hub. (4) Add --verify-metalex-nitro-funding to scripts/test.mjs (excluded from default sweep): when FIXTURENET_MANIFEST is set, run scripts/metalex-fixturenet-nitro-funding.mjs live against the fixturenet; inside isolated CI/gate containers without FIXTURENET_MANIFEST, verify scripts/metalex-fixturenet-nitro-funding.mjs fails loud without a manifest (fixturenet_manifest_required_ok), and run cargo test + compiled armada-daemon HTTP checks against a local JSON-RPC boundary test server (zero anvil contract deployment) confirming channel-update signing, HubCustodian.execute calldata, AllocationType.SHIELD=3 settlement encoding, and AC-038 provenance assertion. Keep cargo test, npm run build, --verify-hub-custodian-evm, and npm run check green. Use scripts/test.mjs with interpreter node and args ['--verify-metalex-nitro-funding'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/metalex_nitro.rs, crates/daemon/src/server.rs, crates/daemon/src/lib.rs, apps/web/, scripts/metalex-fixturenet-nitro-funding.mjs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing custodian, proof, and calldata vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed fund-from-nitro route in crates/daemon/src/metalex_nitro.rs and apps/web toggle.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-031 real HubCustodian execution and AC-038 hub funding provenance via core_model::engagement_step.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate channelId, payout amounts, SQLite-registered derived clean address, and fixturenet manifest strictly at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test (forbid(unsafe_code)), tsc -b, and zero node:* in apps/web green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-metalex-nitro-funding, --verify-hub-custodian-evm, and npm run check pass.",
+  "restatement": "If a custodian X1 verifies a proof then the custodian X1 submits a calldata.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a custodian X1 verifies a proof then the custodian X1 submits a calldata."
+    }
+  ],
+  "goal": "If a custodian X1 verifies a proof then the custodian X1 submits a calldata.",
+  "acceptance_criteria": [
+    "If a custodian X1 verifies a proof then the custodian X1 submits a calldata. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a custodian X1 verifies a proof then the custodian X1 submits a calldata. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a custodian X1 verifies a proof then the custodian X1 submits a calldata. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a custodian X1 verifies a proof then the custodian X1 submits a calldata. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "channel_update_signed_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "hub_inventory_payout_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "shield_settlement_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "provenance_assertion_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "fixturenet_manifest_required_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-metalex-nitro-funding"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing custodian, proof, and calldata vocabulary."
+    },
+    {
+      "acceptance": "Add typed fund-from-nitro route in crates/daemon/src/metalex_nitro.rs and apps/web toggle.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-031 real HubCustodian execution and AC-038 hub funding provenance via core_model::engagement_step.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate channelId, payout amounts, SQLite-registered derived clean address, and fixturenet manifest strictly at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test (forbid(unsafe_code)), tsc -b, and zero node:* in apps/web green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-metalex-nitro-funding, --verify-hub-custodian-evm, and npm run check pass.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-031",
+    "AC-038"
+  ]
+}
