@@ -317,3 +317,84 @@ export async function signAndRelayMetalexAgreement(
 ): Promise<MetalexSignAndRelayResponse> {
   return postJson<MetalexSignAndRelayResponse>(baseUrl, "/metalex/cybersign/sign-and-relay", request, [200]);
 }
+
+/**
+ * MetaLeX Act 2 (cyberRAISE, pebble arc-da3, M9): AC-038 pool funding/
+ * return (`crates/daemon/src/metalex_funding.rs`, reused verbatim from M6
+ * — never a second funding pipeline) plus the three new cyberRAISE
+ * routes (`crates/daemon/src/metalex_cyberraise.rs`). Zero raw key
+ * material or chain RPC credentials cross into this browser panel: every
+ * derivation, signature, and provenance check happens inside the daemon.
+ */
+export type FundFromPoolResponse =
+  | { accepted: true; source: string; address: string }
+  | { accepted: false; rejection: string };
+
+export type ReturnToPoolResponse = { accepted: true; destination: string } | { accepted: false; rejection: string };
+
+export interface CyberraiseActionResponse {
+  tx_hash: string;
+  signer: string;
+  on_chain_signature_verified: boolean;
+}
+
+export interface SignDealAndPayResponse extends CyberraiseActionResponse {
+  finalizer_verified: boolean;
+}
+
+/** `POST /metalex/fund-from-pool` (AC-038 inbound half) — the SAME route M6's funding panel would use. */
+export async function fundFromPool(
+  baseUrl: string,
+  request: { chain_id: number; target_address: string; source: "privacy_pool" | "relayer" | "armada_nitro_hub" }
+): Promise<FundFromPoolResponse> {
+  return postJson<FundFromPoolResponse>(baseUrl, "/metalex/fund-from-pool", request, [200, 422]);
+}
+
+/** `POST /metalex/return-to-pool` (AC-038 outbound half) — a `"0zk..."`-prefixed `destination` shields gaslessly back to the pool. */
+export async function returnToPool(
+  baseUrl: string,
+  request: { chain_id: number; source_address: string; destination: string }
+): Promise<ReturnToPoolResponse> {
+  return postJson<ReturnToPoolResponse>(baseUrl, "/metalex/return-to-pool", request, [200, 422]);
+}
+
+/** `POST /metalex/cyberraise/submit-eoi`: signs a dynamic-domain `RoundManager` `SubmitEOI` payload and submits `submitEOI`. Requires the engagement already be `Funded`. */
+export async function submitEoi(
+  baseUrl: string,
+  request: {
+    root_secret_hex: string;
+    persona_tag: string;
+    index: number;
+    chain_id: number;
+    round_manager: string;
+    round_id_hex: string;
+    amount_hex: string;
+  }
+): Promise<CyberraiseActionResponse> {
+  return postJson<CyberraiseActionResponse>(baseUrl, "/metalex/cyberraise/submit-eoi", request, [200]);
+}
+
+/** `POST /metalex/cyberraise/recall-eoi`: signs a dynamic-domain `RoundManager` `RecallEOI` payload and submits `recallEOI`. */
+export async function recallEoi(
+  baseUrl: string,
+  request: { root_secret_hex: string; persona_tag: string; index: number; chain_id: number; round_manager: string; round_id_hex: string }
+): Promise<CyberraiseActionResponse> {
+  return postJson<CyberraiseActionResponse>(baseUrl, "/metalex/cyberraise/recall-eoi", request, [200]);
+}
+
+/** `POST /metalex/cyberraise/sign-deal-and-pay`: refuses unless the real on-chain `CyberAgreementRegistry` finalizer is exactly this engagement's own address (AC-036 non-reuse), then signs a dynamic-domain `DealManager` `DealPayment` payload and submits `payDeal`. */
+export async function signDealAndPay(
+  baseUrl: string,
+  request: {
+    root_secret_hex: string;
+    persona_tag: string;
+    index: number;
+    chain_id: number;
+    cyber_agreement_registry: string;
+    deal_manager: string;
+    deal_id_hex: string;
+    amount_hex: string;
+  }
+): Promise<SignDealAndPayResponse> {
+  return postJson<SignDealAndPayResponse>(baseUrl, "/metalex/cyberraise/sign-deal-and-pay", request, [200]);
+}

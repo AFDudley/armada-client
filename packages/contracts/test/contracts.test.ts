@@ -36,6 +36,15 @@ import {
   encodeVoidContractFor,
   encodeAgreements,
   decodeAgreements,
+  SUBMIT_EOI_SELECTOR,
+  RECALL_EOI_SELECTOR,
+  PAY_DEAL_SELECTOR,
+  encodeSubmitEoi,
+  encodeRecallEoi,
+  encodePayDeal,
+  submitEoiDigest,
+  recallEoiDigest,
+  dealPaymentDigest,
 } from "../src/index.js";
 
 // Ground-truth values come from `cast` (Foundry), not from running this code.
@@ -443,4 +452,81 @@ describe("CyberAgreementRegistry cybersign (pebble arc-326, M5)", () => {
     assert.equal(agreement.expiry, 999n);
   });
 });
+
+describe("RoundManager/DealManager cyberRAISE Act 2 (pebble arc-da3, M9)", () => {
+  it("selectors match crates/daemon/src/metalex_cyberraise.rs::abi's own best-available reconstruction", () => {
+    // RoundManager/DealManager are not published in a public repository
+    // (unlike CyberAgreementRegistry) — these are independently computed
+    // via `ethers.id()` (a completely separate keccak256 implementation
+    // from the Rust side), never copied from the Rust constant.
+    assert.equal(SUBMIT_EOI_SELECTOR, "0x0f582e9e");
+    assert.equal(RECALL_EOI_SELECTOR, "0x961aed83");
+    assert.equal(PAY_DEAL_SELECTOR, "0x1690eaf2");
+  });
+
+  it("encodeSubmitEoi / encodeRecallEoi / encodePayDeal round-trip through ethers decode", () => {
+    const bidder = "0x1111111111111111111111111111111111111111";
+    const roundId = "0x2222222222222222222222222222222222222222222222222222222222222222";
+    const amount = 1_000_000n;
+    const signature = "0xdeadbeef";
+
+    const submitCalldata = encodeSubmitEoi(bidder, roundId, amount, signature);
+    assert.ok(submitCalldata.startsWith(SUBMIT_EOI_SELECTOR));
+    const decodedSubmit = new Interface(["function submitEOI(address,bytes32,uint256,bytes)"]).decodeFunctionData(
+      "submitEOI",
+      submitCalldata
+    );
+    assert.equal((decodedSubmit[0] as string).toLowerCase(), bidder);
+    assert.equal(decodedSubmit[1], roundId);
+    assert.equal(decodedSubmit[2], amount);
+    assert.equal(decodedSubmit[3], signature);
+
+    const recallCalldata = encodeRecallEoi(bidder, roundId, signature);
+    assert.ok(recallCalldata.startsWith(RECALL_EOI_SELECTOR));
+    const decodedRecall = new Interface(["function recallEOI(address,bytes32,bytes)"]).decodeFunctionData(
+      "recallEOI",
+      recallCalldata
+    );
+    assert.equal((decodedRecall[0] as string).toLowerCase(), bidder);
+    assert.equal(decodedRecall[1], roundId);
+    assert.equal(decodedRecall[2], signature);
+
+    const dealId = "0x3333333333333333333333333333333333333333333333333333333333333333";
+    const payCalldata = encodePayDeal(bidder, dealId, amount, signature);
+    assert.ok(payCalldata.startsWith(PAY_DEAL_SELECTOR));
+    const decodedPay = new Interface(["function payDeal(address,bytes32,uint256,bytes)"]).decodeFunctionData("payDeal", payCalldata);
+    assert.equal((decodedPay[0] as string).toLowerCase(), bidder);
+    assert.equal(decodedPay[1], dealId);
+    assert.equal(decodedPay[2], amount);
+    assert.equal(decodedPay[3], signature);
+  });
+
+  it("submitEoiDigest / recallEoiDigest / dealPaymentDigest match crates/armada-crypto's own known-answer vectors", () => {
+    // The EXACT same inputs `metalex_eip712.rs`'s
+    // `submit_eoi_digest_matches_independently_computed_known_answer_vector`/
+    // `deal_payment_digest_matches_independently_computed_known_answer_vector`
+    // unit tests pin — an independent TypeScript implementation
+    // (`ethers.TypedDataEncoder`) reproducing the exact Rust hand-built digest.
+    const roundManager = "0x0000000000000000000000000000000000000abc";
+    const dealManager = "0x0000000000000000000000000000000000000def";
+    const bidder = "0x0000000000000000000000000000000000000001";
+    const roundId = ("0x" + "11".repeat(32)) as `0x${string}`;
+    const dealId = ("0x" + "22".repeat(32)) as `0x${string}`;
+    const amount = 1_000_000n;
+
+    assert.equal(
+      submitEoiDigest(1, roundManager, { roundId, bidder, amount }),
+      "0xc720729572cb16c1fd35d6eb5642e0d6757c0fe3324593710e607f1f55da3ef5"
+    );
+    assert.equal(
+      recallEoiDigest(1, roundManager, { roundId, bidder }),
+      "0x6a850c39616230ad4b3d7c4314909d9c34656567f3435a1c9551678adce89f0b"
+    );
+    assert.equal(
+      dealPaymentDigest(1, dealManager, { dealId, payer: bidder, amount }),
+      "0x6007e2ea0e1c74df3e6a0214369837ac3f53f2d643b6028058677889e456bb90"
+    );
+  });
+});
+
 

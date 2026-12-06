@@ -321,13 +321,13 @@ pub fn list_engagements(db_path: &Path) -> Response {
 /// `mapping`/dynamic-array member skipped (Solidity's automatic public
 /// getter never returns those), independently reconstructed in this
 /// module's own unit tests against `cast abi-encode`/`cast calldata`.
-mod abi {
+pub(crate) mod abi {
     use armada_crypto::{Address, B256, U256};
 
     const AGREEMENTS_SELECTOR: [u8; 4] = [0x9e, 0x1f, 0x68, 0xc7];
     const SIGN_CONTRACT_FOR_SELECTOR: [u8; 4] = [0xb0, 0x80, 0xdf, 0x3a];
 
-    fn pad_address(addr: Address) -> [u8; 32] {
+    pub(crate) fn pad_address(addr: Address) -> [u8; 32] {
         let mut out = [0u8; 32];
         out[12..].copy_from_slice(addr.as_slice());
         out
@@ -344,7 +344,7 @@ mod abi {
     /// `bytes`/`string` ABI-encoded as a standalone dynamic value: a
     /// 32-byte length then the data right-padded to a multiple of 32 —
     /// identical byte layout for both types.
-    fn encode_dynamic_tail(data: &[u8]) -> Vec<u8> {
+    pub(crate) fn encode_dynamic_tail(data: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(32 + data.len().div_ceil(32) * 32);
         out.extend_from_slice(&U256::from(data.len()).to_be_bytes::<32>());
         out.extend_from_slice(data);
@@ -460,7 +460,7 @@ struct SignAndRelayWire {
     on_chain_signature_verified: bool,
 }
 
-fn rpc_error_response(e: impl std::fmt::Display) -> Response {
+pub(crate) fn rpc_error_response(e: impl std::fmt::Display) -> Response {
     json_response(502, &serde_json::json!({ "error": e.to_string(), "code": "RPC_ERROR" }))
 }
 

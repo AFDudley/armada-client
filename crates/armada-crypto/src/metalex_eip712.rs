@@ -234,6 +234,133 @@ pub fn void_signature_data_digest(chain_id: U256, verifying_contract: Address, d
 }
 
 // ---------------------------------------------------------------------
+// RoundManager / DealManager officer-signed payloads (M9/arc-da3,
+// AC-036/AC-038 cyberRAISE Act 2): `submitEOI`/`recallEOI` on
+// `RoundManager` and `payDeal`'s officer-signed payment authorization on
+// `DealManager`, both through the SAME dynamic-domain
+// `officer_signature_digest` this module already builds for that pair of
+// consumers (see that function's own doc comment).
+//
+// # Ground truth
+//
+// Unlike `CyberAgreementRegistry`/`RicardianTripler` adoption above,
+// MetaLeX's `RoundManager`/`DealManager` cyberRAISE contracts are not
+// published in a public repository at the time this module was written —
+// the same situation `crates/daemon/src/relay.rs`'s
+// `METALEX_RICARDIAN_TRIPLER_ADOPT_SELECTOR` doc comment already
+// documents for `RicardianTripler`. These three type strings are this
+// crate's own best-available reconstruction of an officer-signed
+// EOI submission/recall and deal payment, built from the same
+// `EIP712Lib.hashTypedData(name, version, verifyingContract, structHash)`
+// shape `officer_signature_digest` already implements for this exact
+// contract pair — they could not be independently confirmed against real
+// deployed source the way `CyberAgreementRegistry`'s types were. Every
+// typehash/struct-hash/digest below IS independently cross-checked
+// against `ethers`'s own `keccak256`/`AbiCoder` (a completely separate
+// implementation, never this module hashing against itself) in this
+// module's own unit tests below.
+// ---------------------------------------------------------------------
+
+/// `RoundManager`'s EIP-712 domain name — `crates/daemon/src/metalex_cyberraise.rs`'s
+/// `--metalex-target`-allow-listed `round_manager` address is this
+/// digest's `verifying_contract`.
+pub const ROUND_MANAGER_NAME: &str = "RoundManager";
+pub const ROUND_MANAGER_VERSION: &str = "1";
+/// `DealManager`'s EIP-712 domain name — same allow-list, `deal_manager`.
+pub const DEAL_MANAGER_NAME: &str = "DealManager";
+pub const DEAL_MANAGER_VERSION: &str = "1";
+
+const SUBMIT_EOI_TYPE: &str = "SubmitEOI(bytes32 roundId,address bidder,uint256 amount)";
+
+pub fn submit_eoi_typehash() -> [u8; 32] {
+    keccak256(SUBMIT_EOI_TYPE.as_bytes()).0
+}
+
+/// What a cyberRAISE bidder's officer key signs to submit an Expression
+/// Of Interest into `roundId` for `amount` — the engagement's own derived
+/// clean address (AC-037) is always `bidder`.
+#[derive(Debug, Clone, Copy)]
+pub struct SubmitEoiData {
+    pub round_id: B256,
+    pub bidder: Address,
+    pub amount: U256,
+}
+
+pub fn submit_eoi_struct_hash(data: &SubmitEoiData) -> [u8; 32] {
+    let mut encoded = [0u8; 32 * 4];
+    encoded[0..32].copy_from_slice(&submit_eoi_typehash());
+    encoded[32..64].copy_from_slice(data.round_id.as_slice());
+    encoded[64..96].copy_from_slice(&pad_address(data.bidder));
+    encoded[96..128].copy_from_slice(&data.amount.to_be_bytes::<32>());
+    keccak256(encoded).0
+}
+
+/// `officer_signature_digest(ROUND_MANAGER_NAME, ROUND_MANAGER_VERSION, ...)`
+/// over `submit_eoi_struct_hash(data)`.
+pub fn submit_eoi_digest(chain_id: U256, verifying_contract: Address, data: &SubmitEoiData) -> [u8; 32] {
+    officer_signature_digest(ROUND_MANAGER_NAME, ROUND_MANAGER_VERSION, chain_id, verifying_contract, submit_eoi_struct_hash(data))
+}
+
+const RECALL_EOI_TYPE: &str = "RecallEOI(bytes32 roundId,address bidder)";
+
+pub fn recall_eoi_typehash() -> [u8; 32] {
+    keccak256(RECALL_EOI_TYPE.as_bytes()).0
+}
+
+/// What a bidder's officer key signs to recall (withdraw) a previously
+/// submitted EOI from `roundId`.
+#[derive(Debug, Clone, Copy)]
+pub struct RecallEoiData {
+    pub round_id: B256,
+    pub bidder: Address,
+}
+
+pub fn recall_eoi_struct_hash(data: &RecallEoiData) -> [u8; 32] {
+    let mut encoded = [0u8; 32 * 3];
+    encoded[0..32].copy_from_slice(&recall_eoi_typehash());
+    encoded[32..64].copy_from_slice(data.round_id.as_slice());
+    encoded[64..96].copy_from_slice(&pad_address(data.bidder));
+    keccak256(encoded).0
+}
+
+pub fn recall_eoi_digest(chain_id: U256, verifying_contract: Address, data: &RecallEoiData) -> [u8; 32] {
+    officer_signature_digest(ROUND_MANAGER_NAME, ROUND_MANAGER_VERSION, chain_id, verifying_contract, recall_eoi_struct_hash(data))
+}
+
+const DEAL_PAYMENT_TYPE: &str = "DealPayment(bytes32 dealId,address payer,uint256 amount)";
+
+pub fn deal_payment_typehash() -> [u8; 32] {
+    keccak256(DEAL_PAYMENT_TYPE.as_bytes()).0
+}
+
+/// What the `CyberAgreementRegistry`-finalized party's officer key signs
+/// to authorize `DealManager` paying `amount` against `dealId` —
+/// `crates/daemon/src/metalex_cyberraise.rs::sign_deal_and_pay` only ever
+/// builds this once the SAME `dealId`, read as a `CyberAgreementRegistry`
+/// `contractId`, already names `payer` as its on-chain `finalizer`
+/// (AC-036 non-reuse: a deal payment is bound to whichever party actually
+/// finalized that agreement, never a different signer).
+#[derive(Debug, Clone, Copy)]
+pub struct DealPaymentData {
+    pub deal_id: B256,
+    pub payer: Address,
+    pub amount: U256,
+}
+
+pub fn deal_payment_struct_hash(data: &DealPaymentData) -> [u8; 32] {
+    let mut encoded = [0u8; 32 * 4];
+    encoded[0..32].copy_from_slice(&deal_payment_typehash());
+    encoded[32..64].copy_from_slice(data.deal_id.as_slice());
+    encoded[64..96].copy_from_slice(&pad_address(data.payer));
+    encoded[96..128].copy_from_slice(&data.amount.to_be_bytes::<32>());
+    keccak256(encoded).0
+}
+
+pub fn deal_payment_digest(chain_id: U256, verifying_contract: Address, data: &DealPaymentData) -> [u8; 32] {
+    officer_signature_digest(DEAL_MANAGER_NAME, DEAL_MANAGER_VERSION, chain_id, verifying_contract, deal_payment_struct_hash(data))
+}
+
+// ---------------------------------------------------------------------
 // RicardianTripler adoption: raw (non-EIP-712) `keccak256(abi.encode(details))`.
 // ---------------------------------------------------------------------
 
@@ -607,6 +734,63 @@ mod tests {
         assert_eq!(
             B256::from(shield_intent_digest(U256::from(1u64), verifying_contract, &intent)),
             b256("0xd207ca8677d24bd199b917f4494fb29eb8edbf7425080d79579e45d401ba7f1e")
+        );
+    }
+
+    // Ground truth: independently computed via `ethers`'s own `keccak256`/
+    // `AbiCoder` (a completely separate implementation from this module),
+    // see `crates/armada-crypto/src/metalex_eip712.rs`'s own module doc
+    // comment on why no `cast`-against-real-deployed-source ground truth
+    // exists for these three (unpublished contracts).
+    #[test]
+    fn submit_eoi_digest_matches_independently_computed_known_answer_vector() {
+        assert_eq!(
+            B256::from(submit_eoi_typehash()),
+            b256("0x6ea4b394fe8365d9880333b96bba111632ad885e106a642b24970167adb833d0")
+        );
+        let round_manager = Address::from_str("0x0000000000000000000000000000000000000abc").expect("valid address");
+        let bidder = Address::from_str("0x0000000000000000000000000000000000000001").expect("valid address");
+        let data = SubmitEoiData { round_id: word(0x11), bidder, amount: U256::from(1_000_000u64) };
+        assert_eq!(
+            B256::from(submit_eoi_struct_hash(&data)),
+            b256("0x0ec3a994be08f6e6aad889b42c09beec2fc2ceb13605b156fbba0fe832c39ff1")
+        );
+        assert_eq!(
+            B256::from(submit_eoi_digest(U256::from(1u64), round_manager, &data)),
+            b256("0xc720729572cb16c1fd35d6eb5642e0d6757c0fe3324593710e607f1f55da3ef5")
+        );
+
+        let recall_data = RecallEoiData { round_id: word(0x11), bidder };
+        assert_eq!(
+            B256::from(recall_eoi_typehash()),
+            b256("0xfc1f9471894c9217626bff0fbbc6205c83b36a6cdf4668ce5dc7ba7f3ffd3da4")
+        );
+        assert_eq!(
+            B256::from(recall_eoi_struct_hash(&recall_data)),
+            b256("0xd4ae5c717ff9b83a2d84b885df7d09cb81709d50014ec5106d87b746410dcc24")
+        );
+        assert_eq!(
+            B256::from(recall_eoi_digest(U256::from(1u64), round_manager, &recall_data)),
+            b256("0x6a850c39616230ad4b3d7c4314909d9c34656567f3435a1c9551678adce89f0b")
+        );
+    }
+
+    #[test]
+    fn deal_payment_digest_matches_independently_computed_known_answer_vector() {
+        assert_eq!(
+            B256::from(deal_payment_typehash()),
+            b256("0xa37cfe5df8bebdecc46e7cad9eda54ffd5473b1848cd0d61bda4e51b0c1dd869")
+        );
+        let deal_manager = Address::from_str("0x0000000000000000000000000000000000000def").expect("valid address");
+        let payer = Address::from_str("0x0000000000000000000000000000000000000001").expect("valid address");
+        let data = DealPaymentData { deal_id: word(0x22), payer, amount: U256::from(1_000_000u64) };
+        assert_eq!(
+            B256::from(deal_payment_struct_hash(&data)),
+            b256("0x870b1c05fc6794c8a2ed2608b9af0dd95568c322da40e6af59bd511a432ca86d")
+        );
+        assert_eq!(
+            B256::from(deal_payment_digest(U256::from(1u64), deal_manager, &data)),
+            b256("0x6007e2ea0e1c74df3e6a0214369837ac3f53f2d643b6028058677889e456bb90")
         );
     }
 }

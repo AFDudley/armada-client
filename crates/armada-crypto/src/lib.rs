@@ -45,13 +45,15 @@ pub use hub_custodian::{
 pub use kdf::{derive_engagement_key, derive_root_secret, derive_wallet_id, KdfError, METALEX_ENGAGEMENT_KEY_LEN};
 pub use metalex::{derive_persona_signing_key, MetalexError, PersonaSigningKey};
 pub use metalex_eip712::{
-    cyber_agreement_registry_domain_separator, eip712_domain_separator, eip712_domain_typehash, officer_signature_digest,
-    permit_digest, permit_struct_hash, permit_typehash, ricardian_tripler_adoption_digest, safe_domain_separator,
-    safe_domain_typehash, safe_tx_digest, safe_tx_struct_hash, safe_tx_typehash, shield_intent_digest,
-    shield_intent_domain_separator, shield_intent_struct_hash, shield_intent_typehash, signature_data_digest,
-    signature_data_struct_hash, signature_data_typehash, void_signature_data_digest, void_signature_data_struct_hash,
-    void_signature_data_typehash, Permit, SafeTx, SignatureData, ShieldIntentV1, VoidSignatureData,
+    cyber_agreement_registry_domain_separator, deal_payment_digest, deal_payment_struct_hash, deal_payment_typehash,
+    eip712_domain_separator, eip712_domain_typehash, officer_signature_digest, permit_digest, permit_struct_hash,
+    permit_typehash, recall_eoi_digest, recall_eoi_struct_hash, recall_eoi_typehash, ricardian_tripler_adoption_digest,
+    safe_domain_separator, safe_domain_typehash, safe_tx_digest, safe_tx_struct_hash, safe_tx_typehash,
+    shield_intent_digest, shield_intent_domain_separator, shield_intent_struct_hash, shield_intent_typehash,
+    signature_data_digest, signature_data_struct_hash, signature_data_typehash, submit_eoi_digest, submit_eoi_struct_hash,
+    submit_eoi_typehash, void_signature_data_digest, void_signature_data_struct_hash, void_signature_data_typehash,
+    DealPaymentData, Permit, RecallEoiData, SafeTx, SignatureData, ShieldIntentV1, SubmitEoiData, VoidSignatureData,
     ARMADA_GASLESS_SHIELD_NAME, ARMADA_GASLESS_SHIELD_VERSION, CYBER_AGREEMENT_REGISTRY_NAME,
-    CYBER_AGREEMENT_REGISTRY_VERSION,
+    CYBER_AGREEMENT_REGISTRY_VERSION, DEAL_MANAGER_NAME, DEAL_MANAGER_VERSION, ROUND_MANAGER_NAME, ROUND_MANAGER_VERSION,
 };
 pub use primitives::{anti_phish_checksum, hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, sha256};

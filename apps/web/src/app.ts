@@ -21,6 +21,11 @@ import {
   createMetalexEngagement,
   getMetalexEngagements,
   signAndRelayMetalexAgreement,
+  fundFromPool,
+  returnToPool,
+  submitEoi,
+  recallEoi,
+  signDealAndPay,
   DaemonApiError,
   type ClientEvent,
   type BackupEnvelope,
@@ -278,12 +283,118 @@ class App {
       output.textContent = `error: ${message}`;
     }
   }
+
+  /**
+   * MetaLeX Act 2 (cyberRAISE, pebble arc-da3): funds the engagement's
+   * derived clean address ("0xClean_3" in the pebble statement) from the
+   * configured `PrivacyPool` — the daemon refuses unless a real inbound
+   * ERC-20 `Transfer` log confirms the pool as the EXCLUSIVE source
+   * (AC-038 inbound provenance), never a client-claimed amount.
+   */
+  async cyberraiseFundFromPool(): Promise<void> {
+    const output = requireElement<HTMLElement>("cyberraise-output");
+    try {
+      const chain_id = requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id"));
+      const target_address = requireElement<HTMLInputElement>("cyberraise-clean-address").value;
+      const response = await fundFromPool(this.baseUrl(), { chain_id, target_address, source: "privacy_pool" });
+      output.textContent = response.accepted
+        ? `funded: address=${response.address} source=${response.source}`
+        : `rejected: ${response.rejection}`;
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  /** Submits a `RoundManager` EOI — refused unless the engagement is already funded from the pool (AC-038 reuse). */
+  async cyberraiseSubmitEoi(): Promise<void> {
+    const output = requireElement<HTMLElement>("cyberraise-output");
+    try {
+      const response = await submitEoi(this.baseUrl(), {
+        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret").value,
+        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag").value,
+        index: requireNumber(requireElement<HTMLInputElement>("metalex-index")),
+        chain_id: requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id")),
+        round_manager: requireElement<HTMLInputElement>("cyberraise-round-manager").value,
+        round_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id").value,
+        amount_hex: requireElement<HTMLInputElement>("cyberraise-amount-hex").value,
+      });
+      output.textContent = `submitEOI txHash: ${response.tx_hash}\nsigner: ${response.signer}`;
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  /** Reads the real on-chain `CyberAgreementRegistry` finalizer (refusing unless it is exactly this engagement's own address — AC-036 non-reuse) then signs and pays the `DealManager` deal. */
+  async cyberraiseSignDealAndPay(): Promise<void> {
+    const output = requireElement<HTMLElement>("cyberraise-output");
+    try {
+      const response = await signDealAndPay(this.baseUrl(), {
+        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret").value,
+        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag").value,
+        index: requireNumber(requireElement<HTMLInputElement>("metalex-index")),
+        chain_id: requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id")),
+        cyber_agreement_registry: requireElement<HTMLInputElement>("cyberraise-cyber-agreement-registry").value,
+        deal_manager: requireElement<HTMLInputElement>("cyberraise-deal-manager").value,
+        deal_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id").value,
+        amount_hex: requireElement<HTMLInputElement>("cyberraise-amount-hex").value,
+      });
+      output.textContent = `payDeal txHash: ${response.tx_hash}\nsigner: ${response.signer}\nfinalizerVerified: ${String(response.finalizer_verified)}`;
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  /** Recalls (withdraws) a previously submitted EOI from `RoundManager`. */
+  async cyberraiseRecallEoi(): Promise<void> {
+    const output = requireElement<HTMLElement>("cyberraise-output");
+    try {
+      const response = await recallEoi(this.baseUrl(), {
+        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret").value,
+        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag").value,
+        index: requireNumber(requireElement<HTMLInputElement>("metalex-index")),
+        chain_id: requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id")),
+        round_manager: requireElement<HTMLInputElement>("cyberraise-round-manager").value,
+        round_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id").value,
+      });
+      output.textContent = `recallEOI txHash: ${response.tx_hash}\nsigner: ${response.signer}`;
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  /**
+   * Returns remaining proceeds to a `"0zk..."` shielded destination — the
+   * daemon classifies the destination and gaslessly shields back to the
+   * pool once a real outbound `Transfer` log confirms it (AC-038 outbound
+   * provenance); `destination` echoed back here IS the shielded 0zk
+   * balance's new home, the closest "shielded 0zk USDC balance" display
+   * this credential-free browser panel can honestly show without a live
+   * Railgun wallet scan of its own.
+   */
+  async cyberraiseReturnToPool(): Promise<void> {
+    const output = requireElement<HTMLElement>("cyberraise-output");
+    try {
+      const chain_id = requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id"));
+      const source_address = requireElement<HTMLInputElement>("cyberraise-clean-address").value;
+      const destination = requireElement<HTMLInputElement>("cyberraise-zero-zk-destination").value;
+      const response = await returnToPool(this.baseUrl(), { chain_id, source_address, destination });
+      output.textContent = response.accepted
+        ? `returned to 0zk: shielded 0zk USDC destination=${response.destination}`
+        : `rejected: ${response.rejection}`;
+    } catch (err) {
+      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
 }
 
 function bindClick(id: string, handler: () => Promise<void>): void {
   requireElement<HTMLButtonElement>(id).addEventListener("click", () => {
     handler().catch((err: unknown) => {
-      // eslint-disable-next-line no-console
       console.error(err);
     });
   });
@@ -306,6 +417,11 @@ function main(): void {
   bindClick("btn-metalex-create-engagement", () => app.metalexCreateEngagement());
   bindClick("btn-metalex-engagements-refresh", () => app.metalexRefreshEngagements());
   bindClick("btn-metalex-sign-and-relay", () => app.metalexSignAndRelay());
+  bindClick("btn-cyberraise-fund-from-pool", () => app.cyberraiseFundFromPool());
+  bindClick("btn-cyberraise-submit-eoi", () => app.cyberraiseSubmitEoi());
+  bindClick("btn-cyberraise-sign-deal-and-pay", () => app.cyberraiseSignDealAndPay());
+  bindClick("btn-cyberraise-recall-eoi", () => app.cyberraiseRecallEoi());
+  bindClick("btn-cyberraise-return-to-pool", () => app.cyberraiseReturnToPool());
 }
 
 document.addEventListener("DOMContentLoaded", main);

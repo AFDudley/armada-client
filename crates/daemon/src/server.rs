@@ -158,6 +158,27 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 crate::metalex_funding::return_to_pool(&state.db_path, &state.relay, &request.body)
             }
         }
+        ("POST", "/metalex/cyberraise/submit-eoi") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                crate::metalex_cyberraise::submit_eoi(&state.db_path, &state.relay, &request.body)
+            }
+        }
+        ("POST", "/metalex/cyberraise/sign-deal-and-pay") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                crate::metalex_cyberraise::sign_deal_and_pay(&state.db_path, &state.relay, &request.body)
+            }
+        }
+        ("POST", "/metalex/cyberraise/recall-eoi") => {
+            if !state.relayer_enabled {
+                relayer_disabled()
+            } else {
+                crate::metalex_cyberraise::recall_eoi(&state.db_path, &state.relay, &request.body)
+            }
+        }
         ("POST", "/watcher/ingest-block") => crate::watcher::ingest_block(state, &request.body),
         ("GET", "/v1/logs") => crate::watcher::get_logs(state, &request.query),
         ("GET", "/watchtower/responses") => crate::watcher::get_watchtower_responses(state),

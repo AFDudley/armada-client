@@ -115,7 +115,7 @@ fn decode_funding_event(value: &serde_json::Value) -> Option<EngagementEvent> {
 /// discipline `crate::metalex::current_state` uses for the engagement
 /// rows themselves, so a restart resumes the exact same funded/returned
 /// state (AC-007).
-fn current_funding_state(db_path: &Path) -> Result<EngagementState, String> {
+pub(crate) fn current_funding_state(db_path: &Path) -> Result<EngagementState, String> {
     let engagement_rows = store::metalex_engagements(db_path).map_err(|e| e.to_string())?;
     let mut state = current_state(&engagement_rows);
     for row in store::metalex_funding_events(db_path).map_err(|e| e.to_string())? {

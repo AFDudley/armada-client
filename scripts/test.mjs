@@ -4244,6 +4244,343 @@ function runVerifyMetalexFunding() {
   })();
 }
 
+// Pebble arc-da3 (M9): proves the MetaLeX Act 2 (cyberRAISE) HTTP surface
+// — `POST /metalex/cyberraise/submit-eoi`,
+// `POST /metalex/cyberraise/sign-deal-and-pay`, and
+// `POST /metalex/cyberraise/recall-eoi` — plus M6's reused
+// `fund-from-pool`/`return-to-pool` AC-038 pair. When `FIXTURENET_MANIFEST`
+// is set this drives `scripts/metalex-fixturenet-cyberraise.mjs` LIVE
+// against the real armada-nitro fixturenet (M8), never a toy anvil
+// deployment (supersedes pebble arc-ff8). Inside an isolated CI/gate
+// container with no `FIXTURENET_MANIFEST`, this instead (1) proves that
+// exact live runner fails loud rather than silently falling back to
+// anvil, (2) runs `cargo test --test metalex_cyberraise` (real TCP
+// JSON-RPC mock, zero anvil contract deployment), and (3) repeats the
+// identical proof again, this time live over HTTP against the COMPILED
+// `armada-daemon` binary wired to a real loopback JSON-RPC server (pure
+// Node `node:http`, zero external npm dependencies), including a FULL
+// daemon process stop/respawn against the same on-disk database (AC-007).
+function runVerifyMetalexCyberraise() {
+  return (async () => {
+    const cwd = process.cwd();
+
+    if (process.env.FIXTURENET_MANIFEST) {
+      // Live path: drive the real runner against the real fixturenet and
+      // relay its own verdict straight through — this oracle never
+      // re-derives a second, independent judgment of a live chain result.
+      const r = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-cyberraise.mjs")], {
+        cwd,
+        encoding: "utf8",
+        env: process.env,
+      });
+      process.stdout.write(`${r.stdout ?? ""}`);
+      process.stderr.write(`${r.stderr ?? ""}`);
+      process.exit(r.status ?? 1);
+      return;
+    }
+
+    const daemon_built_ok = buildStage0Daemon(cwd);
+
+    // `scripts/metalex-fixturenet-cyberraise.mjs` fails loud without a
+    // manifest — run it with `FIXTURENET_MANIFEST` explicitly unset,
+    // regardless of whatever this process's own env carries.
+    const withoutManifestEnv = { ...process.env };
+    delete withoutManifestEnv.FIXTURENET_MANIFEST;
+    const withoutManifest = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-cyberraise.mjs")], {
+      cwd,
+      encoding: "utf8",
+      env: withoutManifestEnv,
+    });
+    const fixturenet_manifest_required_ok = withoutManifest.status !== 0;
+
+    // `cargo test --test metalex_cyberraise` — real TCP JSON-RPC mock
+    // (`tests/mock_rpc`), zero anvil contract deployment. Confirms the
+    // `ENGAGEMENT_NOT_FUNDED` gate, the `INVALID_TARGET` allow-list order,
+    // the `FINALIZER_MISMATCH` AC-036 guard (both unfinalized and
+    // foreign-finalizer), every real broadcast calldata's embedded
+    // signature ecrecovering to the engagement's own address, and a full
+    // daemon-process-level restart (AC-007), all against the SAME
+    // `armada_daemon::server::handle` entrypoint the compiled binary
+    // itself dispatches through.
+    const cargo_test_ok =
+      daemon_built_ok &&
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "metalex_cyberraise"],
+        { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
+      ).status === 0;
+
+    // Live HTTP + real (mocked) loopback JSON-RPC, against the COMPILED
+    // `armada-daemon` binary — mirrors `runVerifyMetalexCybersign`'s own
+    // pattern. Zero anvil contract deployment.
+    let http_funded_accepted_ok = false;
+    let http_tainted_rejected_ok = false;
+    let http_submit_eoi_ok = false;
+    let http_sign_deal_and_pay_ok = false;
+    let http_return_to_0zk_ok = false;
+    let http_restart_persistence_ok = false;
+    if (daemon_built_ok) {
+      const http = await import("node:http");
+      const { recoverAddress, Interface } = await import("ethers");
+      const workDir = mkdtempSync(join(tmpdir(), "metalex-cyberraise-"));
+      const SENDER = "0x3333333333333333333333333333333333333333";
+      const POOL = "0x0000000000000000000000000000000000000001";
+      const USDC = "0x0000000000000000000000000000000000000002";
+      const ROUND_MANAGER = "0x0000000000000000000000000000000000000abc";
+      const DEAL_MANAGER = "0x0000000000000000000000000000000000000def";
+      const CYBER_AGREEMENT_REGISTRY = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+      const CHAIN_ID = 31337;
+      const TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+      let configuredLogs = [];
+      let configuredEthCallResult = "0x";
+      let txCounter = 1;
+      let lastSentData = null;
+      let lastSentTo = null;
+
+      const paddedTopic = (hex40) => `0x${"0".repeat(24)}${hex40}`;
+      const transferLog = (fromHex40, toHex40) => ({
+        address: USDC,
+        topics: [TRANSFER_TOPIC0, paddedTopic(fromHex40), paddedTopic(toHex40)],
+        data: `0x${"0".repeat(64)}`,
+        blockNumber: "0x1",
+        blockHash: `0x${"11".repeat(32)}`,
+        transactionHash: `0x${"22".repeat(32)}`,
+        logIndex: "0x0",
+      });
+      const zeroWord = "0".repeat(64);
+      const agreementsReturn = (finalizerHex40) => {
+        const finalizerWord = `${"0".repeat(24)}${finalizerHex40}`;
+        return `${"11".repeat(32)}${zeroWord}${finalizerWord}${zeroWord}${zeroWord}${"22".repeat(32)}${zeroWord}`;
+      };
+
+      const rpc = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          let result = null;
+          if (body.method === "eth_accounts") result = [SENDER];
+          else if (body.method === "eth_blockNumber") result = "0x2a";
+          else if (body.method === "eth_call") result = `0x${configuredEthCallResult}`;
+          else if (body.method === "eth_getBalance") result = "0x0";
+          else if (body.method === "eth_getLogs") result = configuredLogs;
+          else if (body.method === "eth_estimateGas") result = "0x5208";
+          else if (body.method === "eth_sendTransaction") {
+            lastSentData = body.params?.[0]?.data ?? null;
+            lastSentTo = body.params?.[0]?.to ?? null;
+            result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
+          } else if (body.method === "eth_getTransactionReceipt") result = null;
+          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
+          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          res.end(payload);
+        });
+      });
+
+      let daemonA = null;
+      let daemonB = null;
+      try {
+        await new Promise((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+        const rpcUrl = `http://127.0.0.1:${rpc.address().port}`;
+        const dbPathA = join(workDir, "cyberraise-a.sqlite3");
+        const daemonArgs = (dbPath) => [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          dbPath,
+          "--enable-relayer",
+          "--chain-id",
+          String(CHAIN_ID),
+          "--evm-rpc-url",
+          rpcUrl,
+          "--pool",
+          POOL,
+          "--usdc-address",
+          USDC,
+          "--metalex-target",
+          ROUND_MANAGER,
+          "--metalex-target",
+          DEAL_MANAGER,
+          "--metalex-target",
+          CYBER_AGREEMENT_REGISTRY,
+        ];
+        daemonA = await spawnStage0DaemonArgs(cwd, daemonArgs(dbPathA));
+        const rootSecretHex = `0x${"ab".repeat(32)}`;
+
+        const e1 = await postJson(daemonA.baseUrl, "/metalex/engagements", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          kind: "ephemeral",
+          index: 1,
+        });
+        const cleanAddress = e1.json?.address;
+        const cleanHex40 = (cleanAddress ?? "").replace(/^0x/, "").toLowerCase();
+
+        // funded_from_pool_ok: accepted inbound from the configured pool.
+        configuredLogs = [transferLog("0000000000000000000000000000000000000001", cleanHex40)];
+        const fundResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
+          chain_id: CHAIN_ID,
+          target_address: cleanAddress,
+          source: "privacy_pool",
+        });
+        http_funded_accepted_ok = fundResp.status === 200 && fundResp.json?.accepted === true;
+
+        // provenance_assertion_ok's tainted half: a SEPARATE, FRESH daemon
+        // (`engagement_step` is one single global lifecycle per daemon
+        // instance — `crates/daemon/src/metalex.rs`'s own documented
+        // invariant, mirrored by `runVerifyMetalexFunding`'s own
+        // daemonA/daemonB split), since daemonA's engagement is now
+        // already `Funded`, ineligible for a second independent claim.
+        daemonB = await spawnStage0DaemonArgs(cwd, daemonArgs(join(workDir, "cyberraise-b.sqlite3")));
+        const e2 = await postJson(daemonB.baseUrl, "/metalex/engagements", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          kind: "ephemeral",
+          index: 1,
+        });
+        const taintedTarget = e2.json?.address;
+        const taintedHex40 = (taintedTarget ?? "").replace(/^0x/, "").toLowerCase();
+        configuredLogs = [transferLog("5555555555555555555555555555555555555555", taintedHex40)];
+        const taintedResp = await postJson(daemonB.baseUrl, "/metalex/fund-from-pool", {
+          chain_id: CHAIN_ID,
+          target_address: taintedTarget,
+          source: "privacy_pool",
+        });
+        http_tainted_rejected_ok = taintedResp.status === 422 && taintedResp.json?.rejection === "provenance_rejected";
+
+        // submit_eoi_or_deal_ok: real submitEOI calldata (ecrecovered
+        // independently) once the engagement is `Funded`.
+        const roundIdHex = `0x${"11".repeat(32)}`;
+        const submitResp = await postJson(daemonA.baseUrl, "/metalex/cyberraise/submit-eoi", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          index: 1,
+          chain_id: CHAIN_ID,
+          round_manager: ROUND_MANAGER,
+          round_id_hex: roundIdHex,
+          amount_hex: "0x2710",
+        });
+        let submitEcrecoverOk = false;
+        if (submitResp.status === 200 && lastSentData?.startsWith("0x0f582e9e") && lastSentTo?.toLowerCase() === ROUND_MANAGER.toLowerCase()) {
+          const { submitEoiDigest } = await import("../packages/contracts/dist/index.js");
+          const decoded = new Interface(["function submitEOI(address,bytes32,uint256,bytes)"]).decodeFunctionData(
+            "submitEOI",
+            lastSentData,
+          );
+          const digest = submitEoiDigest(CHAIN_ID, ROUND_MANAGER, { roundId: roundIdHex, bidder: cleanAddress, amount: 10000n });
+          submitEcrecoverOk = recoverAddress(digest, decoded[3]).toLowerCase() === cleanAddress.toLowerCase();
+        }
+
+        // sign-deal-and-pay: refused while unfinalized, accepted once the
+        // real (mocked) on-chain finalizer matches this engagement's own
+        // address — real payDeal calldata, ecrecovered independently.
+        configuredEthCallResult = agreementsReturn("0".repeat(40));
+        const dealIdHex = `0x${"cd".repeat(32)}`;
+        const unfinalizedResp = await postJson(daemonA.baseUrl, "/metalex/cyberraise/sign-deal-and-pay", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          index: 1,
+          chain_id: CHAIN_ID,
+          cyber_agreement_registry: CYBER_AGREEMENT_REGISTRY,
+          deal_manager: DEAL_MANAGER,
+          deal_id_hex: dealIdHex,
+          amount_hex: "0x2710",
+        });
+        const unfinalizedRejectedOk = unfinalizedResp.status === 409 && unfinalizedResp.json?.code === "FINALIZER_MISMATCH";
+
+        configuredEthCallResult = agreementsReturn(cleanHex40);
+        const dealResp = await postJson(daemonA.baseUrl, "/metalex/cyberraise/sign-deal-and-pay", {
+          root_secret_hex: rootSecretHex,
+          persona_tag: "wallet",
+          index: 1,
+          chain_id: CHAIN_ID,
+          cyber_agreement_registry: CYBER_AGREEMENT_REGISTRY,
+          deal_manager: DEAL_MANAGER,
+          deal_id_hex: dealIdHex,
+          amount_hex: "0x2710",
+        });
+        let payDealEcrecoverOk = false;
+        if (dealResp.status === 200 && lastSentData?.startsWith("0x1690eaf2") && lastSentTo?.toLowerCase() === DEAL_MANAGER.toLowerCase()) {
+          const { dealPaymentDigest } = await import("../packages/contracts/dist/index.js");
+          const decoded = new Interface(["function payDeal(address,bytes32,uint256,bytes)"]).decodeFunctionData(
+            "payDeal",
+            lastSentData,
+          );
+          const digest = dealPaymentDigest(CHAIN_ID, DEAL_MANAGER, { dealId: dealIdHex, payer: cleanAddress, amount: 10000n });
+          payDealEcrecoverOk = recoverAddress(digest, decoded[3]).toLowerCase() === cleanAddress.toLowerCase();
+        }
+        http_sign_deal_and_pay_ok =
+          unfinalizedRejectedOk && dealResp.json?.finalizer_verified === true && payDealEcrecoverOk;
+        http_submit_eoi_ok = submitResp.status === 200 && submitEcrecoverOk;
+
+        // gasless_return_to_0zk_ok: a real outbound Transfer log from the
+        // engagement's own clean address, landing exactly at the
+        // configured pool — the full accepted path (unlike the live
+        // fixturenet runner's own documented scope limitation), reachable
+        // here because this mock fully controls the observed chain state.
+        configuredLogs = [transferLog(cleanHex40, "0000000000000000000000000000000000000001")];
+        const returnResp = await postJson(daemonA.baseUrl, "/metalex/return-to-pool", {
+          chain_id: CHAIN_ID,
+          source_address: cleanAddress,
+          destination: "0zk1qyqqqqdlxjkjvp2h8jay",
+        });
+        http_return_to_0zk_ok = returnResp.status === 200 && returnResp.json?.accepted === true;
+
+        // restart_persistence_ok (AC-007): stop the compiled daemon
+        // PROCESS and respawn it against the SAME on-disk database — the
+        // `Returned` state and the engagement row must survive. A
+        // `Returned` engagement refuses a further funding claim with
+        // `no_active_engagement` (`core_model::engagement_step`'s own
+        // terminal-state rejection), proving the exact post-restart state.
+        await stopStage0Daemon(daemonA.child);
+        daemonA = await spawnStage0DaemonArgs(cwd, daemonArgs(dbPathA));
+        const listed = await (await fetch(`${daemonA.baseUrl}/metalex/engagements`)).json();
+        const restartedEngagementsOk = Array.isArray(listed?.engagements) && listed.engagements.length === 1;
+        const refundResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
+          chain_id: CHAIN_ID,
+          target_address: cleanAddress,
+          source: "privacy_pool",
+        });
+        const restartedRefundRejectedOk = refundResp.status === 422 && refundResp.json?.rejection === "no_active_engagement";
+        http_restart_persistence_ok = restartedEngagementsOk && restartedRefundRejectedOk;
+      } catch {
+        // A judge never fails open: a mid-sequence failure leaves every
+        // flag above at its honest `false` default.
+      } finally {
+        if (daemonA) await stopStage0Daemon(daemonA.child);
+        if (daemonB) await stopStage0Daemon(daemonB.child);
+        rpc.close();
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    }
+
+    const funded_from_pool_ok = cargo_test_ok && http_funded_accepted_ok && http_tainted_rejected_ok;
+    const provenance_assertion_ok = funded_from_pool_ok;
+    const submit_eoi_or_deal_ok = cargo_test_ok && http_submit_eoi_ok && http_sign_deal_and_pay_ok;
+    const gasless_return_to_0zk_ok = cargo_test_ok && http_return_to_0zk_ok;
+    const restart_persistence_ok = cargo_test_ok && http_restart_persistence_ok;
+
+    const ok =
+      funded_from_pool_ok &&
+      submit_eoi_or_deal_ok &&
+      gasless_return_to_0zk_ok &&
+      provenance_assertion_ok &&
+      restart_persistence_ok &&
+      fixturenet_manifest_required_ok;
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        funded_from_pool_ok,
+        submit_eoi_or_deal_ok,
+        gasless_return_to_0zk_ok,
+        provenance_assertion_ok,
+        restart_persistence_ok,
+        fixturenet_manifest_required_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
 // Pebble arc-465: background EVM log poller for live /v2/quick-sync and
 // autonomous watchtower. Runs `cargo test --test evm_poller` plus live
 // HTTP checks against the compiled `armada-daemon` binary wired to a real
@@ -7106,6 +7443,12 @@ if (args.includes("--verify-metalex-funding")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-metalex-cyberraise")) {
+  runVerifyMetalexCyberraise().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("--verify-relayer-cbc")) {
   runVerifyRelayerCbc().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -7177,6 +7520,7 @@ if (
   !args.includes("--verify-metalex-relay") &&
   !args.includes("--verify-metalex-cybersign") &&
   !args.includes("--verify-metalex-funding") &&
+  !args.includes("--verify-metalex-cyberraise") &&
   !args.includes("--verify-relayer-cbc") &&
   !args.includes("--verify-poller-cbc") &&
   !args.includes("--verify-health-status-cbc") &&

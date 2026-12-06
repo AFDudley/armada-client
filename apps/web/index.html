@@ -126,6 +126,41 @@
     </div>
     <pre id="metalex-sign-output"></pre>
 
+    <h2>MetaLeX Act 2 (cyberRAISE)</h2>
+    <p>Reuses the engagement derived above ("Root secret" / "Persona tag" / "Engagement index") as cyberRAISE's funded clean address.</p>
+    <div class="steps">
+      <label for="cyberraise-chain-id">Chain id</label>
+      <input id="cyberraise-chain-id" type="number" value="31337" min="0" />
+      <label for="cyberraise-clean-address">Clean address (0xClean_3, from the engagement above)</label>
+      <input id="cyberraise-clean-address" type="text" size="42" />
+      <button id="btn-cyberraise-fund-from-pool" type="button">Fund from pool</button>
+    </div>
+    <div class="steps">
+      <label for="cyberraise-round-manager">RoundManager address</label>
+      <input id="cyberraise-round-manager" type="text" size="42" />
+      <label for="cyberraise-deal-manager">DealManager address</label>
+      <input id="cyberraise-deal-manager" type="text" size="42" />
+      <label for="cyberraise-cyber-agreement-registry">CyberAgreementRegistry address</label>
+      <input id="cyberraise-cyber-agreement-registry" type="text" size="42" value="0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134" />
+    </div>
+    <div class="steps">
+      <label for="cyberraise-round-id">Round/deal id (bytes32, 0x-hex)</label>
+      <input id="cyberraise-round-id" type="text" size="68" value="0x1100000000000000000000000000000000000000000000000000000000000000" />
+      <label for="cyberraise-amount-hex">Amount (0x-hex)</label>
+      <input id="cyberraise-amount-hex" type="text" value="0x2710" />
+    </div>
+    <div class="steps">
+      <button id="btn-cyberraise-submit-eoi" type="button">Submit EOI</button>
+      <button id="btn-cyberraise-sign-deal-and-pay" type="button">Sign deal and pay</button>
+      <button id="btn-cyberraise-recall-eoi" type="button">Recall EOI</button>
+    </div>
+    <div class="steps">
+      <label for="cyberraise-zero-zk-destination">Shielded 0zk destination</label>
+      <input id="cyberraise-zero-zk-destination" type="text" size="32" value="0zk1qyqqqqdlxjkjvp2h8jay" />
+      <button id="btn-cyberraise-return-to-pool" type="button">Return to 0zk (gaslessShield)</button>
+    </div>
+    <pre id="cyberraise-output"></pre>
+
     <h2>Log</h2>
     <pre id="log"></pre>
 
