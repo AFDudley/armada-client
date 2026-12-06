@@ -1,0 +1,104 @@
+{
+  "id": "derived-arc-dc6",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a watchtower checks an adjudicator then the watchtower submits a calldata.\nWhat holds now? Describe the current, observed state. The daemon records stale ChallengeRegistered responses without broadcasting an on-chain checkpoint transaction to the adjudicator, and always answers pending for /cctp-status on live runs even after cross-chain CCTP messages are emitted and received.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The live EVM watchtower and CCTP verification output reports ok equal to true, onchain_checkpoint_tx_ok equal to true, and cctp_delivery_observed_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-watchtower-cctp-cbc returning single-line JSON {ok, onchain_checkpoint_tx_ok, cctp_delivery_observed_ok} (exit 0 iff ok===true) with timeout_seconds 180 and included in the default npm run check sweep (NEVER excluded from default sweep). Zero new Cargo crates (offline Nix cargoVendor), preserve #![forbid(unsafe_code)]. (1) When polled ChallengeRegistered yields core_model::ClientEffect::SubmitCheckpoint, encode and broadcast a real on-chain ArmadaNitroAdjudicator.checkpoint() transaction via the hub EvmBroadcast client (recording the mined tx hash alongside watchtower_response, failing loudly on RPC error instead of silently recording a DB-only row). (2) Add a real CCTP log observer watching MessageSent / MessageReceived events across configured chains (and relaying/confirming delivery when configured) and recording real CctpDeliveryState::Delivered / Failed outcomes in RelayShared, deleting the dead permanent-pending stub behavior behind GET /cctp-status/:messageHash. (3) Verify against real live anvil chains (AC-010, zero mock_rpc acceptance) in crates/daemon/tests/watchtower_cctp_anvil.rs and scripts/test.mjs --verify-watchtower-cctp-cbc. Use scripts/test.mjs with interpreter node and args ['--verify-watchtower-cctp-cbc'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/watcher.rs, crates/daemon/src/relay.rs, crates/daemon/src/lib.rs, crates/daemon/tests/watchtower_cctp_anvil.rs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing watchtower, adjudicator, and calldata vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed checkpoint transaction encoding and CCTP MessageSent/MessageReceived log structs.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-006, AC-008, and AC-030 real on-chain watchtower checkpoint broadcast and real CCTP delivery observation.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate ChallengeRegistered and CCTP log payloads and message hashes strictly at the RPC boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile Rust workspace under #![forbid(unsafe_code)] and pass cargo test and npm run build.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run scripts/test.mjs --verify-watchtower-cctp-cbc against real live anvil chains inside the standing npm run check gate with zero excluded checks.",
+  "restatement": "If a watchtower X1 checks an adjudicator then the watchtower X1 submits a calldata.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a watchtower X1 checks an adjudicator then the watchtower X1 submits a calldata."
+    }
+  ],
+  "goal": "If a watchtower X1 checks an adjudicator then the watchtower X1 submits a calldata.",
+  "acceptance_criteria": [
+    "If a watchtower X1 checks an adjudicator then the watchtower X1 submits a calldata. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a watchtower X1 checks an adjudicator then the watchtower X1 submits a calldata. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a watchtower X1 checks an adjudicator then the watchtower X1 submits a calldata. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a watchtower X1 checks an adjudicator then the watchtower X1 submits a calldata. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "onchain_checkpoint_tx_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cctp_delivery_observed_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 180,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-watchtower-cctp-cbc"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing watchtower, adjudicator, and calldata vocabulary."
+    },
+    {
+      "acceptance": "Add typed checkpoint transaction encoding and CCTP MessageSent/MessageReceived log structs.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-006, AC-008, and AC-030 real on-chain watchtower checkpoint broadcast and real CCTP delivery observation.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate ChallengeRegistered and CCTP log payloads and message hashes strictly at the RPC boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile Rust workspace under #![forbid(unsafe_code)] and pass cargo test and npm run build.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run scripts/test.mjs --verify-watchtower-cctp-cbc against real live anvil chains inside the standing npm run check gate with zero excluded checks.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-006",
+    "AC-008",
+    "AC-010",
+    "AC-030"
+  ]
+}

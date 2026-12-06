@@ -960,3 +960,4 @@
 {"type":"close","timestamp":"2026-12-06T18:05:09.752681Z","issue_id":"arc-2dc","payload":{"outcome":"merged_ff","reason":"clean fast-forward merge; no rebase was needed"}}
 {"type":"comment","timestamp":"2026-12-06T18:05:09.935779Z","issue_id":"arc-2dc","payload":{"body":"exophial-terminal-reconciled: merged"}}
 {"type":"comment","timestamp":"2026-12-06T18:05:12.485725Z","issue_id":"arc-2dc","payload":{"body":"exophiald: pebble closed while its worker was still running — cancelled (subprocess/container confirmed gone, claim lease released, worktree kept at /home/rix/code/git_puller/repos/armada-client/.worktrees/worker-arc-2dc for inspection); no merge will follow this close (exo-6ff)"}}
+{"type":"comment","timestamp":"2026-12-06T18:05:18.488853Z","issue_id":"arc-da3","payload":{"base_sha":"4628cc4226f75acd94772b534f8bdbdf36f20ca7","body":"base-sha: 4628cc4226f75acd94772b534f8bdbdf36f20ca7 c0f10609c0de1","claim_id":"c0f10609c0de1","verdict_kind":"base_sha"}}
