@@ -1,0 +1,125 @@
+{
+  "id": "derived-arc-da3",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a daemon submits a calldata then a fixturenet verifies a manifest.\nWhat holds now? Describe the current, observed state. The daemon exposes no cyberRAISE submission, deal payment, or EOI recall routes, the contracts package does not produce cyberRAISE calldata, the web application has no Act 2 deal-funding and shielded-return panel, and there is no fixturenet-only cyberRAISE runner.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The MetaLeX cyberRAISE verification output reports ok equal to true, funded_from_pool_ok equal to true, submit_eoi_or_deal_ok equal to true, gasless_return_to_0zk_ok equal to true, provenance_assertion_ok equal to true, restart_persistence_ok equal to true, and fixturenet_manifest_required_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-metalex-cyberraise returning single-line JSON {ok, funded_from_pool_ok, submit_eoi_or_deal_ok, gasless_return_to_0zk_ok, provenance_assertion_ok, restart_persistence_ok, fixturenet_manifest_required_ok} (exit 0 iff ok===true). Supersedes anvil-fallback pebble arc-ff8 (do NOT deploy toy contracts on anvil; armada-client builds no chain environment of its own per docs/SPEC.md \u00a74). Deliver Act 2 of the MetaLeX fixturenet E2E demo on top of M2, M3, M5, and M6: (1) Add crates/daemon/src/metalex_cyberraise.rs (disjoint module from metalex.rs and metalex_funding.rs) exposing POST /metalex/cyberraise/submit-eoi, POST /metalex/cyberraise/sign-deal-and-pay, and POST /metalex/cyberraise/recall-eoi wired in server.rs and lib.rs: sign finalizer-bound CyberAgreementRegistry payloads and dynamic-domain RoundManager/DealManager payloads inside crates/armada-crypto (zero raw keys exposed to JS/HTTP) and submit sender transactions from the funded clean engagement address 0xClean_3. (2) Add pure Hermes-safe packages/contracts/src/metalex/cyberraise.ts (zero node:* imports, zero Buffer) re-exported from packages/contracts/src/index.ts encoding submitEOI, signDealAndPay, and recallEOI. (3) Add a thin clickable MetaLeX Act 2 (cyberRAISE) panel to apps/web displaying shielded 0zk USDC balance, deriving 0xClean_3, funding from pool, submitting EOI or paying deal, recalling proceeds, and returning funds to 0zk via gaslessShield (zero node:* imports). (4) Add scripts/metalex-fixturenet-cyberraise.mjs requiring FIXTURENET_MANIFEST (failing loud when unset or when manifest.metalex.{cyberAgreementRegistry,roundManager,dealManager} is missing \u2014 zero anvil fallback) to run the complete Act 2 loop live against the armada-nitro fixturenet (M8), reusing M6's on-chain AC-038 provenance checker over real fixturenet block logs plus daemon restart SQLite WAL persistence (AC-007) and BackupBlob export/restore parity (AC-019, AC-020). (5) Add --verify-metalex-cyberraise to scripts/test.mjs (excluded from default sweep): when FIXTURENET_MANIFEST is set, run scripts/metalex-fixturenet-cyberraise.mjs live against the fixturenet; inside isolated CI/gate containers without FIXTURENET_MANIFEST, verify scripts/metalex-fixturenet-cyberraise.mjs fails loud without a manifest (fixturenet_manifest_required_ok), and run cargo test + live compiled armada-daemon HTTP checks against a local JSON-RPC boundary test server (zero anvil contract deployment) confirming full submitEOI/signDealAndPay/recallEOI + gaslessShield wire loop, provenance check, and SQLite restart/BackupBlob persistence. Keep cargo test, npm run build, and npm run check green. Use scripts/test.mjs with interpreter node and args ['--verify-metalex-cyberraise'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) crates/daemon/src/metalex_cyberraise.rs, crates/daemon/src/server.rs, crates/daemon/src/lib.rs, packages/contracts/src/metalex/cyberraise.ts, packages/contracts/src/index.ts, apps/web/, scripts/metalex-fixturenet-cyberraise.mjs, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing daemon, calldata, manifest, and fixturenet vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Add typed cyberRAISE routes in crates/daemon/src/metalex_cyberraise.rs and Hermes-safe packages/contracts/src/metalex/cyberraise.ts.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce AC-036 non-reuse and AC-038 end-to-end inbound and outbound provenance.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate round and deal addresses, amounts, finalizer domain, and fixturenet manifest strictly at the boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep cargo test (forbid(unsafe_code)), tsc -b, and zero node:* in apps/web green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify scripts/test.mjs --verify-metalex-cyberraise exits 0 with fixturenet_manifest_required_ok=true and all JSON checks true.",
+  "restatement": "If a daemon submits a calldata then a fixturenet verifies a manifest.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a daemon submits a calldata then a fixturenet verifies a manifest."
+    }
+  ],
+  "goal": "If a daemon submits a calldata then a fixturenet verifies a manifest.",
+  "acceptance_criteria": [
+    "If a daemon submits a calldata then a fixturenet verifies a manifest. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a daemon submits a calldata then a fixturenet verifies a manifest. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a daemon submits a calldata then a fixturenet verifies a manifest. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a daemon submits a calldata then a fixturenet verifies a manifest. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "funded_from_pool_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "submit_eoi_or_deal_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "gasless_return_to_0zk_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "provenance_assertion_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "restart_persistence_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "fixturenet_manifest_required_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-metalex-cyberraise"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing daemon, calldata, manifest, and fixturenet vocabulary."
+    },
+    {
+      "acceptance": "Add typed cyberRAISE routes in crates/daemon/src/metalex_cyberraise.rs and Hermes-safe packages/contracts/src/metalex/cyberraise.ts.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce AC-036 non-reuse and AC-038 end-to-end inbound and outbound provenance.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate round and deal addresses, amounts, finalizer domain, and fixturenet manifest strictly at the boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep cargo test (forbid(unsafe_code)), tsc -b, and zero node:* in apps/web green.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Verify scripts/test.mjs --verify-metalex-cyberraise exits 0 with fixturenet_manifest_required_ok=true and all JSON checks true.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-038"
+  ]
+}
