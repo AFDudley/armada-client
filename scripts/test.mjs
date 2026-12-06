@@ -7888,7 +7888,7 @@ function runVerifyStandingCheck() {
     maxBuffer: 256 * 1024 * 1024,
   });
   const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
-  process.stdout.write(output);
+  process.stderr.write(output);
 
   const npm_run_check_ok = r.status === 0;
   const lkb_in_default_ok = /default-sweep-lkb: \{"ok":true,/.test(output);
