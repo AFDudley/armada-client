@@ -1,0 +1,107 @@
+{
+  "id": "derived-arc-8f4",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a contract encodes custodian or pool calls then the ABI excludes authorizeDelegate.\nWhat holds now? Describe the current, observed state. packages/contracts/abi/SOURCE.json pins AFDudley/armada-nitro 4265b3c6 without PoolSol.json, and packages/contracts/src/hub-custodian.ts, HubCustodian.json, and contracts.test.ts expose authorizeDelegate.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The Charter ABI sync verification output reports charter_abis_synced_ok equal to true, no_authorize_delegate_ok equal to true, and bound_params_aligned_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. Blocked upstream on armada-nitro W6A (Charter PoolSol, HubCustodianSol, AdjudicatorSol cutover) and armada-sdk 9-field BoundParams alignment. CLI oracle: node scripts/test.mjs --verify-charter-abis returning single-line JSON {ok, charter_abis_synced_ok, no_authorize_delegate_ok, bound_params_aligned_ok} (exit 0 iff ok===true, timeout_seconds 600). Update scripts/sync-abis.mjs and packages/contracts/abi/ to sync Charter PoolSol, HubCustodian, and ArmadaNitroAdjudicator ABIs, remove authorizeDelegate/encodeAuthorizeDelegate from packages/contracts/src/hub-custodian.ts and apps/consumer/src/spend-requests.ts (FROST-only custodian), verify 9-field BoundParams alignment across packages/contracts/, packages/relay/, and crates/armada-crypto, and add --verify-charter-abis to scripts/test.mjs. Use scripts/test.mjs with interpreter node and args [\"--verify-charter-abis\"] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) scripts/sync-abis.mjs, packages/contracts/, packages/relay/, crates/, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing contract ABI, custodian, and BoundParams vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Update typed contract ABI encoders and remove delegate selectors in packages/contracts/.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce 9-field BoundParams and FROST-only HubCustodian authorization shape across packages/contracts/ and packages/relay/.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate synced Charter ABI provenance and fail closed on unknown selectors or delegate paths.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep tsc -b and cargo test passing after removing authorizeDelegate.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Pass scripts/test.mjs --verify-charter-abis and npm run check end-to-end.",
+  "restatement": "If a contract encodes a custodian and a pool then there is an abi X1 and it is false that the abi X1 exposes an authorize-delegate.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a contract encodes a custodian and a pool then there is an abi X1 and it is false that the abi X1 exposes an authorize-delegate."
+    }
+  ],
+  "goal": "If a contract encodes a custodian and a pool then there is an abi X1 and it is false that the abi X1 exposes an authorize-delegate.",
+  "acceptance_criteria": [
+    "If a contract encodes a custodian and a pool then there is an abi X1 and it is false that the abi X1 exposes an authorize-delegate. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a contract encodes a custodian and a pool then there is an abi X1 and it is false that the abi X1 exposes an authorize-delegate. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a contract encodes a custodian and a pool then there is an abi X1 and it is false that the abi X1 exposes an authorize-delegate. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a contract encodes a custodian and a pool then there is an abi X1 and it is false that the abi X1 exposes an authorize-delegate. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "charter_abis_synced_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "no_authorize_delegate_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "bound_params_aligned_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-charter-abis"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing contract ABI, custodian, and BoundParams vocabulary."
+    },
+    {
+      "acceptance": "Update typed contract ABI encoders and remove delegate selectors in packages/contracts/.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce 9-field BoundParams and FROST-only HubCustodian authorization shape across packages/contracts/ and packages/relay/.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate synced Charter ABI provenance and fail closed on unknown selectors or delegate paths.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep tsc -b and cargo test passing after removing authorizeDelegate.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Pass scripts/test.mjs --verify-charter-abis and npm run check end-to-end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-008"
+  ]
+}
