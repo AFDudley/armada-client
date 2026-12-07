@@ -1,0 +1,101 @@
+{
+  "id": "derived-arc-ef7",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a consumer builds a spend request without deployment addresses then the consumer rejects the request.\nWhat holds now? Describe the current, observed state. apps/consumer/src/spend-requests.ts defines DEFAULT_CONSUMER_CONTRACTS and falls back to hardcoded local addresses in buildConsumerSpendRequest and describeHubCustodianOperation when ctx.contracts is omitted, and apps/consumer/src/App.tsx omits ctx.contracts.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The consumer config verification output reports no_default_consumer_contracts_ok equal to true and missing_contracts_rejected_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. CLI oracle: node scripts/test.mjs --verify-consumer-config returning single-line JSON {ok, no_default_consumer_contracts_ok, missing_contracts_rejected_ok} (exit 0 iff ok===true, timeout_seconds 600). Delete DEFAULT_CONSUMER_CONTRACTS from apps/consumer/src/spend-requests.ts, require explicit ConsumerContractAddresses in ConsumerSpendContext (and pass real deployment config in apps/consumer/src/App.tsx), update apps/consumer/test/consumer.test.ts and scripts/test.mjs so omitted contracts throw fail-closed, and add --verify-consumer-config to scripts/test.mjs asserting DEFAULT_CONSUMER_CONTRACTS is absent from apps/consumer/src/ and omitted contracts fail closed. Keep npm run build and npm run check passing. Use scripts/test.mjs with interpreter node and args [\"--verify-consumer-config\"] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) apps/consumer/src/spend-requests.ts, apps/consumer/src/App.tsx, apps/consumer/test/consumer.test.ts, scripts/test.mjs\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing consumer, spend-request, and deployment-config vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Require non-optional contracts: ConsumerContractAddresses in ConsumerSpendContext in apps/consumer/src/spend-requests.ts.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Remove DEFAULT_CONSUMER_CONTRACTS fallback so omitted deployment contracts fail closed.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate ConsumerContractAddresses at the consumer configuration boundary in apps/consumer/src/App.tsx.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep npm run build and TypeScript strict checking passing across workspace packages and apps.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Pass scripts/test.mjs --verify-consumer-config and npm run check end-to-end.",
+  "restatement": "If a consumer X1 builds a spend-request X2 and the consumer X1 omits a deployment-address then the consumer X1 rejects the spend-request X2.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a consumer X1 builds a spend-request X2 and the consumer X1 omits a deployment-address then the consumer X1 rejects the spend-request X2."
+    }
+  ],
+  "goal": "If a consumer X1 builds a spend-request X2 and the consumer X1 omits a deployment-address then the consumer X1 rejects the spend-request X2.",
+  "acceptance_criteria": [
+    "If a consumer X1 builds a spend-request X2 and the consumer X1 omits a deployment-address then the consumer X1 rejects the spend-request X2. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a consumer X1 builds a spend-request X2 and the consumer X1 omits a deployment-address then the consumer X1 rejects the spend-request X2. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a consumer X1 builds a spend-request X2 and the consumer X1 omits a deployment-address then the consumer X1 rejects the spend-request X2. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a consumer X1 builds a spend-request X2 and the consumer X1 omits a deployment-address then the consumer X1 rejects the spend-request X2. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "no_default_consumer_contracts_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "missing_contracts_rejected_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-consumer-config"
+        ],
+        "interpreter": "node",
+        "script": "scripts/test.mjs",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing consumer, spend-request, and deployment-config vocabulary."
+    },
+    {
+      "acceptance": "Require non-optional contracts: ConsumerContractAddresses in ConsumerSpendContext in apps/consumer/src/spend-requests.ts.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Remove DEFAULT_CONSUMER_CONTRACTS fallback so omitted deployment contracts fail closed.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate ConsumerContractAddresses at the consumer configuration boundary in apps/consumer/src/App.tsx.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Keep npm run build and TypeScript strict checking passing across workspace packages and apps.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Pass scripts/test.mjs --verify-consumer-config and npm run check end-to-end.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "AC-001"
+  ]
+}
