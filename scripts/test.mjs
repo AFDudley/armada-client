@@ -6633,7 +6633,9 @@ async function checkAnvilOperationHashParity(cwd) {
  * `buildConsumerSpendRequest` returns a valid non-0x ABI-encoded
  * `SpendSignRequest` for shielding, yielding (matching the real
  * `HubCustodian` `authorizeDelegate` selector and targeting the
- * `hubCustodian` address), and unshielding.
+ * `hubCustodian` address), and unshielding, given an explicit
+ * `contracts` (pebble arc-ef7 removed the hardcoded
+ * `DEFAULT_CONSUMER_CONTRACTS` fallback — every caller supplies its own).
  */
 async function checkConsumerSpendBuilder(cwd) {
   const built = runPipedTscBuild(cwd, "apps/consumer");
@@ -6647,9 +6649,9 @@ async function checkConsumerSpendBuilder(cwd) {
   } catch {
     return false;
   }
-  const { buildConsumerSpendRequest, DEFAULT_CONSUMER_CONTRACTS } = consumerMod;
+  const { buildConsumerSpendRequest } = consumerMod;
   const { HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR } = hubCustodianMod;
-  if (typeof buildConsumerSpendRequest !== "function" || !DEFAULT_CONSUMER_CONTRACTS) return false;
+  if (typeof buildConsumerSpendRequest !== "function") return false;
 
   const isNonPlaceholder = (req) =>
     req &&
@@ -6660,15 +6662,21 @@ async function checkConsumerSpendBuilder(cwd) {
     /^0x[0-9a-fA-F]+$/.test(req.data);
 
   const delegateAddress = "0x5555555555555555555555555555555555555555";
+  const contracts = {
+    pool: "0x1111111111111111111111111111111111111111",
+    adjudicator: "0x2222222222222222222222222222222222222222",
+    hubCustodian: "0x3333333333333333333333333333333333333333",
+    chainId: 31337n,
+  };
   try {
-    const shieldReq = buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { delegateAddress });
-    const yieldReq = buildConsumerSpendRequest({ kind: "yielding", amount: 1_000_000n }, { delegateAddress });
-    const unshieldReq = buildConsumerSpendRequest({ kind: "unshielding", amount: 1_000_000n }, { delegateAddress });
+    const shieldReq = buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { delegateAddress, contracts });
+    const yieldReq = buildConsumerSpendRequest({ kind: "yielding", amount: 1_000_000n }, { delegateAddress, contracts });
+    const unshieldReq = buildConsumerSpendRequest({ kind: "unshielding", amount: 1_000_000n }, { delegateAddress, contracts });
 
     const addressesDistinct =
       shieldReq.to !== yieldReq.to && yieldReq.to !== unshieldReq.to && shieldReq.to !== unshieldReq.to;
     const yieldOk =
-      yieldReq.to.toLowerCase() === DEFAULT_CONSUMER_CONTRACTS.hubCustodian.toLowerCase() &&
+      yieldReq.to.toLowerCase() === contracts.hubCustodian.toLowerCase() &&
       yieldReq.data.startsWith(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR);
 
     return (
@@ -6713,6 +6721,70 @@ function runVerifyHubCustodianContracts() {
         consumer_spend_builder_ok,
         consumer_dummy_stub_deleted_ok,
         hermes_safe_ok,
+      })}\n`,
+    );
+    process.exit(ok ? 0 : 1);
+  })();
+}
+
+// Pebble arc-ef7: removes `apps/consumer/src/spend-requests.ts`'s
+// `DEFAULT_CONSUMER_CONTRACTS` hardcoded local-dev-net fallback.
+// `buildConsumerSpendRequest`/`describeHubCustodianOperation` now require
+// `ConsumerSpendContext.contracts` and fail closed (throw) when it is
+// omitted, rather than silently defaulting to anvil's local addresses.
+//
+// `node scripts/test.mjs --verify-consumer-config` prints one flat JSON
+// object (`ok`, `no_default_consumer_contracts_ok`,
+// `missing_contracts_rejected_ok`) and exits 0 only when both checks
+// passed.
+
+/** `no_default_consumer_contracts_ok`: `DEFAULT_CONSUMER_CONTRACTS` never appears anywhere under `apps/consumer/src/` — the hardcoded fallback this oracle guards against reappearing. */
+function checkNoDefaultConsumerContracts(cwd) {
+  const consumerSrcDir = join(cwd, "apps/consumer/src");
+  if (!existsSync(consumerSrcDir)) return false;
+  for (const f of readdirSync(consumerSrcDir)) {
+    if (!f.endsWith(".ts") && !f.endsWith(".tsx")) continue;
+    const text = readFileSync(join(consumerSrcDir, f), "utf8");
+    if (text.includes("DEFAULT_CONSUMER_CONTRACTS")) return false;
+  }
+  return true;
+}
+
+/** `missing_contracts_rejected_ok`: the real compiled `buildConsumerSpendRequest` throws (fails closed) for a real shielding workflow state when `ctx.contracts` is omitted, rather than silently defaulting. */
+async function checkMissingContractsRejected(cwd) {
+  const built = runPipedTscBuild(cwd, "apps/consumer");
+  if (!built) return false;
+  const consumerDist = join(cwd, "apps/consumer/dist/index.js");
+  if (!existsSync(consumerDist)) return false;
+  let consumerMod;
+  try {
+    consumerMod = await import("../apps/consumer/dist/index.js");
+  } catch {
+    return false;
+  }
+  const { buildConsumerSpendRequest } = consumerMod;
+  if (typeof buildConsumerSpendRequest !== "function") return false;
+
+  const delegateAddress = "0x6666666666666666666666666666666666666666";
+  try {
+    buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { delegateAddress });
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function runVerifyConsumerConfig() {
+  return (async () => {
+    const cwd = process.cwd();
+    const no_default_consumer_contracts_ok = checkNoDefaultConsumerContracts(cwd);
+    const missing_contracts_rejected_ok = await checkMissingContractsRejected(cwd);
+    const ok = no_default_consumer_contracts_ok && missing_contracts_rejected_ok;
+    process.stdout.write(
+      `${JSON.stringify({
+        ok,
+        no_default_consumer_contracts_ok,
+        missing_contracts_rejected_ok,
       })}\n`,
     );
     process.exit(ok ? 0 : 1);
@@ -7774,6 +7846,12 @@ if (args.includes("--verify-hub-custodian-contracts")) {
     process.exit(1);
   });
 }
+if (args.includes("--verify-consumer-config")) {
+  runVerifyConsumerConfig().catch((e) => {
+    process.stderr.write(`${String(e)}\n`);
+    process.exit(1);
+  });
+}
 if (args.includes("--verify-interface-quicksync")) {
   runVerifyInterfaceQuicksync().catch((e) => {
     process.stderr.write(`${String(e)}\n`);
@@ -7956,6 +8034,7 @@ if (
   !args.includes("--verify-ios-app-wiring") &&
   !args.includes("--verify-hub-custodian-evm") &&
   !args.includes("--verify-hub-custodian-contracts") &&
+  !args.includes("--verify-consumer-config") &&
   !args.includes("--verify-interface-quicksync") &&
   !args.includes("--verify-interface-relayer") &&
   !args.includes("--verify-evm-poller") &&

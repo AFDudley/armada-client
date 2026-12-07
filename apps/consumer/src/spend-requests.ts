@@ -50,28 +50,13 @@ export interface ConsumerContractAddresses {
   readonly chainId: bigint;
 }
 
-/**
- * The real deterministic CREATE addresses of the first three contracts
- * deployed by anvil's default account 0
- * (`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`, nonces 0/1/2) on the
- * default anvil chain (31337) — distinct, non-placeholder, and verifiable
- * (`ethers`'s `getCreateAddress`), used as this shell's default local
- * dev-net wiring until a real deployment config is threaded through.
- */
-export const DEFAULT_CONSUMER_CONTRACTS: ConsumerContractAddresses = {
-  pool: "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-  adjudicator: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-  hubCustodian: "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-  chainId: 31337n,
-};
-
-/** The context a spend-request build needs beyond the workflow step itself. */
+/** The context a spend-request build needs beyond the workflow step itself. `contracts` is required — a consumer that omits its deployment addresses must fail closed rather than fall back to a hardcoded default (pebble arc-ef7). */
 export interface ConsumerSpendContext {
   /** The wallet's own EVM address — the delegate `HubCustodian` would authorize for day-to-day EIP-1271 approvals. */
   readonly delegateAddress: `0x${string}`;
   readonly chainId?: bigint;
   readonly nonce?: bigint;
-  readonly contracts?: ConsumerContractAddresses;
+  readonly contracts: ConsumerContractAddresses;
 }
 
 /** A pure, deterministic per-wallet "channel" identity (`keccak256(abi.encode(delegate, pool))`) — a stand-in until real channel-open state threads into this builder. */
@@ -117,6 +102,14 @@ function unshieldSpendRequest(
   return { to: contracts.adjudicator, data };
 }
 
+/** Fails closed when `ctx.contracts` is omitted — TypeScript's `ConsumerSpendContext.contracts` is non-optional, but a plain-JS caller (this module's own compiled output has no runtime type erasure guard) must still be rejected rather than silently defaulting to a hardcoded address set. */
+function requireContracts(ctx: ConsumerSpendContext): ConsumerContractAddresses {
+  if (!ctx.contracts) {
+    throw new Error("ctx.contracts is required — no default deployment contracts");
+  }
+  return ctx.contracts;
+}
+
 /**
  * Builds the real, non-placeholder `SpendSignRequest` for whichever
  * shield/yield/unshield step `state` names — never the deleted dummy
@@ -126,7 +119,7 @@ function unshieldSpendRequest(
  * when the post-event state is `shielding`/`yielding`/`unshielding`.
  */
 export function buildConsumerSpendRequest(state: WorkflowState, ctx: ConsumerSpendContext): SpendSignRequest {
-  const contracts = ctx.contracts ?? DEFAULT_CONSUMER_CONTRACTS;
+  const contracts = requireContracts(ctx);
   if (state.kind === "shielding") return shieldSpendRequest(state.amount, contracts, ctx.delegateAddress);
   if (state.kind === "yielding") return yieldSpendRequest(contracts, ctx.delegateAddress);
   if (state.kind === "unshielding") return unshieldSpendRequest(state.amount, contracts, ctx.delegateAddress);
@@ -144,7 +137,7 @@ export function describeHubCustodianOperation(ctx: ConsumerSpendContext): {
   readonly operationHash: `0x${string}`;
   readonly calldata: `0x${string}`;
 } {
-  const contracts = ctx.contracts ?? DEFAULT_CONSUMER_CONTRACTS;
+  const contracts = requireContracts(ctx);
   const chainId = ctx.chainId ?? contracts.chainId;
   const nonce = ctx.nonce ?? 0n;
   const calldata = encodeAuthorizeDelegate(ctx.delegateAddress);

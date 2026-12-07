@@ -28,7 +28,27 @@ import type { CustodyProvider, SpendSignRequest, SpendSigner, SignedTxResult } f
 import { INITIAL_WORKFLOW_STATE, usdcMicros, type WorkflowState } from "../../../packages/ui/dist/index.js";
 import { dispatchWorkflowEvent } from "./screen-controller.js";
 import { INITIAL_ONBOARDING_STATE, transitionOnboarding, type OnboardingState } from "./onboarding.js";
-import { buildConsumerSpendRequest } from "./spend-requests.js";
+import { buildConsumerSpendRequest, type ConsumerContractAddresses } from "./spend-requests.js";
+
+/**
+ * This shell's real deployment contract addresses: the deterministic
+ * CREATE addresses of the first three contracts deployed by anvil's
+ * default account 0 (`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`, nonces
+ * 0/1/2) on the default anvil chain (31337) — distinct, non-placeholder,
+ * and verifiable (`ethers`'s `getCreateAddress`). This is this shell's
+ * local dev-net wiring until a real per-network deployment config threads
+ * through; `packages/config`'s `ClientConfig` loader cannot be imported
+ * here directly because it reaches `node:fs` (Hermes-unsafe). Passed
+ * explicitly below to every `buildConsumerSpendRequest` call —
+ * `ConsumerSpendContext.contracts` is required, and the builder fails
+ * closed rather than defaulting when it is omitted (pebble arc-ef7).
+ */
+const CONSUMER_DEPLOYMENT_CONTRACTS: ConsumerContractAddresses = {
+  pool: "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+  adjudicator: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+  hubCustodian: "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+  chainId: 31337n,
+};
 
 /** Which shield/yield/unshield panel (if any) is open on the "ready" home screen. */
 type ActivePanel = "none" | "shield" | "yield" | "unshield";
@@ -148,7 +168,7 @@ export default function App() {
     if (!custody || !delegateAddress) return;
     const amount = usdcMicros(BigInt(Math.round(Number.parseFloat(amountText || "0") * 1_000_000)));
     const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-shield", amount }, (state) =>
-      buildConsumerSpendRequest(state, { delegateAddress })
+      buildConsumerSpendRequest(state, { delegateAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
     );
     setWorkflow(next);
   }
@@ -156,7 +176,7 @@ export default function App() {
   async function onConfirmYield(): Promise<void> {
     if (!custody || !delegateAddress) return;
     const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-yield" }, (state) =>
-      buildConsumerSpendRequest(state, { delegateAddress })
+      buildConsumerSpendRequest(state, { delegateAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
     );
     setWorkflow(next);
   }
@@ -164,7 +184,7 @@ export default function App() {
   async function onConfirmUnshield(): Promise<void> {
     if (!custody || !delegateAddress) return;
     const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-unshield" }, (state) =>
-      buildConsumerSpendRequest(state, { delegateAddress })
+      buildConsumerSpendRequest(state, { delegateAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
     );
     setWorkflow(next);
   }

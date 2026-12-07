@@ -93,10 +93,16 @@ describe("screen-controller (shield/yield/unshield wired to custody)", () => {
 
 describe("buildConsumerSpendRequest (pebble arc-016 — real HubCustodian/pool/adjudicator calldata)", () => {
   const delegateAddress = "0x1234567890123456789012345678901234567890" as const;
+  const contracts = {
+    pool: "0x1111111111111111111111111111111111111111",
+    adjudicator: "0x2222222222222222222222222222222222222222",
+    hubCustodian: "0x3333333333333333333333333333333333333333",
+    chainId: 31337n,
+  } as const;
 
   it("shielding targets the pool with real non-0x ABI-encoded calldata", () => {
     const state = { kind: "shielding", amount: usdcMicros(1_000_000n) } as const;
-    const req = buildConsumerSpendRequest(state, { delegateAddress });
+    const req = buildConsumerSpendRequest(state, { delegateAddress, contracts });
     assert.notEqual(req.to, "0x0000000000000000000000000000000000000001");
     assert.notEqual(req.data, "0x");
     assert.match(req.data, /^0x[0-9a-f]+$/);
@@ -104,7 +110,7 @@ describe("buildConsumerSpendRequest (pebble arc-016 — real HubCustodian/pool/a
 
   it("yielding targets hubCustodian with real HubCustodian authorizeDelegate calldata", () => {
     const state = { kind: "yielding", amount: usdcMicros(1_000_000n) } as const;
-    const req = buildConsumerSpendRequest(state, { delegateAddress });
+    const req = buildConsumerSpendRequest(state, { delegateAddress, contracts });
     assert.notEqual(req.to, "0x0000000000000000000000000000000000000001");
     assert.notEqual(req.data, "0x");
     assert.ok(req.data.startsWith(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR));
@@ -112,22 +118,27 @@ describe("buildConsumerSpendRequest (pebble arc-016 — real HubCustodian/pool/a
 
   it("unshielding targets the adjudicator with real non-0x ABI-encoded calldata", () => {
     const state = { kind: "unshielding", amount: usdcMicros(500_000n) } as const;
-    const req = buildConsumerSpendRequest(state, { delegateAddress });
+    const req = buildConsumerSpendRequest(state, { delegateAddress, contracts });
     assert.notEqual(req.to, "0x0000000000000000000000000000000000000001");
     assert.notEqual(req.data, "0x");
     assert.match(req.data, /^0x[0-9a-f]+$/);
   });
 
   it("the three flows target three distinct real contract addresses", () => {
-    const shield = buildConsumerSpendRequest({ kind: "shielding", amount: usdcMicros(1n) } as const, { delegateAddress });
-    const yield_ = buildConsumerSpendRequest({ kind: "yielding", amount: usdcMicros(1n) } as const, { delegateAddress });
-    const unshield = buildConsumerSpendRequest({ kind: "unshielding", amount: usdcMicros(1n) } as const, { delegateAddress });
+    const shield = buildConsumerSpendRequest({ kind: "shielding", amount: usdcMicros(1n) } as const, { delegateAddress, contracts });
+    const yield_ = buildConsumerSpendRequest({ kind: "yielding", amount: usdcMicros(1n) } as const, { delegateAddress, contracts });
+    const unshield = buildConsumerSpendRequest({ kind: "unshielding", amount: usdcMicros(1n) } as const, { delegateAddress, contracts });
     assert.notEqual(shield.to, yield_.to);
     assert.notEqual(yield_.to, unshield.to);
     assert.notEqual(shield.to, unshield.to);
   });
 
   it("throws for a workflow state that needs no signature, rather than returning a dummy request", () => {
-    assert.throws(() => buildConsumerSpendRequest(INITIAL_WORKFLOW_STATE, { delegateAddress }));
+    assert.throws(() => buildConsumerSpendRequest(INITIAL_WORKFLOW_STATE, { delegateAddress, contracts }));
+  });
+
+  it("fails closed (throws) when ctx.contracts is omitted, rather than falling back to a hardcoded default (pebble arc-ef7)", () => {
+    const state = { kind: "shielding", amount: usdcMicros(1_000_000n) } as const;
+    assert.throws(() => buildConsumerSpendRequest(state, { delegateAddress } as never));
   });
 });
