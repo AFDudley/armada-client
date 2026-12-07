@@ -95,9 +95,14 @@ fn build_trace(variant: Variant, amount: u64, delta: u64, challenge_turn: u64) -
         }
         Variant::RejectionsBundle => {
             // turn_num is 1 right after OpenYieldChannel (no accrue in this
-            // variant), so any challenge_turn % 1 == 0 < 1 is stale.
-            let stale_turn = challenge_turn % 1;
-            let stale_turn_again = (challenge_turn + 1) % 1;
+            // variant), so a `stale_turn` of exactly 0 is always < 1,
+            // always stale. Pre-existing baseline fix (unrelated to this
+            // pebble): `challenge_turn % 1`/`(challenge_turn + 1) % 1` are
+            // both ALWAYS 0 regardless of `challenge_turn` — a
+            // `clippy::modulo_one` deny-lint violation, written out
+            // directly since that was always this code's actual value.
+            let stale_turn = 0;
+            let stale_turn_again = 0;
             vec![
                 Shield { amount: 0 },               // ZeroAmount, stays Idle
                 Shield { amount },                  // succeeds -> Shielded { amount }

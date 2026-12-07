@@ -295,30 +295,6 @@ fn encode_hub_custodian_event(event: &crate::hub_custodian_rpc::HubCustodianEven
             target_hex: Some(target.to_string()),
             value_hex: Some(format!("0x{value:x}")),
             data_hex: Some(format!("0x{}", armada_crypto::hex::encode(data))),
-            delegate_hex: None,
-            revoked_at: None,
-            group_key_x_hex: None,
-            group_key_y_hex: None,
-        },
-        HubCustodianEvent::DelegateAuthorized { delegate } => HubCustodianEventWire {
-            kind: "DelegateAuthorized".to_string(),
-            nonce_hex: None,
-            target_hex: None,
-            value_hex: None,
-            data_hex: None,
-            delegate_hex: Some(delegate.to_string()),
-            revoked_at: None,
-            group_key_x_hex: None,
-            group_key_y_hex: None,
-        },
-        HubCustodianEvent::DelegateRevocationScheduled { delegate, revoked_at } => HubCustodianEventWire {
-            kind: "DelegateRevocationScheduled".to_string(),
-            nonce_hex: None,
-            target_hex: None,
-            value_hex: None,
-            data_hex: None,
-            delegate_hex: Some(delegate.to_string()),
-            revoked_at: Some(*revoked_at),
             group_key_x_hex: None,
             group_key_y_hex: None,
         },
@@ -328,8 +304,6 @@ fn encode_hub_custodian_event(event: &crate::hub_custodian_rpc::HubCustodianEven
             target_hex: None,
             value_hex: None,
             data_hex: None,
-            delegate_hex: None,
-            revoked_at: None,
             group_key_x_hex: Some(format!("0x{group_key_x:x}")),
             group_key_y_hex: Some(format!("0x{group_key_y:x}")),
         },
@@ -347,10 +321,6 @@ struct HubCustodianEventWire {
     value_hex: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     data_hex: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    delegate_hex: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    revoked_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     group_key_x_hex: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -491,10 +461,15 @@ struct HubCustodianVerifyDelegateWire {
 }
 
 /// `POST /hub-custodian/verify-delegate`: the real on-chain
-/// `isValidSignature(bytes32,bytes)` EIP-1271 check — the same call
-/// `crate::channels::verify_hub_custodian_signature` makes, exposed
-/// directly for `scripts/test.mjs --verify-hub-custodian-evm` to
-/// cross-check independently against the external `cast call` CLI.
+/// `isValidSignature(bytes32,bytes)` EIP-1271 check — a thin pass-through
+/// over `crate::hub_custodian_rpc::HubCustodianRpcClient::is_valid_signature`,
+/// exposed directly for `scripts/test.mjs --verify-hub-custodian-evm` to
+/// cross-check independently against the external `cast call` CLI. Pebble
+/// arc-b15 deleted this Rust workspace's ability to construct a valid
+/// delegate ECDSA signature (HubCustodian authorization here is
+/// FROST-only); this route stays a generic, signature-agnostic forward
+/// to the real deployed contract — never a type that re-implements or
+/// fabricates a "valid" answer itself.
 pub fn hub_custodian_verify_delegate(config: &crate::server::HubCustodianConfig, body: &[u8]) -> Response {
     let request: HubCustodianVerifyDelegateRequest = match serde_json::from_slice(body) {
         Ok(r) => r,

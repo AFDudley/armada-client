@@ -16,14 +16,18 @@
 //! `HubCustodianRegistry`/`CustodianGroupKey`/`verify_hub_custodian_signature`
 //! this module used to carry: `isValidSignature` is no longer checked
 //! against an in-process epoch counter, but against the REAL on-chain
-//! `HubCustodian.isValidSignature(bytes32,bytes)` (the real delegate-ECDSA
-//! EIP-1271 path a FROST group `execute`-authorizes via
-//! `authorizeDelegate`). The verifier itself now lives on
-//! `crate::hub_custodian_rpc::HubCustodianRpcClient` (it needs a real
-//! JSON-RPC connection, which this module has no reason to hold); this
-//! module keeps only the typed domain values
+//! `HubCustodian.isValidSignature(bytes32,bytes)`. The verifier itself
+//! now lives on `crate::hub_custodian_rpc::HubCustodianRpcClient` (it
+//! needs a real JSON-RPC connection, which this module has no reason to
+//! hold); this module keeps only the typed domain values
 //! (`AllocationType`/`Eip1271Rejection`/the two selector constants) the
-//! verifier's real on-chain method is built from.
+//! verifier's real on-chain method is built from. Pebble arc-b15
+//! atomically deleted this Rust workspace's `authorizeDelegate`/delegate
+//! ECDSA signer surface: HubCustodian authorization here is FROST-only
+//! (the real deployed contract's own `isValidSignature` ground truth —
+//! see `crates/daemon/tests/hub_custodian_evm.rs` — still only accepts a
+//! previously-authorized delegate's signature, which this client no
+//! longer has any way to construct or manage).
 
 use core_model::{step, ClientEffect, ClientEvent, ClientMode};
 

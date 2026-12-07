@@ -1,12 +1,17 @@
 //! Real `HubCustodian.sol` crypto core (packages/contracts/abi/HubCustodian.artifact.json):
 //! the exact `OPERATION_TYPEHASH`/`operationHash` digest, a real 2-of-3
 //! `frost-secp256k1-evm` 3.0.0 FROST(secp256k1, KECCAK256) threshold
-//! group, a real `k256` ECDSA delegate signer, and the Solidity ABI
-//! encoders `crates/daemon/src/hub_custodian_rpc.rs` calls over JSON-RPC.
-//! This replaces the synthetic integer-epoch `HubCustodianRegistry` this
+//! group, and the Solidity ABI encoders
+//! `crates/daemon/src/hub_custodian_rpc.rs` calls over JSON-RPC. This
+//! replaces the synthetic integer-epoch `HubCustodianRegistry` this
 //! pebble atomically deletes from `crates/daemon/src/channels.rs` — every
 //! value here is pinned against the REAL deployed contract, never a
-//! simulated stand-in.
+//! simulated stand-in. Pebble arc-b15 atomically deleted this crate's
+//! `DelegateKey` ECDSA signer and every delegate-management ABI encoder
+//! (`authorizeDelegate`/`revokeDelegate`/`isActiveDelegate`): HubCustodian
+//! authorization from this workspace is FROST-only — `execute()`'s own
+//! threshold signature check (below) is the one authorization path this
+//! crate still constructs or manages.
 //!
 //! # Ground truth
 //!
@@ -38,7 +43,6 @@ use std::collections::BTreeMap;
 use alloy_primitives::{keccak256, Address, B256, U256};
 use frost_secp256k1_evm as frost;
 use frost_secp256k1_evm::rand_core::{CryptoRng, RngCore};
-use k256::ecdsa::{RecoveryId, SigningKey, VerifyingKey};
 use k256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
 use k256::{AffinePoint, EncodedPoint};
 
@@ -208,59 +212,6 @@ impl FrostGroup {
     }
 }
 
-/// A real `k256` ECDSA delegate signing key — the `DelegateKey` a
-/// `HubCustodian` group authorizes via `authorizeDelegate` so it can sign
-/// day-to-day EIP-1271 approvals without a full FROST round.
-pub struct DelegateKey {
-    signing_key: SigningKey,
-    pub address: Address,
-}
-
-fn address_from_verifying_key(vk: &VerifyingKey) -> Address {
-    let uncompressed = vk.as_affine().to_encoded_point(false);
-    let hash = keccak256(&uncompressed.as_bytes()[1..]);
-    address_from_32(&{
-        let mut word = [0u8; 32];
-        word[12..].copy_from_slice(&hash[12..]);
-        word
-    })
-}
-
-impl DelegateKey {
-    pub fn random<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
-        let signing_key = SigningKey::random(rng);
-        let address = address_from_verifying_key(signing_key.verifying_key());
-        Self { signing_key, address }
-    }
-
-    /// Ethereum 65-byte `(r, s, v)` signature over the 32-byte prehash
-    /// `hash` — `k256`'s `SignPrimitive` for `Secp256k1` already
-    /// normalizes `s` to the curve's lower half and flips the recovery
-    /// id's y-parity bit to match (`k256-0.13.4/src/ecdsa.rs`'s
-    /// `try_sign_prehashed`), so this is real low-s normalization, not an
-    /// extra pass bolted on afterward. `v` is the real Ethereum 27/28
-    /// recovery id.
-    pub fn sign_prehash(&self, hash: B256) -> [u8; 65] {
-        let (signature, recovery_id): (k256::ecdsa::Signature, RecoveryId) = {
-            use k256::ecdsa::signature::hazmat::PrehashSigner;
-            self.signing_key.sign_prehash(hash.as_slice()).expect("32-byte prehash signs")
-        };
-        let mut out = [0u8; 65];
-        out[..64].copy_from_slice(&signature.to_bytes());
-        out[64] = recovery_id.to_byte() + 27;
-        out
-    }
-
-    /// The raw 32-byte secret scalar — exposed so an external tool
-    /// (`cast wallet sign --no-hash --private-key`) can independently
-    /// reproduce this key's own `sign_prehash` output, proving this
-    /// crate's signature against a completely separate implementation
-    /// rather than only against itself.
-    pub fn to_bytes(&self) -> [u8; 32] {
-        self.signing_key.to_bytes().into()
-    }
-}
-
 /// ABI encoders for every `HubCustodian.sol` entrypoint
 /// `crates/daemon/src/hub_custodian_rpc.rs` calls over JSON-RPC — kept
 /// next to the typed domain values above so a selector and its argument
@@ -316,16 +267,6 @@ pub mod abi {
         selector_call([0x66, 0x14, 0x02, 0xfa], &head)
     }
 
-    /// `authorizeDelegate(address)` — `0x0cac139e`.
-    pub fn encode_authorize_delegate(delegate: Address) -> Vec<u8> {
-        selector_call([0x0c, 0xac, 0x13, 0x9e], &pad_address(delegate))
-    }
-
-    /// `revokeDelegate(address)` — `0xfa352c00`.
-    pub fn encode_revoke_delegate(delegate: Address) -> Vec<u8> {
-        selector_call([0xfa, 0x35, 0x2c, 0x00], &pad_address(delegate))
-    }
-
     /// `rotateGroupKey(uint256,uint256)` — `0xef23921e`.
     pub fn encode_rotate_group_key(group_key_x: U256, group_key_y: U256) -> Vec<u8> {
         let mut rest = Vec::with_capacity(64);
@@ -361,11 +302,6 @@ pub mod abi {
         [0xaf, 0xfe, 0xd0, 0xe0].to_vec()
     }
 
-    /// `isActiveDelegate(address)` — `0xcd0a9927`.
-    pub fn encode_is_active_delegate(delegate: Address) -> Vec<u8> {
-        selector_call([0xcd, 0x0a, 0x99, 0x27], &pad_address(delegate))
-    }
-
     /// `groupKeyX()` — `0x2104fa88`.
     pub fn encode_group_key_x() -> Vec<u8> {
         [0x21, 0x04, 0xfa, 0x88].to_vec()
@@ -379,11 +315,6 @@ pub mod abi {
     /// `revocationDelay()` — `0x95636a66`.
     pub fn encode_revocation_delay() -> Vec<u8> {
         [0x95, 0x63, 0x6a, 0x66].to_vec()
-    }
-
-    /// `delegates(address)` — `0x587cde1e`.
-    pub fn encode_delegates(delegate: Address) -> Vec<u8> {
-        selector_call([0x58, 0x7c, 0xde, 0x1e], &pad_address(delegate))
     }
 
     /// Decodes a `uint256` return value.
@@ -432,16 +363,6 @@ pub mod events {
     pub const EXECUTED_TOPIC0: [u8; 32] = [
         0x1f, 0x92, 0x0d, 0xbd, 0xa5, 0x97, 0xd7, 0xbf, 0x95, 0x03, 0x54, 0x64, 0x17, 0x0f, 0xa5, 0x8d, 0x0a, 0x4b,
         0x57, 0xf1, 0x3a, 0x1c, 0x31, 0x5a, 0xce, 0x67, 0x93, 0xb9, 0xf6, 0x36, 0x88, 0xb8,
-    ];
-    /// `DelegateAuthorized(address)`.
-    pub const DELEGATE_AUTHORIZED_TOPIC0: [u8; 32] = [
-        0x4c, 0x5c, 0xa5, 0xe4, 0x5a, 0x95, 0xa2, 0x37, 0x44, 0xc1, 0xc3, 0x94, 0x0f, 0x50, 0x5c, 0xcf, 0x7d, 0x1c,
-        0x13, 0x4e, 0xcb, 0x64, 0x23, 0x10, 0x7a, 0xe4, 0xc5, 0xe1, 0x21, 0x5c, 0xa5, 0xe9,
-    ];
-    /// `DelegateRevocationScheduled(address,uint64)`.
-    pub const DELEGATE_REVOCATION_SCHEDULED_TOPIC0: [u8; 32] = [
-        0x08, 0x13, 0xe6, 0xc6, 0xd7, 0x0f, 0xb6, 0xbf, 0x9c, 0x81, 0xb0, 0xaa, 0xc7, 0x61, 0x6c, 0x5d, 0xe2, 0xbc,
-        0xc0, 0x0b, 0xde, 0x69, 0x52, 0x28, 0xdf, 0xda, 0x83, 0xd5, 0x5e, 0x48, 0x14, 0xaa,
     ];
     /// `GroupKeyRotated(uint256,uint256)`.
     pub const GROUP_KEY_ROTATED_TOPIC0: [u8; 32] = [
@@ -514,27 +435,8 @@ mod tests {
     }
 
     #[test]
-    fn delegate_key_sign_prehash_recovers_to_its_own_address() {
-        let mut rng = ChaCha20Rng::seed_from_u64(3);
-        let delegate = DelegateKey::random(&mut rng);
-        let hash = B256::from([9u8; 32]);
-        let sig65 = delegate.sign_prehash(hash);
-
-        let recid = RecoveryId::from_byte(sig65[64] - 27).expect("valid recovery id");
-        let signature = k256::ecdsa::Signature::from_slice(&sig65[..64]).expect("valid signature");
-        let recovered =
-            VerifyingKey::recover_from_prehash(hash.as_slice(), &signature, recid).expect("recovers");
-        assert_eq!(address_from_verifying_key(&recovered), delegate.address);
-    }
-
-    #[test]
     fn event_topic0_constants_match_keccak256_of_their_solidity_signature() {
         assert_eq!(keccak256("Executed(uint256,address,uint256,bytes)").0, events::EXECUTED_TOPIC0);
-        assert_eq!(keccak256("DelegateAuthorized(address)").0, events::DELEGATE_AUTHORIZED_TOPIC0);
-        assert_eq!(
-            keccak256("DelegateRevocationScheduled(address,uint64)").0,
-            events::DELEGATE_REVOCATION_SCHEDULED_TOPIC0
-        );
         assert_eq!(keccak256("GroupKeyRotated(uint256,uint256)").0, events::GROUP_KEY_ROTATED_TOPIC0);
     }
 }

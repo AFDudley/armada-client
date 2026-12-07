@@ -3,15 +3,17 @@
 //! running the REAL compiled bytecode in
 //! `packages/contracts/abi/HubCustodian.artifact.json`, through
 //! `armada_daemon::hub_custodian_rpc::HubCustodianRpcClient` and real
-//! `armada_crypto::FrostGroup`/`DelegateKey` signatures — never a
-//! simulated contract or a self-grading assertion embedded in production
-//! code.
+//! `armada_crypto::FrostGroup` signatures — never a simulated contract or
+//! a self-grading assertion embedded in production code. Pebble arc-b15
+//! atomically deleted every delegate-management test below
+//! (`authorizeDelegate`/`revokeDelegate`/`isActiveDelegate`/delegate
+//! EIP-1271 signing): HubCustodian authorization here is FROST-only.
 
 mod support;
 
 use std::str::FromStr;
 
-use armada_crypto::{hub_custodian_operation_hash, Address, DelegateKey, FrostGroup, GroupSignature, U256};
+use armada_crypto::{hub_custodian_operation_hash, Address, FrostGroup, GroupSignature, U256};
 use armada_daemon::hub_custodian_rpc::HubCustodianEvent;
 use armada_crypto::rand_chacha::rand_core::SeedableRng;
 use armada_crypto::rand_chacha::ChaCha20Rng;
@@ -153,104 +155,30 @@ fn signature_from_the_wrong_frost_group_is_rejected() {
     assert!(!receipt.status, "a signature from an unregistered FROST group must revert");
 }
 
+/// FROST-only enforcement (pebble arc-b15): with no delegate-management
+/// surface left anywhere in this Rust workspace, nothing it can ever
+/// construct makes the real deployed contract's `isValidSignature`
+/// return the EIP-1271 magic value — a well-formed 65-byte signature is
+/// rejected exactly like a malformed one, never silently accepted.
 #[test]
-fn authorize_delegate_requires_execute_not_a_direct_call() {
+fn is_valid_signature_rejects_every_signature_with_no_authorized_delegate() {
     let anvil = Anvil::spawn();
-    let (_group, custodian) = deploy(&anvil, 107, REVOCATION_DELAY);
-    let delegate = DelegateKey::random(&mut rng_for(9107));
-
-    // Direct call (not through `execute`) — `msg.sender` is the EOA, not
-    // `address(this)`, so `OnlySelf` must revert it.
-    let calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
-    let ret = anvil.client.eth_call(custodian, &calldata);
-    assert!(ret.is_err(), "authorizeDelegate() called directly (not via execute) must revert, got {ret:?}");
-}
-
-#[test]
-fn authorized_delegate_eip1271_signature_is_accepted_and_a_stranger_is_rejected() {
-    let anvil = Anvil::spawn();
-    let (group, custodian) = deploy(&anvil, 108, REVOCATION_DELAY);
-    let mut rng = rng_for(9108);
-    let delegate = DelegateKey::random(&mut rng);
-    let stranger = DelegateKey::random(&mut rng);
-
-    let authorize_calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
-    let signature = sign_execute(&anvil, &group, custodian, custodian, &authorize_calldata, &[1, 3], &mut rng);
-    let receipt = anvil
-        .client
-        .authorize_delegate(anvil.accounts[0], custodian, custodian, signature, delegate.address)
-        .expect("authorizeDelegate execute() transport");
-    assert!(receipt.status, "authorizeDelegate via execute() must succeed");
-    assert!(anvil.client.is_active_delegate(custodian, delegate.address).expect("isActiveDelegate"));
-
+    let (_group, custodian) = deploy(&anvil, 108, REVOCATION_DELAY);
     let approval_hash = armada_crypto::B256::from([0x42u8; 32]);
-    let delegate_sig = delegate.sign_prehash(approval_hash);
-    let magic = anvil.client.is_valid_signature(custodian, approval_hash, &delegate_sig).expect("isValidSignature (delegate)");
-    assert_eq!(magic, armada_crypto::HUB_CUSTODIAN_EIP1271_MAGIC_VALUE, "an authorized delegate's signature must return the EIP-1271 magic value");
 
-    let stranger_sig = stranger.sign_prehash(approval_hash);
-    let rejected = anvil.client.is_valid_signature(custodian, approval_hash, &stranger_sig).expect("isValidSignature (stranger)");
-    assert_eq!(rejected, armada_crypto::EIP1271_INVALID_VALUE, "an unauthorized stranger's well-formed signature must be rejected");
+    let well_formed = [0xabu8; 65];
+    let rejected = anvil
+        .client
+        .is_valid_signature(custodian, approval_hash, &well_formed)
+        .expect("isValidSignature (no delegate)");
+    assert_eq!(
+        rejected,
+        armada_crypto::EIP1271_INVALID_VALUE,
+        "isValidSignature must reject every signature when no delegate was ever authorized"
+    );
 
     let malformed = anvil.client.is_valid_signature(custodian, approval_hash, &[0xde, 0xad, 0xbe, 0xef]).expect("isValidSignature (malformed)");
     assert_eq!(malformed, armada_crypto::EIP1271_INVALID_VALUE, "a malformed signature must be rejected, not accepted");
-}
-
-#[test]
-fn revoke_delegate_schedules_revocation_honored_after_the_delay() {
-    let anvil = Anvil::spawn();
-    let (group, custodian) = deploy(&anvil, 109, REVOCATION_DELAY);
-    let mut rng = rng_for(9109);
-    let delegate = DelegateKey::random(&mut rng);
-
-    let authorize_calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
-    let authorize_sig = sign_execute(&anvil, &group, custodian, custodian, &authorize_calldata, &[1, 2], &mut rng);
-    let authorize_receipt = anvil
-        .client
-        .authorize_delegate(anvil.accounts[0], custodian, custodian, authorize_sig, delegate.address)
-        .expect("authorizeDelegate transport");
-    assert!(authorize_receipt.status);
-
-    let revoke_calldata = armada_crypto::hub_custodian_abi::encode_revoke_delegate(delegate.address);
-    let revoke_sig = sign_execute(&anvil, &group, custodian, custodian, &revoke_calldata, &[2, 3], &mut rng);
-    let revoke_receipt = anvil
-        .client
-        .revoke_delegate(anvil.accounts[0], custodian, custodian, revoke_sig, delegate.address)
-        .expect("revokeDelegate transport");
-    assert!(revoke_receipt.status, "revokeDelegate via execute() must succeed");
-
-    let scheduled = revoke_receipt
-        .logs
-        .iter()
-        .filter_map(armada_daemon::hub_custodian_rpc::decode_log)
-        .find_map(|event| match event {
-            HubCustodianEvent::DelegateRevocationScheduled { delegate: d, revoked_at } if d == delegate.address => {
-                Some(revoked_at)
-            }
-            _ => None,
-        })
-        .expect("DelegateRevocationScheduled event with this delegate");
-
-    let approval_hash = armada_crypto::B256::from([0x7bu8; 32]);
-    let delegate_sig = delegate.sign_prehash(approval_hash);
-
-    let now = anvil.client.block_timestamp().expect("block timestamp");
-    assert!(scheduled > now, "revocation must be scheduled strictly in the future");
-
-    // One second before the scheduled revocation: still an active, valid
-    // delegate. `set_next_block_timestamp` pins this EXACT absolute
-    // timestamp (unlike the wall-clock-relative `increase_time`), so the
-    // boundary does not drift under `cargo test --workspace`'s parallel
-    // anvil load (pebble arc-5cb).
-    anvil.client.set_next_block_timestamp(scheduled - 1).expect("evm_setNextBlockTimestamp before revocation");
-    let still_valid = anvil.client.is_valid_signature(custodian, approval_hash, &delegate_sig).expect("isValidSignature before revocation");
-    assert_eq!(still_valid, armada_crypto::HUB_CUSTODIAN_EIP1271_MAGIC_VALUE, "delegate must remain valid up to (not including) the scheduled revocation time");
-
-    // Cross the scheduled revocation instant (two seconds past the prior
-    // exact pin, mirroring the original `increase_time(2)` offset).
-    anvil.client.set_next_block_timestamp(scheduled + 1).expect("evm_setNextBlockTimestamp past revocation");
-    let now_rejected = anvil.client.is_valid_signature(custodian, approval_hash, &delegate_sig).expect("isValidSignature after revocation");
-    assert_eq!(now_rejected, armada_crypto::EIP1271_INVALID_VALUE, "a revoked delegate's signature must be rejected after the revocation delay elapses");
 }
 
 #[test]
@@ -373,7 +301,7 @@ fn hub_custodian_status_route_reports_the_real_deployed_contract() {
 }
 
 #[test]
-fn hub_custodian_execute_and_verify_delegate_routes_drive_the_real_contract() {
+fn hub_custodian_execute_and_verify_routes_drive_the_real_contract() {
     let anvil = Anvil::spawn();
     let (group, custodian) = deploy(&anvil, 302, REVOCATION_DELAY);
     let client = HubCustodianRpcClient::new(&anvil.rpc_url).expect("valid RPC url");
@@ -381,15 +309,16 @@ fn hub_custodian_execute_and_verify_delegate_routes_drive_the_real_contract() {
     state.set_hub_custodian(HubCustodianConfig { client, custodian });
 
     let mut rng = rng_for(9302);
-    let delegate = DelegateKey::random(&mut rng);
-    let authorize_calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
-    let signature = sign_execute(&anvil, &group, custodian, custodian, &authorize_calldata, &[1, 2], &mut rng);
+    let new_group = FrostGroup::keygen_2_of_3(&mut rng).expect("new FROST group keygen");
+    let (new_x, new_y) = new_group.group_key();
+    let rotate_calldata = armada_crypto::hub_custodian_abi::encode_rotate_group_key(new_x, new_y);
+    let signature = sign_execute(&anvil, &group, custodian, custodian, &rotate_calldata, &[1, 2], &mut rng);
 
     let execute_body = serde_json::json!({
         "from_hex": anvil.accounts[0].to_string(),
         "target_hex": custodian.to_string(),
         "value_hex": "0x0",
-        "data_hex": format!("0x{}", armada_crypto::hex::encode(&authorize_calldata)),
+        "data_hex": format!("0x{}", armada_crypto::hex::encode(&rotate_calldata)),
         "signature_commitment_x_hex": format!("0x{:x}", signature.commitment_x),
         "signature_commitment_y_hex": format!("0x{:x}", signature.commitment_y),
         "signature_z_hex": format!("0x{:x}", signature.z),
@@ -399,23 +328,28 @@ fn hub_custodian_execute_and_verify_delegate_routes_drive_the_real_contract() {
     let execute_json: serde_json::Value = serde_json::from_str(&execute_response.body).expect("valid JSON");
     assert_eq!(execute_json["status"], true);
     assert_eq!(execute_json["nonce_hex"], "0x1");
-    assert_eq!(execute_json["events"][0]["kind"], "DelegateAuthorized");
+    assert_eq!(execute_json["events"][0]["kind"], "GroupKeyRotated");
 
+    // No FROST-only path exists for isValidSignature (the real deployed
+    // contract only ever accepts an authorized delegate's ECDSA
+    // signature, and this cutover removed the Rust client's ability to
+    // construct one) — `/hub-custodian/verify-delegate` must honestly
+    // report an arbitrary signature as invalid, never a fabricated
+    // "valid".
     let approval_hash = armada_crypto::B256::from([0x11u8; 32]);
-    let delegate_sig = delegate.sign_prehash(approval_hash);
     let verify_body = serde_json::json!({
         "hash_hex": approval_hash.to_string(),
-        "signature_hex": format!("0x{}", armada_crypto::hex::encode(delegate_sig)),
+        "signature_hex": format!("0x{}", "ab".repeat(65)),
     });
     let verify_response =
         handle(&mut state, &http_req("POST", "/hub-custodian/verify-delegate", &verify_body.to_string()));
     assert_eq!(verify_response.status, 200);
     let verify_json: serde_json::Value = serde_json::from_str(&verify_response.body).expect("valid JSON");
-    assert_eq!(verify_json["valid"], true);
-    assert_eq!(verify_json["magic_hex"], "0x1626ba7e");
+    assert_eq!(verify_json["valid"], false);
+    assert_eq!(verify_json["magic_hex"], "0xffffffff");
 
     let sync_response = handle(&mut state, &http_req("POST", "/hub-custodian/sync-logs", ""));
     assert_eq!(sync_response.status, 200);
     let sync_json: serde_json::Value = serde_json::from_str(&sync_response.body).expect("valid JSON");
-    assert!(sync_json["events"].as_array().expect("array").iter().any(|e| e["kind"] == "DelegateAuthorized"));
+    assert!(sync_json["events"].as_array().expect("array").iter().any(|e| e["kind"] == "GroupKeyRotated"));
 }

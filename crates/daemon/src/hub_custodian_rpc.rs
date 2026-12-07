@@ -4,11 +4,11 @@
 //! style (`Content-Length` request/response framing, `Connection: close`).
 //! Deploys the REAL compiled bytecode `include_str!`ed verbatim from
 //! `packages/contracts/abi/HubCustodian.artifact.json`, drives
-//! FROST-signed `execute`/`authorizeDelegate`/`revokeDelegate`/
-//! `rotateGroupKey` operations, and decodes real
-//! `Executed`/`DelegateAuthorized`/`DelegateRevocationScheduled`/
-//! `GroupKeyRotated` logs for watcher ingestion — no mocks, no simulated
-//! RPC peer.
+//! FROST-signed `execute`/`rotateGroupKey` operations (pebble arc-b15
+//! atomically deleted every delegate-management RPC helper: HubCustodian
+//! authorization from this client is FROST-only), and decodes real
+//! `Executed`/`GroupKeyRotated` logs for watcher ingestion — no mocks, no
+//! simulated RPC peer.
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -19,14 +19,14 @@ use serde_json::{json, Value};
 
 const HUB_CUSTODIAN_ARTIFACT: &str = include_str!("../../../packages/contracts/abi/HubCustodian.artifact.json");
 
-/// A gas limit generous enough for every call this client makes
-/// (deploy, `execute`, `authorizeDelegate`, `revokeDelegate`,
-/// `rotateGroupKey`) — set explicitly on every `eth_sendTransaction` so a
-/// REVERTING call always mines with `receipt.status == 0` instead of
-/// sometimes failing earlier, during `anvil`'s own gas estimation, as a
-/// raw JSON-RPC error. That keeps every rejection path this module's test
-/// suite exercises observable the SAME way: a receipt, never two
-/// different failure shapes for the same underlying revert.
+/// A gas limit generous enough for every call this client makes (deploy,
+/// `execute`, `rotateGroupKey`) — set explicitly on every
+/// `eth_sendTransaction` so a REVERTING call always mines with
+/// `receipt.status == 0` instead of sometimes failing earlier, during
+/// `anvil`'s own gas estimation, as a raw JSON-RPC error. That keeps
+/// every rejection path this module's test suite exercises observable
+/// the SAME way: a receipt, never two different failure shapes for the
+/// same underlying revert.
 const GAS_LIMIT_HEX: &str = "0x2dc6c0"; // 3,000,000
 
 /// A judge never fails open: every method below returns `Err(RpcError)`
@@ -87,13 +87,11 @@ pub struct TxReceiptStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubCustodianEvent {
     Executed { nonce: U256, target: Address, value: U256, data: Vec<u8> },
-    DelegateAuthorized { delegate: Address },
-    DelegateRevocationScheduled { delegate: Address, revoked_at: u64 },
     GroupKeyRotated { group_key_x: U256, group_key_y: U256 },
 }
 
 /// Decodes one real `eth_getLogs` entry into its typed `HubCustodianEvent`
-/// — `None` for a log whose `topics[0]` is none of `HubCustodian`'s four
+/// — `None` for a log whose `topics[0]` is none of `HubCustodian`'s two
 /// known events (never silently coerced into one of them).
 pub fn decode_log(log: &Log) -> Option<HubCustodianEvent> {
     let topic0 = *log.topics.first()?;
@@ -107,16 +105,6 @@ pub fn decode_log(log: &Log) -> Option<HubCustodianEvent> {
         let len = U256::from_be_slice(&log.data[64..96]).to::<usize>();
         let data = log.data.get(96..96 + len)?.to_vec();
         Some(HubCustodianEvent::Executed { nonce, target, value, data })
-    } else if topic0.0 == events::DELEGATE_AUTHORIZED_TOPIC0 {
-        let delegate = Address::from_slice(&log.topics.get(1)?.as_slice()[12..32]);
-        Some(HubCustodianEvent::DelegateAuthorized { delegate })
-    } else if topic0.0 == events::DELEGATE_REVOCATION_SCHEDULED_TOPIC0 {
-        let delegate = Address::from_slice(&log.topics.get(1)?.as_slice()[12..32]);
-        if log.data.len() < 32 {
-            return None;
-        }
-        let revoked_at = U256::from_be_slice(&log.data[0..32]).to::<u64>();
-        Some(HubCustodianEvent::DelegateRevocationScheduled { delegate, revoked_at })
     } else if topic0.0 == events::GROUP_KEY_ROTATED_TOPIC0 {
         if log.data.len() < 64 {
             return None;
@@ -401,30 +389,6 @@ impl HubCustodianRpcClient {
         self.send_and_wait(from, Some(custodian), &calldata, U256::ZERO)
     }
 
-    pub fn authorize_delegate(
-        &self,
-        from: Address,
-        custodian: Address,
-        target: Address,
-        signature: GroupSignature,
-        delegate: Address,
-    ) -> Result<Receipt, RpcError> {
-        let inner = abi::encode_authorize_delegate(delegate);
-        self.execute(from, custodian, target, U256::ZERO, &inner, signature)
-    }
-
-    pub fn revoke_delegate(
-        &self,
-        from: Address,
-        custodian: Address,
-        target: Address,
-        signature: GroupSignature,
-        delegate: Address,
-    ) -> Result<Receipt, RpcError> {
-        let inner = abi::encode_revoke_delegate(delegate);
-        self.execute(from, custodian, target, U256::ZERO, &inner, signature)
-    }
-
     pub fn rotate_group_key(
         &self,
         from: Address,
@@ -468,11 +432,6 @@ impl HubCustodianRpcClient {
     pub fn revocation_delay(&self, custodian: Address) -> Result<U256, RpcError> {
         let ret = self.eth_call(custodian, &abi::encode_revocation_delay())?;
         abi::decode_u256(&ret).ok_or_else(|| RpcError("revocationDelay(): short return".to_string()))
-    }
-
-    pub fn is_active_delegate(&self, custodian: Address, delegate: Address) -> Result<bool, RpcError> {
-        let ret = self.eth_call(custodian, &abi::encode_is_active_delegate(delegate))?;
-        abi::decode_bool(&ret).ok_or_else(|| RpcError("isActiveDelegate(): short return".to_string()))
     }
 
     /// `isValidSignature(bytes32,bytes)` — the real on-chain EIP-1271
@@ -673,7 +632,7 @@ impl HubCustodianRpcClient {
     /// separate, later poll for the real outcome. `gas_limit` is the
     /// caller's own (already-buffered) real `estimate_gas` result, never
     /// this client's fixed `GAS_LIMIT_HEX` (that constant stays reserved
-    /// for the FROST-signed `execute`/`authorize_delegate`/... calls
+    /// for the FROST-signed `execute`/`rotate_group_key`/... calls
     /// above, which have no gas-estimation step of their own).
     pub fn send_transaction(&self, from: Address, to: Address, data: &[u8], gas_limit: u64) -> Result<B256, RpcError> {
         let tx = json!({

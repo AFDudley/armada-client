@@ -17,11 +17,13 @@
 //! `armada_daemon::hub_custodian_rpc::HubCustodianRpcClient` — the
 //! synthetic integer-epoch `HubCustodianRegistry`/`CustodianGroupKey` this
 //! matrix used to drive is gone; see `crates/daemon/src/channels.rs`'s own
-//! module doc for what replaced it.
+//! module doc for what replaced it. Pebble arc-b15 later collapsed paths
+//! 8 and 9 (the delegate-authorization/revocation EIP-1271 paths) into a
+//! single FROST-only rejection test — see that test's own doc comment.
 
 mod support;
 
-use armada_crypto::{deposit_binding, Address, DelegateKey, FrostGroup, U256};
+use armada_crypto::{deposit_binding, Address, FrostGroup, U256};
 use armada_daemon::channels::{AllocationType, Eip1271Rejection, HubCustodianChannel, EIP1271_MAGIC_VALUE, LEGACY_ISVALIDSIGNATURE_SELECTOR};
 use armada_daemon::core_model::{ClientEffect, ClientEvent, ClientMode, RejectionReason};
 use armada_crypto::rand_chacha::rand_core::SeedableRng;
@@ -47,17 +49,6 @@ fn deploy_real_custodian(seed: u64) -> (Anvil, FrostGroup, Address) {
         .deploy_hub_custodian(anvil.accounts[0], x, y, U256::from(REVOCATION_DELAY))
         .expect("deploy HubCustodian");
     (anvil, group, custodian)
-}
-
-/// Real FROST-signs and submits `execute(target, value, data)` against
-/// `custodian`'s current on-chain nonce, asserting it succeeds.
-fn execute_as_self(anvil: &Anvil, group: &FrostGroup, custodian: Address, data: &[u8], signer_ids: &[u16], rng: &mut ChaCha20Rng) {
-    let chain_id = anvil.client.chain_id().expect("eth_chainId");
-    let nonce = anvil.client.nonce(custodian).expect("nonce()");
-    let hash = armada_crypto::hub_custodian_operation_hash(chain_id, custodian, nonce, custodian, U256::ZERO, data);
-    let signature = group.sign_threshold(signer_ids, hash, rng).expect("real FROST threshold sign");
-    let receipt = anvil.client.execute(anvil.accounts[0], custodian, custodian, U256::ZERO, data, signature).expect("execute() transport");
-    assert!(receipt.status, "execute() must succeed on-chain");
 }
 
 // 1. Happy-path direct shield-funded open -> yield accrual -> cooperative
@@ -173,64 +164,26 @@ fn path_07_wrong_allocation_type_is_rejected() {
     assert_eq!(result, Err(Eip1271Rejection::WrongAllocationType));
 }
 
-// 8. A delegate authorized (via a real FROST `execute`) by the custodian
-// remains a VALID EIP-1271 signer even after the custodian's group key
-// is later rotated to a different real FROST group — rotation retires
-// the GROUP key, it does not silently revoke an already-authorized
-// delegate.
+// 8/9 (pebble arc-b15): the custodian's delegate-authorization paths —
+// "a delegate authorized by the custodian remains valid after group-key
+// rotation" and "a delegate whose authorization was revoked is
+// rejected" — are DELETED: this Rust workspace no longer constructs or
+// manages a HubCustodian delegate (`armada_crypto::hub_custodian`'s
+// `DelegateKey` type and every `authorizeDelegate`/`revokeDelegate`
+// helper are gone). What remains, pinned against the REAL deployed
+// contract, is the FROST-only fact: with no delegate ever authorized,
+// `verify_custodian_signature` rejects every well-formed signature.
 #[test]
-fn path_08_custodian_group_key_rotation_valid_epoch_accepted() {
-    let (anvil, group, custodian) = deploy_real_custodian(208);
-    let mut rng = ChaCha20Rng::seed_from_u64(9208);
-    let delegate = DelegateKey::random(&mut rng);
-
-    let authorize_calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
-    execute_as_self(&anvil, &group, custodian, &authorize_calldata, &[1, 2], &mut rng);
-
-    let new_group = FrostGroup::keygen_2_of_3(&mut rng).expect("new FROST group keygen");
-    let (new_x, new_y) = new_group.group_key();
-    let rotate_calldata = armada_crypto::hub_custodian_abi::encode_rotate_group_key(new_x, new_y);
-    execute_as_self(&anvil, &group, custodian, &rotate_calldata, &[2, 3], &mut rng);
-
+fn path_08_09_no_delegate_ever_authorized_every_signature_is_rejected() {
+    let (anvil, _group, custodian) = deploy_real_custodian(208);
     let digest = deposit_binding(channel_id(8), U256::from(1_000u64));
-    let signature = delegate.sign_prehash(digest);
     let result = anvil.client.verify_custodian_signature(
         custodian,
         EIP1271_MAGIC_VALUE,
         digest,
         digest,
         AllocationType::Shield,
-        &signature,
-    );
-    assert_eq!(result, Ok(EIP1271_MAGIC_VALUE));
-}
-
-// 9. A delegate whose authorization was explicitly revoked (via a real
-// FROST `execute` of `revokeDelegate`, past the real on-chain
-// `revocationDelay`) is rejected — the "stale" (no longer valid) key
-// this path has always named.
-#[test]
-fn path_09_custodian_group_key_stale_epoch_is_rejected() {
-    let (anvil, group, custodian) = deploy_real_custodian(209);
-    let mut rng = ChaCha20Rng::seed_from_u64(9209);
-    let delegate = DelegateKey::random(&mut rng);
-
-    let authorize_calldata = armada_crypto::hub_custodian_abi::encode_authorize_delegate(delegate.address);
-    execute_as_self(&anvil, &group, custodian, &authorize_calldata, &[1, 2], &mut rng);
-
-    let revoke_calldata = armada_crypto::hub_custodian_abi::encode_revoke_delegate(delegate.address);
-    execute_as_self(&anvil, &group, custodian, &revoke_calldata, &[2, 3], &mut rng);
-    anvil.client.increase_time(REVOCATION_DELAY + 1).expect("evm_increaseTime past revocation");
-
-    let digest = deposit_binding(channel_id(9), U256::from(1_000u64));
-    let signature = delegate.sign_prehash(digest);
-    let result = anvil.client.verify_custodian_signature(
-        custodian,
-        EIP1271_MAGIC_VALUE,
-        digest,
-        digest,
-        AllocationType::Shield,
-        &signature,
+        &[0xabu8; 65],
     );
     assert_eq!(result, Err(Eip1271Rejection::OnChainRejected));
 }

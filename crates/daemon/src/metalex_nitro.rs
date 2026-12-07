@@ -63,8 +63,11 @@ fn decode_u256(field: &str, hex_str: &str) -> Result<U256, String> {
     hex_str.parse::<U256>().map_err(|e| format!("malformed {field}: {e}"))
 }
 
-/// A real 65-byte Ethereum `(r, s, v)` signature — `armada_crypto::
-/// hub_custodian::DelegateKey::sign_prehash`'s own output shape.
+/// A real 65-byte Ethereum `(r, s, v)` signature — the exact shape the
+/// real deployed `HubCustodian.isValidSignature` checks against an
+/// authorized delegate's address. Pebble arc-b15 deleted this Rust
+/// workspace's own `DelegateKey` ECDSA signer: this daemon only ever
+/// verifies a caller-supplied signature here, never constructs one.
 fn decode_signature_65(field: &str, hex_str: &str) -> Result<Vec<u8>, String> {
     let stripped = hex_str.strip_prefix("0x").unwrap_or(hex_str);
     let bytes = hex::decode(stripped).map_err(|e| format!("malformed {field}: {e}"))?;

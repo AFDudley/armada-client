@@ -117,10 +117,6 @@ pub struct Config {
     /// `None` means `gaslessShield` calldata is rejected `INVALID_TARGET`
     /// on every target (no gasless-wrapper target is configured at all).
     pub gasless_wrapper: Option<Address>,
-    /// Pebble arc-1c5: optional hub `ArmadaYieldAdapter` address —
-    /// `None` means `lendAndShield`/`redeemAndShield` calldata is
-    /// rejected `INVALID_TARGET` on every target.
-    pub yield_adapter: Option<Address>,
     /// Pebble arc-1c5: zero or more configured client chains, each with
     /// its own RPC connection, pool target, and
     /// `GaslessShieldWrapperClient` target — see
@@ -184,7 +180,6 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut poll_interval_ms: Option<u64> = None;
     let mut deploy_block: u64 = 0;
     let mut gasless_wrapper: Option<Address> = None;
-    let mut yield_adapter: Option<Address> = None;
     let mut client_chains: Vec<relay::ClientChainConfig> = Vec::new();
     let mut metalex_targets: Vec<Address> = Vec::new();
     let mut cctp_message_transmitters: Vec<(u64, Address)> = Vec::new();
@@ -286,11 +281,6 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 gasless_wrapper = Some(parse_address_flag("--gasless-wrapper", value)?);
                 i += 2;
             }
-            "--yield-adapter" => {
-                let value = args.get(i + 1).ok_or_else(|| CliError("--yield-adapter requires a value".to_string()))?;
-                yield_adapter = Some(parse_address_flag("--yield-adapter", value)?);
-                i += 2;
-            }
             "--client-chain" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--client-chain requires a value".to_string()))?;
                 let (chain_id_str, rest) = value.split_once('=').ok_or_else(|| {
@@ -364,7 +354,6 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         poll_interval_ms,
         deploy_block,
         gasless_wrapper,
-        yield_adapter,
         client_chains,
         metalex_targets,
         cctp_message_transmitters,
@@ -405,7 +394,6 @@ pub fn run(config: Config) -> std::io::Result<()> {
         relayer_npk: config.relayer_npk.unwrap_or(relay_defaults.relayer_npk),
         relayer_mpk: config.relayer_mpk.unwrap_or(relay_defaults.relayer_mpk),
         gasless_wrapper: config.gasless_wrapper,
-        yield_adapter: config.yield_adapter,
         client_chains: config.client_chains.clone(),
         metalex_targets: if config.metalex_targets.is_empty() { relay_defaults.metalex_targets } else { config.metalex_targets },
     });

@@ -4,9 +4,16 @@
 //! every other `tests/*.rs` integration test drives (never a mocked
 //! `AppState`). Mirrors `tests/metalex_funding.rs`'s real (mocked) TCP
 //! JSON-RPC pattern — zero anvil contract deployment — while using REAL
-//! `armada_crypto::FrostGroup`/`DelegateKey` cryptography throughout (the
-//! mock RPC stands in only for the chain transport, never for the
-//! signing math).
+//! `armada_crypto::FrostGroup` cryptography throughout (the mock RPC
+//! stands in only for the chain transport, never for the FROST signing
+//! math). The co-signed channel update's own 65-byte signature is an
+//! OPAQUE blob (pebble arc-b15 deleted this Rust workspace's delegate
+//! ECDSA signer `DelegateKey`): `mock_rpc`'s `eth_call` answers a fixed
+//! configured `isValidSignature` result regardless of its input, so
+//! these tests never cryptographically verified the delegate's
+//! signature bytes themselves even before the cutover — only the
+//! digest-match/revert/provenance wiring this module's own doc below
+//! describes.
 //!
 //! Confirms: a funding target that was never derived via
 //! `POST /metalex/engagements` is refused before any chain read
@@ -35,7 +42,7 @@ use std::path::PathBuf;
 
 use armada_crypto::rand_chacha::rand_core::SeedableRng;
 use armada_crypto::rand_chacha::ChaCha20Rng;
-use armada_crypto::{deposit_binding, hex, hub_custodian_abi, Address, DelegateKey, FrostGroup, U256};
+use armada_crypto::{deposit_binding, hex, hub_custodian_abi, Address, FrostGroup, U256};
 use armada_daemon::http::Request;
 use armada_daemon::relay::RelayConfig;
 use armada_daemon::server::{handle, AppState, HubCustodianConfig};
@@ -128,6 +135,15 @@ fn configure(state: &mut AppState, rpc_base_url: &str, sender: &str) {
 
 fn rng_for(seed: u64) -> ChaCha20Rng {
     ChaCha20Rng::seed_from_u64(seed)
+}
+
+/// An opaque 65-byte "channel update signature" blob — never
+/// cryptographically meaningful here (`mock_rpc`'s `eth_call` answers a
+/// fixed configured result regardless of its input; see this module's
+/// own doc comment). `seed` only varies the bytes between call sites so
+/// a test never accidentally reuses another test's exact value.
+fn opaque_signature_65(seed: u8) -> [u8; 65] {
+    [seed; 65]
 }
 
 /// `0x1626ba7e` (EIP-1271 magic value), left-aligned in its 32-byte word
@@ -254,8 +270,7 @@ fn a_reverted_hub_custodian_payout_is_refused_and_leaves_the_engagement_unfunded
     let channel_id: [u8; 32] = [0x11; 32];
     let amount = 1_000_000u64;
     let digest = deposit_binding(channel_id, U256::from(amount));
-    let delegate = DelegateKey::random(&mut rng_for(3));
-    let channel_update_signature = delegate.sign_prehash(digest);
+    let channel_update_signature = opaque_signature_65(0x03);
 
     let group = FrostGroup::keygen_2_of_3(&mut rng_for(1)).expect("keygen");
     let sig = group.sign_threshold(&[1, 2], armada_crypto::B256::ZERO, &mut rng_for(2)).expect("sign");
@@ -303,8 +318,7 @@ fn a_confirmed_payout_whose_transfer_log_does_not_originate_from_the_custodian_i
     let channel_id: [u8; 32] = [0x22; 32];
     let amount = 2_000_000u64;
     let digest = deposit_binding(channel_id, U256::from(amount));
-    let delegate = DelegateKey::random(&mut rng_for(4));
-    let channel_update_signature = delegate.sign_prehash(digest);
+    let channel_update_signature = opaque_signature_65(0x04);
 
     let group = FrostGroup::keygen_2_of_3(&mut rng_for(1)).expect("keygen");
     let sig = group.sign_threshold(&[1, 2], armada_crypto::B256::ZERO, &mut rng_for(2)).expect("sign");
@@ -346,8 +360,7 @@ fn a_real_delegate_signed_channel_update_and_frost_signed_payout_succeeds_and_pe
     let channel_id: [u8; 32] = [0x33; 32];
     let amount = 3_000_000u64;
     let digest = deposit_binding(channel_id, U256::from(amount));
-    let delegate = DelegateKey::random(&mut rng_for(5));
-    let channel_update_signature = delegate.sign_prehash(digest);
+    let channel_update_signature = opaque_signature_65(0x05);
 
     let group = FrostGroup::keygen_2_of_3(&mut rng_for(1)).expect("keygen");
     let sig = group.sign_threshold(&[1, 2], armada_crypto::B256::ZERO, &mut rng_for(2)).expect("sign");

@@ -14,16 +14,20 @@
 //! new `code` token `armada-interface` branches on.
 //!
 //! Pebble arc-1c5 widened this further into a genuinely multi-chain
-//! relayer: an optional hub `GaslessShieldWrapper`/`ArmadaYieldAdapter`
-//! pair of targets (`--gasless-wrapper`/`--yield-adapter`), and any number
-//! of configured client chains (`--client-chain`), each with its own pool
-//! + `GaslessShieldWrapperClient` target pair and its own real EVM RPC
-//! connection. `allowed_selectors` is the single place that resolves
-//! "which selectors are legal on this (chainId, target) pair" — every
-//! other piece of the pipeline (steps 1/2/4/9, `/fees`, `/health`) reads
-//! `RelayConfig`/`RelayShared` through that one function or the
-//! `evm_by_chain`/`tx_chain` maps below, never a second copy of the
-//! allowlist.
+//! relayer: an optional hub `GaslessShieldWrapper` target
+//! (`--gasless-wrapper`), and any number of configured client chains
+//! (`--client-chain`), each with its own pool + `GaslessShieldWrapperClient`
+//! target pair and its own real EVM RPC connection. `allowed_selectors` is
+//! the single place that resolves "which selectors are legal on this
+//! (chainId, target) pair" — every other piece of the pipeline (steps
+//! 1/2/4/9, `/fees`, `/health`) reads `RelayConfig`/`RelayShared` through
+//! that one function or the `evm_by_chain`/`tx_chain` maps below, never a
+//! second copy of the allowlist. Pebble arc-b15 atomically deleted this
+//! relayer's `--yield-adapter`/`ArmadaYieldAdapter` target and its 7-field
+//! `BoundParams` `lendAndShield`/`redeemAndShield` selector family: the
+//! only `BoundParams` shape this daemon decodes anywhere is the strict
+//! 9-field `ArmadaNitroAdjudicator` one (`transact_abi::
+//! decode_first_tx_fee_outputs`).
 //!
 //! Pebble arc-551 added a SECOND route, `POST /relay/metalex`: a
 //! repeatable `--metalex-target` allow-list (`RelayConfig::metalex_targets`,
@@ -54,12 +58,11 @@
 //!   embedded USDC `publicOutputs` fee output (`verify_calldata_fee`);
 //!   `gaslessShield`/`gaslessCrossChainShield` verify a `ShieldIntent`
 //!   fee-shield note against `poseidon2(relayer_mpk, feeShieldRandom)`
-//!   (`verify_gasless_fee_note`); every remaining selector structurally
-//!   decodes the upstream v2 `Transaction[]` shape and checks
-//!   `boundParams.chainID` plus non-empty `nullifiers`/`commitments`/
-//!   `commitmentCiphertext` (`verify_v2_calldata`) — fail-closed on a
-//!   decode error, a 4-byte stub, or a mismatched/insufficient fee,
-//!   never an automatic pass.
+//!   (`verify_gasless_fee_note`); `shield`/`crossChainShield`(`WithFee`)
+//!   verify the upstream `PrivacyPool`'s own static/`ShieldRequest[]`
+//!   shape (`verify_upstream_pool_selector_calldata`) — fail-closed on a
+//!   decode error, a 4-byte stub, or a mismatched/insufficient fee, never
+//!   an automatic pass.
 //! - `RelayShared::quotes` is `HashMap<u64, QuoteRing>`: quoting one
 //!   chain's fees never evicts another chain's one-deep retention.
 //! - `ChainBroadcast::submit_lock` is a per-chain `Mutex<()>` (never a
@@ -136,12 +139,6 @@ const DEFAULT_RELAYER_MPK_BYTES: [u8; 32] = [0x0e; 32];
 
 #[cfg(test)]
 const TRANSACT_SELECTOR: &str = "0x407ae1b2";
-/// Upstream `@armada/sdk` (`armada-poc` `origin/main`) 7-field `BoundParams`
-/// `PrivacyPool.transact` and `PrivacyPool.atomicCrossChainUnshield` selectors.
-#[cfg(test)]
-const TRANSACT_V2_SELECTOR: &str = "0xd8ae136a";
-#[cfg(test)]
-const ATOMIC_XCHAIN_UNSHIELD_SELECTOR: &str = "0x2bcba06a";
 #[cfg(test)]
 const SHIELD_SELECTOR: &str = "0xcd6a3d7f";
 #[cfg(test)]
@@ -154,37 +151,21 @@ const DEPOSIT_FROM_NOTE_SELECTOR: &str = "0x10a87540";
 /// `RelayConfig::gasless_wrapper` when configured.
 #[cfg(test)]
 const GASLESS_SHIELD_SELECTOR: &str = "0x6e53fbcb";
-/// `ArmadaYieldAdapter.lendAndShield`/`redeemAndShield` (hub) — only legal
-/// on `RelayConfig::yield_adapter` when configured (fork + upstream `@armada/sdk`).
-#[cfg(test)]
-const LEND_AND_SHIELD_SELECTOR: &str = "0x11dd9dcf";
-#[cfg(test)]
-const LEND_AND_SHIELD_V2_SELECTOR: &str = "0xf2987ad1";
-#[cfg(test)]
-const REDEEM_AND_SHIELD_SELECTOR: &str = "0x4ad454fa";
-#[cfg(test)]
-const REDEEM_AND_SHIELD_V2_SELECTOR: &str = "0x7e220759";
 /// `GaslessShieldWrapperClient.gaslessCrossChainShield` — only legal on a
 /// configured `ClientChainConfig::gasless_wrapper_client`.
 #[cfg(test)]
 const GASLESS_CROSS_CHAIN_SHIELD_SELECTOR: &str = "0xd34e1968";
 
-/// `[u8; 4]` byte-array forms of the ten hex selector constants above,
-/// used by `allowed_selectors`'s byte comparison (never a `.get(0..10)`
-/// string slice) — `transact`/`depositFromNote` reuse `crate::transact_abi`'s
+/// `[u8; 4]` byte-array forms of the hex selector constants above, used
+/// by `allowed_selectors`'s byte comparison (never a `.get(0..10)` string
+/// slice) — `transact`/`depositFromNote` reuse `crate::transact_abi`'s
 /// own artifact-verified constants rather than a second independently
 /// typed copy of the same two selectors.
 use transact_abi::{DEPOSIT_FROM_NOTE_SELECTOR as DEPOSIT_FROM_NOTE_SELECTOR_BYTES, TRANSACT_SELECTOR as TRANSACT_SELECTOR_BYTES};
-const TRANSACT_V2_SELECTOR_BYTES: [u8; 4] = [0xd8, 0xae, 0x13, 0x6a];
-const ATOMIC_XCHAIN_UNSHIELD_SELECTOR_BYTES: [u8; 4] = [0x2b, 0xcb, 0xa0, 0x6a];
 const SHIELD_SELECTOR_BYTES: [u8; 4] = [0xcd, 0x6a, 0x3d, 0x7f];
 const CROSS_CHAIN_SHIELD_SELECTOR_BYTES: [u8; 4] = [0x14, 0xc8, 0xff, 0xf7];
 const CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR_BYTES: [u8; 4] = [0xd0, 0x01, 0xda, 0x95];
 const GASLESS_SHIELD_SELECTOR_BYTES: [u8; 4] = [0x6e, 0x53, 0xfb, 0xcb];
-const LEND_AND_SHIELD_SELECTOR_BYTES: [u8; 4] = [0x11, 0xdd, 0x9d, 0xcf];
-const LEND_AND_SHIELD_V2_SELECTOR_BYTES: [u8; 4] = [0xf2, 0x98, 0x7a, 0xd1];
-const REDEEM_AND_SHIELD_SELECTOR_BYTES: [u8; 4] = [0x4a, 0xd4, 0x54, 0xfa];
-const REDEEM_AND_SHIELD_V2_SELECTOR_BYTES: [u8; 4] = [0x7e, 0x22, 0x07, 0x59];
 const GASLESS_CROSS_CHAIN_SHIELD_SELECTOR_BYTES: [u8; 4] = [0xd3, 0x4e, 0x19, 0x68];
 
 /// Pebble arc-551's 6 canonical MetaLeX 4-byte selectors, each the real
@@ -334,16 +315,16 @@ pub struct ClientChainConfig {
 
 /// Daemon-wide relayer wire configuration (pebble arc-28e CLI flags
 /// `--chain-id`/`--pool`/`--adjudicator`/`--broadcaster-address`, pebble
-/// arc-1c5's `--gasless-wrapper`/`--yield-adapter`/`--client-chain`, pebble
+/// arc-1c5's `--gasless-wrapper`/`--client-chain`, pebble
 /// arc-551's repeatable `--metalex-target`, pebble arc-ccc's
 /// `--usdc-address`/`--relayer-npk`). Every target/address field is
 /// `armada_crypto::Address`/`B256` — parsed ONCE at the CLI boundary
 /// (`lib.rs::parse_args`), never a `String` re-parsed or
 /// `.to_lowercase()`-compared per request. `Default` reproduces the
-/// historical hardcoded constants exactly (no gasless wrapper, no yield
-/// adapter, no client chains, `metalex_targets` defaulted to
-/// `DEFAULT_METALEX_TARGET`), so a daemon invoked with none of these
-/// flags behaves byte-for-byte like before any of these pebbles.
+/// historical hardcoded constants exactly (no gasless wrapper, no client
+/// chains, `metalex_targets` defaulted to `DEFAULT_METALEX_TARGET`), so a
+/// daemon invoked with none of these flags behaves byte-for-byte like
+/// before any of these pebbles.
 #[derive(Clone, Debug)]
 pub struct RelayConfig {
     pub chain_id: u64,
@@ -365,7 +346,6 @@ pub struct RelayConfig {
     /// (see `DEFAULT_RELAYER_MPK_BYTES`'s own doc comment).
     pub relayer_mpk: B256,
     pub gasless_wrapper: Option<Address>,
-    pub yield_adapter: Option<Address>,
     pub client_chains: Vec<ClientChainConfig>,
     /// Pebble arc-551: repeatable `--metalex-target` allow-list for
     /// `POST /relay/metalex` — never empty once constructed (`Default`
@@ -387,7 +367,6 @@ impl Default for RelayConfig {
             relayer_npk: B256::from(DEFAULT_RELAYER_NPK_BYTES),
             relayer_mpk: B256::from(DEFAULT_RELAYER_MPK_BYTES),
             gasless_wrapper: None,
-            yield_adapter: None,
             client_chains: Vec::new(),
             metalex_targets: vec![parse_default_address(DEFAULT_METALEX_TARGET)],
         }
@@ -409,21 +388,15 @@ fn is_known_chain(config: &RelayConfig, chain_id: u64) -> bool {
 /// function's `None`.
 ///
 /// Strict target-to-selector pairing (requirement 2): `gaslessShield`
-/// only on `gasless_wrapper`, `lendAndShield`/`redeemAndShield` only on
-/// `yield_adapter`, `gaslessCrossChainShield` only on a client chain's
-/// `gasless_wrapper_client` — a selector valid on one target is an
-/// `INVALID_DATA` mismatch on every other. `to` is a parsed `Address`
+/// only on `gasless_wrapper`, `gaslessCrossChainShield` only on a client
+/// chain's `gasless_wrapper_client` — a selector valid on one target is
+/// an `INVALID_DATA` mismatch on every other. `to` is a parsed `Address`
 /// (pebble arc-ccc): comparison is exact byte equality, never a
 /// `.to_lowercase()` string compare.
 fn allowed_selectors(config: &RelayConfig, chain_id: u64, to: Address) -> Option<&'static [[u8; 4]]> {
     if chain_id == config.chain_id {
         if to == config.pool {
-            return Some(&[
-                TRANSACT_SELECTOR_BYTES,
-                TRANSACT_V2_SELECTOR_BYTES,
-                ATOMIC_XCHAIN_UNSHIELD_SELECTOR_BYTES,
-                SHIELD_SELECTOR_BYTES,
-            ]);
+            return Some(&[TRANSACT_SELECTOR_BYTES, SHIELD_SELECTOR_BYTES]);
         }
         if to == config.adjudicator {
             return Some(&[DEPOSIT_FROM_NOTE_SELECTOR_BYTES]);
@@ -433,16 +406,6 @@ fn allowed_selectors(config: &RelayConfig, chain_id: u64, to: Address) -> Option
                 return Some(&[GASLESS_SHIELD_SELECTOR_BYTES]);
             }
         }
-        if let Some(yield_adapter) = config.yield_adapter {
-            if to == yield_adapter {
-                return Some(&[
-                    LEND_AND_SHIELD_SELECTOR_BYTES,
-                    LEND_AND_SHIELD_V2_SELECTOR_BYTES,
-                    REDEEM_AND_SHIELD_SELECTOR_BYTES,
-                    REDEEM_AND_SHIELD_V2_SELECTOR_BYTES,
-                ]);
-            }
-        }
         return None;
     }
 
@@ -450,7 +413,6 @@ fn allowed_selectors(config: &RelayConfig, chain_id: u64, to: Address) -> Option
     if to == client.pool {
         return Some(&[
             TRANSACT_SELECTOR_BYTES,
-            TRANSACT_V2_SELECTOR_BYTES,
             SHIELD_SELECTOR_BYTES,
             CROSS_CHAIN_SHIELD_SELECTOR_BYTES,
             CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR_BYTES,
@@ -900,44 +862,17 @@ fn verify_gasless_xchain_calldata(config: &RelayConfig, data: &[u8], fee_shield_
     note.amount >= advertised as u128 && note.npk == derive_relayer_fee_npk(config, fee_shield_random)
 }
 
-fn verify_v2_summary_ok(summary: transact_abi::V2TransactionSummary, chain_id: u64) -> bool {
-    summary.chain_id == chain_id
-        && summary.nullifiers_len > 0
-        && summary.commitments_len > 0
-        && summary.commitment_ciphertext_len > 0
-}
-
-/// Fail-closed ABI decode & verification for upstream `armada-poc` /
-/// `@armada/sdk` selectors routed on `/relay`.
-fn verify_v2_selector_calldata(
-    config: &RelayConfig,
-    selector: [u8; 4],
-    data: &[u8],
-    fee_shield_random: Option<B256>,
-    chain_id: u64,
-    advertised: u64,
-) -> bool {
+/// Fail-closed ABI decode & verification for the upstream `armada-poc` /
+/// `@armada/sdk` `PrivacyPool` selectors routed on `/relay` that carry no
+/// `BoundParams` at all (`shield`/`crossChainShield`(`WithFee`) — pure
+/// `ShieldRequest[]`/static-word shapes). Pebble arc-b15 deleted this
+/// function's `TRANSACT_V2`/`LEND_AND_SHIELD`(_V2)/`ATOMIC_XCHAIN_UNSHIELD`/
+/// `REDEEM_AND_SHIELD`(_V2) branches along with the 7-field `BoundParams`
+/// decoder they used (`transact_abi::decode_v2_*`): this daemon now
+/// decodes exactly one `BoundParams` shape, the strict 9-field
+/// `ArmadaNitroAdjudicator` one `verify_calldata_fee` above checks.
+fn verify_upstream_pool_selector_calldata(selector: [u8; 4], data: &[u8], advertised: u64) -> bool {
     let Some(args) = data.get(4..) else { return false };
-    if selector == TRANSACT_V2_SELECTOR_BYTES {
-        return transact_abi::decode_v2_transaction_summary(args).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
-    }
-    if selector == LEND_AND_SHIELD_V2_SELECTOR_BYTES || selector == LEND_AND_SHIELD_SELECTOR_BYTES {
-        return transact_abi::decode_v2_single_tx_summary(args, 6).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
-    }
-    if selector == ATOMIC_XCHAIN_UNSHIELD_SELECTOR_BYTES {
-        return transact_abi::decode_v2_single_tx_summary(args, 5).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
-    }
-    if selector == REDEEM_AND_SHIELD_V2_SELECTOR_BYTES {
-        let Some(fee_shield_random) = fee_shield_random else { return false };
-        let Ok(summary) = transact_abi::decode_v2_single_tx_summary(args, 12) else { return false };
-        let Ok(fee) = transact_abi::decode_redeem_fee_fields(args) else { return false };
-        return verify_v2_summary_ok(summary, chain_id)
-            && fee.fee_amount >= advertised as u128
-            && fee.fee_npk == derive_relayer_fee_npk(config, fee_shield_random);
-    }
-    if selector == REDEEM_AND_SHIELD_SELECTOR_BYTES {
-        return transact_abi::decode_v2_single_tx_summary(args, 6).is_ok_and(|s| verify_v2_summary_ok(s, chain_id));
-    }
     if selector == SHIELD_SELECTOR_BYTES {
         return transact_abi::decode_shield_request_count(args).is_ok_and(|n| n > 0);
     }
@@ -1117,10 +1052,9 @@ fn prepare_relay(relay: &mut RelayShared, body: &[u8]) -> PrepareOutcome {
     // cover every selector `allowed_selectors` can ever let reach this
     // point: the fork's own fee-output shape (`transact`/
     // `depositFromNote`), the gasless fee-note shape (`gaslessShield`/
-    // `gaslessCrossChainShield`), and the upstream v2 `Transaction[]`
-    // shape (every remaining selector — `TRANSACT_V2`, `SHIELD`,
-    // `ATOMIC_XCHAIN_UNSHIELD`, `CROSS_CHAIN_SHIELD`(_WITH_FEE),
-    // `LEND_AND_SHIELD`(_V2), `REDEEM_AND_SHIELD`(_V2)).
+    // `gaslessCrossChainShield`), and the upstream pool's own
+    // `BoundParams`-free shape (every remaining selector — `SHIELD`,
+    // `CROSS_CHAIN_SHIELD`(_WITH_FEE)).
     let fee_ok = if selector == TRANSACT_SELECTOR_BYTES || selector == DEPOSIT_FROM_NOTE_SELECTOR_BYTES {
         verify_calldata_fee(&relay.config, selector, &request.data, advertised_fee())
     } else if selector == GASLESS_SHIELD_SELECTOR_BYTES {
@@ -1128,7 +1062,7 @@ fn prepare_relay(relay: &mut RelayShared, body: &[u8]) -> PrepareOutcome {
     } else if selector == GASLESS_CROSS_CHAIN_SHIELD_SELECTOR_BYTES {
         verify_gasless_xchain_calldata(&relay.config, &request.data, request.fee_shield_random, advertised_fee())
     } else {
-        verify_v2_selector_calldata(&relay.config, selector, &request.data, request.fee_shield_random, request.chain_id, advertised_fee())
+        verify_upstream_pool_selector_calldata(selector, &request.data, advertised_fee())
     };
     if !fee_ok {
         return PrepareOutcome::Responded(error_response(402, "FEE_INSUFFICIENT", "FEE_TOO_LOW"));
@@ -1428,17 +1362,11 @@ mod tests {
             armada_crypto::hex::decode(hex.strip_prefix("0x").unwrap()).unwrap().try_into().unwrap()
         }
         assert_eq!(bytes_of(TRANSACT_SELECTOR), TRANSACT_SELECTOR_BYTES);
-        assert_eq!(bytes_of(TRANSACT_V2_SELECTOR), TRANSACT_V2_SELECTOR_BYTES);
-        assert_eq!(bytes_of(ATOMIC_XCHAIN_UNSHIELD_SELECTOR), ATOMIC_XCHAIN_UNSHIELD_SELECTOR_BYTES);
         assert_eq!(bytes_of(SHIELD_SELECTOR), SHIELD_SELECTOR_BYTES);
         assert_eq!(bytes_of(CROSS_CHAIN_SHIELD_SELECTOR), CROSS_CHAIN_SHIELD_SELECTOR_BYTES);
         assert_eq!(bytes_of(CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR), CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR_BYTES);
         assert_eq!(bytes_of(DEPOSIT_FROM_NOTE_SELECTOR), DEPOSIT_FROM_NOTE_SELECTOR_BYTES);
         assert_eq!(bytes_of(GASLESS_SHIELD_SELECTOR), GASLESS_SHIELD_SELECTOR_BYTES);
-        assert_eq!(bytes_of(LEND_AND_SHIELD_SELECTOR), LEND_AND_SHIELD_SELECTOR_BYTES);
-        assert_eq!(bytes_of(LEND_AND_SHIELD_V2_SELECTOR), LEND_AND_SHIELD_V2_SELECTOR_BYTES);
-        assert_eq!(bytes_of(REDEEM_AND_SHIELD_SELECTOR), REDEEM_AND_SHIELD_SELECTOR_BYTES);
-        assert_eq!(bytes_of(REDEEM_AND_SHIELD_V2_SELECTOR), REDEEM_AND_SHIELD_V2_SELECTOR_BYTES);
         assert_eq!(bytes_of(GASLESS_CROSS_CHAIN_SHIELD_SELECTOR), GASLESS_CROSS_CHAIN_SHIELD_SELECTOR_BYTES);
         assert_eq!(bytes_of(METALEX_SIGN_CONTRACT_FOR_SELECTOR), METALEX_SELECTORS[0]);
         assert_eq!(bytes_of(METALEX_VOID_CONTRACT_FOR_SELECTOR), METALEX_SELECTORS[1]);
@@ -1461,16 +1389,6 @@ mod tests {
             "declared_value": declared_value,
         })
         .to_string()
-    }
-
-    /// Swaps calldata's leading 4-byte selector for `new_selector` —
-    /// `verify_v2_calldata`/`verify_gasless_fee_note` decode purely by
-    /// shape (the caller, `allowed_selectors`, is the sole selector
-    /// authority), so a fixture built for one selector in a shared
-    /// family is reused verbatim for a sibling selector in the same
-    /// family by this rebase alone.
-    fn with_selector(data: &str, new_selector: &str) -> String {
-        format!("0x{}{}", new_selector.trim_start_matches("0x"), &data[10..])
     }
 
     fn seed_quote(relay: &mut RelayShared) -> String {
@@ -1808,11 +1726,10 @@ mod tests {
     }
 
     #[test]
-    fn hub_gasless_shield_and_yield_adapter_selectors_are_accepted_when_configured() {
+    fn hub_gasless_shield_selector_is_accepted_when_configured() {
         let gasless_wrapper = addr("0x0000000000000000000000000000000000000031");
-        let yield_adapter = addr("0x0000000000000000000000000000000000000032");
         let mut relay = RelayShared::default();
-        relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper), yield_adapter: Some(yield_adapter), ..RelayConfig::default() });
+        relay.configure(RelayConfig { gasless_wrapper: Some(gasless_wrapper), ..RelayConfig::default() });
 
         let cache_id = seed_quote(&mut relay);
         let gasless_body = serde_json::json!({
@@ -1826,36 +1743,13 @@ mod tests {
         let gasless_resp = super::relay(&mut relay, gasless_body.as_bytes());
         assert_eq!(gasless_resp.status, 503, "{}", gasless_resp.body);
 
-        let cache_id = seed_quote(&mut relay);
-        let lend_body = serde_json::json!({
-            "chainId": CHAIN_ID,
-            "to": addr_lower(yield_adapter),
-            "data": transact_abi::fixtures::V2_LEND_31337,
-            "feesCacheId": cache_id,
-        })
-        .to_string();
-        let lend_resp = super::relay(&mut relay, lend_body.as_bytes());
-        assert_eq!(lend_resp.status, 503, "{}", lend_resp.body);
-
-        let cache_id = seed_quote(&mut relay);
-        let redeem_body = serde_json::json!({
-            "chainId": CHAIN_ID,
-            "to": addr_lower(yield_adapter),
-            "data": transact_abi::fixtures::V2_REDEEM_31337,
-            "feesCacheId": cache_id,
-            "feeShieldRandom": "1a".repeat(16),
-        })
-        .to_string();
-        let redeem_resp = super::relay(&mut relay, redeem_body.as_bytes());
-        assert_eq!(redeem_resp.status, 503, "{}", redeem_resp.body);
-
         // Strict pairing: gaslessShield's selector is INVALID_DATA on the
-        // yield adapter target, never silently accepted there — this is
-        // step 4 (target/selector pairing), reached BEFORE step 5, so a
-        // bare selector with no body is still the right fixture here.
+        // pool, never silently accepted there — this is step 4
+        // (target/selector pairing), reached BEFORE step 5, so a bare
+        // selector with no body is still the right fixture here.
         let cache_id = seed_quote(&mut relay);
         let mismatch_body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": addr_lower(yield_adapter), "data": "0x6e53fbcb", "feesCacheId": cache_id,
+            "chainId": CHAIN_ID, "to": POOL, "data": "0x6e53fbcb", "feesCacheId": cache_id,
         })
         .to_string();
         let mismatch_resp = super::relay(&mut relay, mismatch_body.as_bytes());
@@ -1923,55 +1817,6 @@ mod tests {
         let resp = super::relay(&mut relay, body.as_bytes());
         assert_eq!(resp.status, 402, "{}", resp.body);
         assert!(resp.body.contains("FEE_TOO_LOW"));
-    }
-
-    /// Pebble arc-7da requirement 3: a `TRANSACT_V2` payload whose
-    /// embedded `boundParams.chainID` does not match the request's own
-    /// `chain_id` fails closed — never a bare "did it decode" check.
-    #[test]
-    fn transact_v2_fails_closed_on_a_mismatched_chain_id() {
-        let mut relay = RelayShared::default();
-        let cache_id = seed_quote(&mut relay);
-        let body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": POOL, "data": transact_abi::fixtures::V2_WRONG_CHAIN, "feesCacheId": cache_id,
-        })
-        .to_string();
-        let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 402, "{}", resp.body);
-        assert!(resp.body.contains("FEE_TOO_LOW"));
-    }
-
-    /// Pebble arc-7da requirement 3: a `TRANSACT_V2` payload with an
-    /// empty `nullifiers` array fails closed.
-    #[test]
-    fn transact_v2_fails_closed_on_empty_nullifiers() {
-        let mut relay = RelayShared::default();
-        let cache_id = seed_quote(&mut relay);
-        let body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": POOL, "data": transact_abi::fixtures::V2_EMPTY_NULLIFIERS, "feesCacheId": cache_id,
-        })
-        .to_string();
-        let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 402, "{}", resp.body);
-        assert!(resp.body.contains("FEE_TOO_LOW"));
-    }
-
-    /// Pebble arc-7da requirement 3: a well-formed `TRANSACT_V2` payload
-    /// bound to the right chain, with non-empty arrays, succeeds. Pebble
-    /// arc-994: with no live chain wired in this unit test, "succeeds"
-    /// means reaching the fail-closed `RELAYER_UNAVAILABLE` stage, never
-    /// `FEE_INSUFFICIENT`.
-    #[test]
-    fn transact_v2_succeeds_on_a_well_formed_payload() {
-        let mut relay = RelayShared::default();
-        let cache_id = seed_quote(&mut relay);
-        let body = serde_json::json!({
-            "chainId": CHAIN_ID, "to": POOL, "data": transact_abi::fixtures::V2_VALID, "feesCacheId": cache_id,
-        })
-        .to_string();
-        let resp = super::relay(&mut relay, body.as_bytes());
-        assert_eq!(resp.status, 503, "{}", resp.body);
-        assert!(resp.body.contains("RELAYER_UNAVAILABLE"));
     }
 
     #[test]
