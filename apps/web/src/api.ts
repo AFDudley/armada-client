@@ -356,15 +356,15 @@ export async function fundFromPool(
  * `crates/daemon/src/metalex_nitro.rs`'s co-signed off-chain channel
  * update (AC-031), real FROST-signed `HubCustodian.execute` payout, and
  * AC-038 provenance, reused verbatim from `fundFromPool`'s own
- * `ArmadaNitroHub` source. `channel_update_signature_hex` (the hub
- * delegate's own signature) and the `execute_signature_*` FROST
+ * `ArmadaNitroHub` source. `channel_update_signature_hex` (a 96-byte
+ * ABI-encoded FROST `GroupSignature`) and the `execute_signature_*`
  * `GroupSignature` components are produced OUT-OF-BAND by the armada-nitro
  * hub's own committee — this browser panel never derives or holds that
  * key material, only passes whatever the operator supplies straight
  * through to the daemon, which re-verifies every one of them itself.
  */
 export type FundFromNitroResponse =
-  | { accepted: true; address: string; channel_update_verified: boolean; payout_status: boolean; nonce_hex: string }
+  | { accepted: true; address: string; channel_update_verified: boolean; payout_status: boolean; nonce_hex: string | null }
   | { accepted: false; rejection: string };
 
 export async function fundFromNitro(

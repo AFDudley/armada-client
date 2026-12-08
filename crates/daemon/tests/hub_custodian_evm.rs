@@ -289,7 +289,7 @@ fn hub_custodian_routes_are_404_when_not_configured() {
     let mut state = AppState::open(scratch_db("disabled"), false).expect("open");
     assert_eq!(handle(&mut state, &http_req("GET", "/hub-custodian/status", "")).status, 404);
     assert_eq!(handle(&mut state, &http_req("POST", "/hub-custodian/execute", "{}")).status, 404);
-    assert_eq!(handle(&mut state, &http_req("POST", "/hub-custodian/verify-delegate", "{}")).status, 404);
+    assert_eq!(handle(&mut state, &http_req("POST", "/hub-custodian/verify-signature", "{}")).status, 404);
     assert_eq!(handle(&mut state, &http_req("POST", "/hub-custodian/sync-logs", "")).status, 404);
 }
 
@@ -346,19 +346,18 @@ fn hub_custodian_execute_and_verify_routes_drive_the_real_contract() {
     assert_eq!(execute_json["nonce_hex"], "0x1");
     assert_eq!(execute_json["events"][0]["kind"], "GroupKeyRotated");
 
-    // No FROST-only path exists for isValidSignature (the real deployed
-    // contract only ever accepts an authorized delegate's ECDSA
-    // signature, and this cutover removed the Rust client's ability to
-    // construct one) — `/hub-custodian/verify-delegate` must honestly
-    // report an arbitrary signature as invalid, never a fabricated
-    // "valid".
+    // The real deployed contract's `isValidSignature` is FROST-only (see
+    // `is_valid_signature_accepts_a_real_frost_signature_and_rejects_everything_else`
+    // above): an arbitrary legacy-shaped 65-byte blob is not a valid
+    // 96-byte ABI-encoded `GroupSignature`, so `/hub-custodian/verify-signature`
+    // must honestly report it as invalid, never a fabricated "valid".
     let approval_hash = armada_crypto::B256::from([0x11u8; 32]);
     let verify_body = serde_json::json!({
         "hash_hex": approval_hash.to_string(),
         "signature_hex": format!("0x{}", "ab".repeat(65)),
     });
     let verify_response =
-        handle(&mut state, &http_req("POST", "/hub-custodian/verify-delegate", &verify_body.to_string()));
+        handle(&mut state, &http_req("POST", "/hub-custodian/verify-signature", &verify_body.to_string()));
     assert_eq!(verify_response.status, 200);
     let verify_json: serde_json::Value = serde_json::from_str(&verify_response.body).expect("valid JSON");
     assert_eq!(verify_json["valid"], false);

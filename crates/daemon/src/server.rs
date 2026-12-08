@@ -203,8 +203,8 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
             Some(config) => crate::routes::hub_custodian_execute(config, &request.body),
             None => hub_custodian_disabled(),
         },
-        ("POST", "/hub-custodian/verify-delegate") => match &state.hub_custodian {
-            Some(config) => crate::routes::hub_custodian_verify_delegate(config, &request.body),
+        ("POST", "/hub-custodian/verify-signature") => match &state.hub_custodian {
+            Some(config) => crate::routes::hub_custodian_verify_signature(config, &request.body),
             None => hub_custodian_disabled(),
         },
         ("POST", "/hub-custodian/sync-logs") => match &state.hub_custodian {
@@ -286,12 +286,16 @@ struct ChainHealth {
 /// failure reports `degraded` (never a silent fallback to zero lag), and
 /// a real lag past `HEALTH_LAG_STALE_THRESHOLD_BLOCKS` reports `stale`.
 fn compute_chain_health(state: &AppState, chain_id: u64) -> ChainHealth {
-    let last_processed_block = crate::watcher::chain_sync_height(&state.db_path, chain_id);
-    let (chain_head, last_error) = match state.relay.chain_head_result(chain_id) {
+    let (last_processed_block, db_error) = match crate::watcher::chain_sync_height(&state.db_path, chain_id) {
+        Ok(v) => (v, None),
+        Err(e) => (0, Some(e)),
+    };
+    let (chain_head, rpc_error) = match state.relay.chain_head_result(chain_id) {
         Some(Ok(head)) => (head, None),
         Some(Err(e)) => (last_processed_block, Some(e)),
         None => (last_processed_block, None),
     };
+    let last_error = db_error.or(rpc_error);
     let lag_blocks = chain_head.saturating_sub(last_processed_block);
     let status = if last_error.is_some() {
         ChainStatus::Degraded

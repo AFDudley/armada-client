@@ -296,7 +296,7 @@ class App {
    * (`POST /metalex/fund-from-nitro`): a co-signed off-chain channel
    * update (AC-031) plus a real FROST-signed `HubCustodian.execute`
    * payout, both re-verified daemon-side — this panel only ever passes
-   * the operator-supplied hub-delegate/FROST signature fields straight
+   * the operator-supplied FROST signature fields straight
    * through, never deriving or holding that key material itself.
    */
   async cyberraiseFundFromPool(): Promise<void> {

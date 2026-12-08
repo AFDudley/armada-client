@@ -40,15 +40,55 @@ import { proposeSpendIntent } from "./operator.js";
 
 type Screen = "home" | "attestation" | "queue" | "settings" | "confirmQuorum";
 
+/**
+ * Maestro's E2E build flag (Expo inlines `EXPO_PUBLIC_*` at build time —
+ * Hermes-safe, no `node:fs`/`node:process` needed). The ONLY door through
+ * which this screen's fixture group identity and always-passing
+ * attestation may ever reach a running app: unset (the production
+ * default), both `resolveGroupIdentity`/`resolveAttestationProvider`
+ * below fail closed instead.
+ */
+const E2E_TEST_MODE = process.env.EXPO_PUBLIC_E2E_TEST_MODE === "1";
+
+function requireConfiguredHex(envVar: string, label: string): string {
+  const value = process.env[envVar];
+  if (!value || !/^0x[0-9a-fA-F]+$/.test(value)) {
+    throw new Error(`${label} is not configured: set ${envVar} (0x-hex) — no placeholder group key ships in a production build`);
+  }
+  return value;
+}
+
+/**
+ * The quorum's group public key + EVM address: established out-of-band by
+ * the real multi-device DKG ceremony (this screen's "DKG round 1/2/complete"
+ * UI only reflects that it already happened, never derives key material
+ * itself) and loaded here as configuration, never a hardcoded placeholder.
+ * Fails closed outside `E2E_TEST_MODE` when unconfigured.
+ */
+function resolveGroupIdentity(): { groupPublicKeyHex: string; evmAddress: string } {
+  if (E2E_TEST_MODE) {
+    return {
+      groupPublicKeyHex: `0x${"e2".repeat(32)}`,
+      evmAddress: "0x0000000000000000000000000000000000000099",
+    };
+  }
+  return {
+    groupPublicKeyHex: requireConfiguredHex("EXPO_PUBLIC_MPC_GROUP_PUBLIC_KEY_HEX", "MPC group public key"),
+    evmAddress: requireConfiguredHex("EXPO_PUBLIC_MPC_GROUP_EVM_ADDRESS", "MPC group EVM address"),
+  };
+}
+
+const GROUP_IDENTITY = resolveGroupIdentity();
+
 const QUORUM: ThresholdQuorumConfig = {
   members: [
     { id: "co-signer-a", role: "hardened-co-signer" },
     { id: "co-signer-b", role: "hardened-co-signer" },
     { id: "co-signer-c", role: "hardened-co-signer" },
   ],
-  groupPublicKeyHex: "0xgrouppubkey",
+  groupPublicKeyHex: GROUP_IDENTITY.groupPublicKeyHex,
   groupViewingKey: new Uint8Array(32).fill(9),
-  evmAddress: "0x0000000000000000000000000000000000000099",
+  evmAddress: GROUP_IDENTITY.evmAddress,
   threshold: 2,
   shareEpoch: 1,
 };
@@ -65,6 +105,12 @@ const ATTESTATION_POLICY: MpcAttestationPolicy = {
   apkDigest: "pinned-apk-digest",
 };
 
+/**
+ * The Maestro fixture attestation (always passes the pinned policy) —
+ * reachable ONLY through `resolveAttestationProvider` below, never called
+ * directly: this is test fixture data, gated strictly behind
+ * `E2E_TEST_MODE`.
+ */
 function passingAttestation(): MpcGrapheneAttestation {
   return {
     keyId: "co-signer-a",
@@ -74,6 +120,25 @@ function passingAttestation(): MpcGrapheneAttestation {
     verifiedBootKey: ATTESTATION_POLICY.verifiedBootKey,
     apkDigest: ATTESTATION_POLICY.apkDigest,
   };
+}
+
+type AttestationProvider = () => MpcGrapheneAttestation;
+
+/**
+ * Resolves the live attestation source the "Verify attestation" button
+ * checks. No real native GrapheneOS Titan M2 JS binding is wired into this
+ * screen (`@armada-client/enclave-module`'s native module is autolinked by
+ * `app.json` but exposes no attestation-fetching JS adapter here), so the
+ * only attestation source this build can ever supply today is Maestro's
+ * known-good fixture — and ONLY under the explicit `E2E_TEST_MODE` flag.
+ * Outside that flag this fails closed: a real attestation provider must be
+ * wired in before a Hardened Co-Signer can ever report "attested".
+ */
+function resolveAttestationProvider(): AttestationProvider {
+  if (E2E_TEST_MODE) return passingAttestation;
+  throw new Error(
+    "no attestation provider configured: set EXPO_PUBLIC_E2E_TEST_MODE=1 for the Maestro fixture, or wire a real GrapheneOS Titan M2 attestation source",
+  );
 }
 
 function spendIntentCtx(fill: number): SpendIntentContext {
@@ -139,7 +204,7 @@ export default function App() {
   );
 
   function onVerifyAttestation(): void {
-    controller.gateAttestation(passingAttestation());
+    controller.gateAttestation(resolveAttestationProvider()());
     setAttestationVerified(true);
   }
 

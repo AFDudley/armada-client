@@ -110,17 +110,25 @@ struct RawEvent {
     data: serde_json::Value,
 }
 
-/// `@armada/sdk` `QuickSyncResponse`'s four pool event kinds (requirement
-/// 1) — a typed alphabet, not a bare `event_name` string, so an unknown
-/// `event_name` on a non-`ChallengeRegistered` event still falls through
-/// to `ChainEvent::Generic` (logged for `/v1/logs`, not quick-sync) rather
-/// than being silently coerced into one of these four.
+/// Every recognized Charter `PoolSol` pool event kind — a typed alphabet,
+/// not a bare `event_name` string, so an unknown `event_name` on a
+/// non-`ChallengeRegistered` event still falls through to
+/// `ChainEvent::Generic` (logged for `/v1/logs`, not quick-sync) rather
+/// than being silently coerced into one of these. `@armada/sdk`'s
+/// `QuickSyncResponse` wire contract (requirement 1) only ever surfaces
+/// `Shield`/`Transact`/`Nullifier`/`Unshield` as its own four fixed JSON
+/// fields (`get_quick_sync` below) — `TransactOwned`/`PreimageRecorded`
+/// are real Charter `PoolSol` events this module now recognizes/persists
+/// into `pool_event`/`/v1/logs` exactly like the other four, but are NOT
+/// (yet) part of that versioned four-field quick-sync response shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolEventKind {
     Shield,
     Transact,
     Nullifier,
     Unshield,
+    TransactOwned,
+    PreimageRecorded,
 }
 
 impl PoolEventKind {
@@ -130,6 +138,8 @@ impl PoolEventKind {
             PoolEventKind::Transact => "Transact",
             PoolEventKind::Nullifier => "Nullifier",
             PoolEventKind::Unshield => "Unshield",
+            PoolEventKind::TransactOwned => "TransactOwned",
+            PoolEventKind::PreimageRecorded => "PreimageRecorded",
         }
     }
 
@@ -139,6 +149,8 @@ impl PoolEventKind {
             "Transact" => Some(PoolEventKind::Transact),
             "Nullifier" => Some(PoolEventKind::Nullifier),
             "Unshield" => Some(PoolEventKind::Unshield),
+            "TransactOwned" => Some(PoolEventKind::TransactOwned),
+            "PreimageRecorded" => Some(PoolEventKind::PreimageRecorded),
             _ => None,
         }
     }
@@ -751,36 +763,42 @@ fn event_topic0(signature: &str) -> B256 {
     keccak256(signature.as_bytes())
 }
 
-/// Canonical ABI event signatures — `topic0 = keccak256(signature)` is
-/// Solidity's own definition, computed below rather than hand-pasted as a
-/// 32-byte table. `packages/contracts/abi/` ships no compiled artifact for
-/// the pool contract these four events belong to (only
-/// `ArmadaNitroAdjudicator.json`/`HubCustodian.artifact.json` do — see
-/// `challenge_registered_topic0` below, which IS checked against a
-/// compiled artifact), so these four stay the canonical `@armada/sdk` pool
-/// ABI text this module has always decoded against; this module's own
-/// `#[cfg(test)]` suite cross-checks every computed value against the
-/// exact bytes this refactor removes from production code.
-const SHIELD_EVENT_SIGNATURE: &str =
-    "Shield(uint256,uint256,(bytes32,(uint8,address,uint256),uint120)[],(bytes32[3],bytes32)[],uint256[])";
-const TRANSACT_EVENT_SIGNATURE: &str = "Transact(uint256,uint256,bytes32[],(bytes32[4],bytes32,bytes32,bytes,bytes)[])";
-const NULLIFIED_EVENT_SIGNATURE: &str = "Nullified(uint16,bytes32[])";
-const UNSHIELD_EVENT_SIGNATURE: &str = "Unshield(address,(uint8,address,uint256),uint256,uint256)";
+/// Canonical ABI event signatures, reconstructed from the REAL compiled
+/// `PoolSol.json` ABI (`include_str!`ed below as `POOL_SOL_ABI`) via
+/// `pool_event_signature` — never hand-typed — mirroring
+/// `challenge_registered_topic0`'s own derivation against
+/// `ArmadaNitroAdjudicator.json`. This module's own `#[cfg(test)]` suite
+/// cross-checks every computed value against the exact bytes this
+/// refactor originally pinned as a hand-pasted `[u8; 32]` table.
+pub(crate) const POOL_SOL_ABI: &str = include_str!("../../../packages/contracts/abi/PoolSol.json");
 
 pub fn shield_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(SHIELD_EVENT_SIGNATURE));
+    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Shield")));
     *CELL
 }
 pub fn transact_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(TRANSACT_EVENT_SIGNATURE));
+    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Transact")));
     *CELL
 }
 pub fn nullified_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(NULLIFIED_EVENT_SIGNATURE));
+    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Nullified")));
     *CELL
 }
 pub fn unshield_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(UNSHIELD_EVENT_SIGNATURE));
+    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Unshield")));
+    *CELL
+}
+/// `PoolSol.transactOwned`'s own event — a real Charter pool event this
+/// module now recognizes (see `PoolEventKind`'s own doc comment for the
+/// quick-sync wire-contract scoping note).
+pub fn transact_owned_topic0() -> B256 {
+    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("TransactOwned")));
+    *CELL
+}
+/// `PoolSol.PreimageRecorded`'s own event — see `transact_owned_topic0`'s
+/// own doc comment.
+pub fn preimage_recorded_topic0() -> B256 {
+    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("PreimageRecorded")));
     *CELL
 }
 
@@ -804,6 +822,24 @@ pub(crate) fn abi_canonical_type(input: &serde_json::Value) -> Result<String, St
         }
         None => Ok(ty.to_string()),
     }
+}
+
+/// Reconstructs `event_name`'s canonical event signature from the REAL
+/// compiled `PoolSol.json` ABI (`include_str!`ed above as `POOL_SOL_ABI`)
+/// — never hand-typed — mirroring `challenge_registered_event_signature`'s
+/// own derivation against `ArmadaNitroAdjudicator.json`.
+fn pool_event_signature(event_name: &str) -> String {
+    let abi: Vec<serde_json::Value> = serde_json::from_str(POOL_SOL_ABI).expect("PoolSol.json is valid JSON");
+    let event = abi
+        .iter()
+        .find(|e| {
+            e.get("type").and_then(serde_json::Value::as_str) == Some("event")
+                && e.get("name").and_then(serde_json::Value::as_str) == Some(event_name)
+        })
+        .unwrap_or_else(|| panic!("PoolSol.json defines a {event_name} event"));
+    let inputs = event.get("inputs").and_then(serde_json::Value::as_array).expect("event has 'inputs'");
+    let types: Vec<String> = inputs.iter().map(|i| abi_canonical_type(i).expect("well-formed ABI input")).collect();
+    format!("{event_name}({})", types.join(","))
 }
 
 /// Reconstructs `ChallengeRegistered`'s canonical event signature from the
@@ -914,6 +950,29 @@ pub struct UnshieldEvent {
     pub txid: String,
 }
 
+/// `PoolSol.TransactOwned(uint256 treeNumber, uint256 startPosition,
+/// bytes32[] hash)` — `Transact`'s owned-output sibling, identical shape
+/// minus the `CommitmentCiphertext[]` (owned outputs carry no shared
+/// ciphertext; the owner already holds the plaintext).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TransactOwnedEvent {
+    pub tree: u64,
+    pub position: u64,
+    #[serde(rename = "blockNumber")]
+    pub block_number: u64,
+    pub txid: String,
+    pub hash: String,
+}
+
+/// `PoolSol.PreimageRecorded(bytes32 commitment)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PreimageRecordedEvent {
+    pub commitment: String,
+    #[serde(rename = "blockNumber")]
+    pub block_number: u64,
+    pub txid: String,
+}
+
 /// One decoded pool-contract log — a closed, typed alphabet (never a
 /// `serde_json::Value` blob a consumer re-interprets by convention).
 /// `into_data_json` is the ONE place this typed data crosses back into
@@ -921,13 +980,18 @@ pub struct UnshieldEvent {
 /// that TEXT into a generic `serde_json::Value` at read time (it serves
 /// every `chainId`'s mixed event types from one SQL query), so the field
 /// names/casing produced here are this module's wire contract with its
-/// own read path, not merely with `@armada/sdk`.
+/// own read path, not merely with `@armada/sdk`. `TransactOwned`/
+/// `PreimageRecorded` persist into the SAME generic `pool_event` table
+/// (visible via `/v1/logs`), never `get_quick_sync`'s own fixed four-field
+/// `@armada/sdk` response shape — see `PoolEventKind`'s own doc comment.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DecodedPoolLog {
     Shield(Vec<ShieldEvent>),
     Transact(Vec<TransactEvent>),
     Nullifier(Vec<NullifierEvent>),
     Unshield(UnshieldEvent),
+    TransactOwned(Vec<TransactOwnedEvent>),
+    PreimageRecorded(PreimageRecordedEvent),
 }
 
 impl DecodedPoolLog {
@@ -937,6 +1001,8 @@ impl DecodedPoolLog {
             DecodedPoolLog::Transact(_) => PoolEventKind::Transact,
             DecodedPoolLog::Nullifier(_) => PoolEventKind::Nullifier,
             DecodedPoolLog::Unshield(_) => PoolEventKind::Unshield,
+            DecodedPoolLog::TransactOwned(_) => PoolEventKind::TransactOwned,
+            DecodedPoolLog::PreimageRecorded(_) => PoolEventKind::PreimageRecorded,
         }
     }
 
@@ -946,6 +1012,12 @@ impl DecodedPoolLog {
             DecodedPoolLog::Transact(items) => serde_json::to_string(&items).expect("serialize TransactEvent list"),
             DecodedPoolLog::Nullifier(items) => serde_json::to_string(&items).expect("serialize NullifierEvent list"),
             DecodedPoolLog::Unshield(item) => serde_json::to_string(&item).expect("serialize UnshieldEvent"),
+            DecodedPoolLog::TransactOwned(items) => {
+                serde_json::to_string(&items).expect("serialize TransactOwnedEvent list")
+            }
+            DecodedPoolLog::PreimageRecorded(item) => {
+                serde_json::to_string(&item).expect("serialize PreimageRecordedEvent")
+            }
         }
     }
 }
@@ -1185,9 +1257,47 @@ fn decode_unshield_log(log: &Log) -> Result<DecodedPoolLog, String> {
     }))
 }
 
-/// Decodes one raw pool contract `Log` into its expanded `@armada/sdk` wire
-/// representation. Returns `Ok(None)` when `topic0` is not one of the four
-/// pool events, and `Err(...)` when a recognized `topic0` has malformed ABI.
+/// Decodes `PoolSol.TransactOwned(uint256 treeNumber, uint256
+/// startPosition, bytes32[] hash)` — the same `tree`/`startPosition`/
+/// `hash[]` layout as `decode_transact_log`, minus the `ciphertext`
+/// array `Transact` carries (owned outputs need no shared ciphertext).
+fn decode_transact_owned_log(log: &Log) -> Result<DecodedPoolLog, String> {
+    let data = &log.data;
+    let tree = read_u64(data, 0)?;
+    let start_pos = read_u64(data, 32)?;
+    let hashes_off = read_usize(data, 64)?;
+    let hashes_len = read_usize(data, hashes_off)?;
+    let txid = lower_b256(log.transaction_hash);
+    let mut items = Vec::with_capacity(hashes_len);
+    for i in 0..hashes_len {
+        let off = hashes_off.checked_add(32 + i * 32).ok_or_else(|| "TransactOwned hash offset overflow".to_string())?;
+        let h = read_word(data, off)?;
+        items.push(TransactOwnedEvent {
+            tree,
+            position: start_pos + i as u64,
+            block_number: log.block_number,
+            txid: txid.clone(),
+            hash: lower_hex(&h),
+        });
+    }
+    Ok(DecodedPoolLog::TransactOwned(items))
+}
+
+/// Decodes `PoolSol.PreimageRecorded(bytes32 commitment)` — a single
+/// non-indexed static word, no offsets to resolve.
+fn decode_preimage_recorded_log(log: &Log) -> Result<DecodedPoolLog, String> {
+    let commitment = read_word(&log.data, 0)?;
+    Ok(DecodedPoolLog::PreimageRecorded(PreimageRecordedEvent {
+        commitment: lower_hex(&commitment),
+        block_number: log.block_number,
+        txid: lower_b256(log.transaction_hash),
+    }))
+}
+
+/// Decodes one raw pool contract `Log` into its expanded wire
+/// representation. Returns `Ok(None)` when `topic0` is not one of the six
+/// recognized `PoolSol` events, and `Err(...)` when a recognized `topic0`
+/// has malformed ABI.
 pub fn decode_pool_log(log: &Log) -> Result<Option<DecodedPoolLog>, String> {
     let Some(topic0) = log.topics.first() else {
         return Ok(None);
@@ -1200,14 +1310,24 @@ pub fn decode_pool_log(log: &Log) -> Result<Option<DecodedPoolLog>, String> {
         decode_nullified_log(log).map(Some)
     } else if *topic0 == unshield_topic0() {
         decode_unshield_log(log).map(Some)
+    } else if *topic0 == transact_owned_topic0() {
+        decode_transact_owned_log(log).map(Some)
+    } else if *topic0 == preimage_recorded_topic0() {
+        decode_preimage_recorded_log(log).map(Some)
     } else {
         Ok(None)
     }
 }
 
-/// Decodes `ChallengeRegistered`'s `candidate.variablePart.turnNum` from a raw
-/// adjudicator `Log`. Returns `Ok(None)` for unrelated logs and `Err(...)` on
-/// malformed `ChallengeRegistered` ABI data.
+/// Decodes Charter `AdjudicatorSol`'s flat
+/// `ChallengeRegistered(bytes32 indexed channelId, uint256 turnNumRecord,
+/// uint256 finalizesAt, address challenger)`'s `turnNumRecord` from a raw
+/// adjudicator `Log` — `turnNumRecord` is word 0 of `log.data`,
+/// `finalizesAt` word 1, `challenger` word 2 (`channelId` is `indexed`,
+/// so it never appears in `data` at all). Returns `Ok(None)` for
+/// unrelated logs and `Err(...)` on malformed `ChallengeRegistered` ABI
+/// data — never the legacy Opus nested-`VariablePart` tuple offset
+/// parsing this flat event has no use for.
 pub fn decode_challenge_registered_turn(log: &Log) -> Result<Option<u64>, String> {
     let Some(topic0) = log.topics.first() else {
         return Ok(None);
@@ -1215,15 +1335,7 @@ pub fn decode_challenge_registered_turn(log: &Log) -> Result<Option<u64>, String
     if *topic0 != challenge_registered_topic0() {
         return Ok(None);
     }
-    let cand_off = read_usize(&log.data, 64)?;
-    let vp_rel = read_usize(&log.data, cand_off)?;
-    let vp_off = cand_off
-        .checked_add(vp_rel)
-        .ok_or_else(|| "ChallengeRegistered variablePart offset overflow".to_string())?;
-    let turn_num_off = vp_off
-        .checked_add(64)
-        .ok_or_else(|| "ChallengeRegistered turnNum offset overflow".to_string())?;
-    read_u64(&log.data, turn_num_off).map(Some)
+    read_u64(&log.data, 0).map(Some)
 }
 
 #[derive(Clone, Debug)]
@@ -1270,12 +1382,15 @@ fn read_synced_through_block(db_path: &Path, chain_id: u64) -> Result<Option<u64
 }
 
 /// Real per-chain poller progress (AC-030): `chain_sync`'s own
-/// `synced_through_block` for `chain_id`, `0` when nothing has been polled
-/// for it yet — `server.rs::health`'s ONLY source for `lastProcessedBlock`,
-/// hub included, so a block the live poller has not actually persisted can
-/// never be reported as "processed."
-pub fn chain_sync_height(db_path: &Path, chain_id: u64) -> u64 {
-    read_synced_through_block(db_path, chain_id).unwrap_or(None).unwrap_or(0)
+/// `synced_through_block` for `chain_id`, `Ok(0)` when nothing has been
+/// polled for it yet — `server.rs::health`'s ONLY source for
+/// `lastProcessedBlock`, hub included, so a block the live poller has
+/// not actually persisted can never be reported as "processed." A real
+/// DB read failure is `Err`, propagated to the caller (`compute_chain_health`
+/// reports it as `degraded`), never silently coerced to `0` as if the
+/// chain were simply unprocessed.
+pub fn chain_sync_height(db_path: &Path, chain_id: u64) -> Result<u64, String> {
+    read_synced_through_block(db_path, chain_id).map(|v| v.unwrap_or(0))
 }
 
 /// Walks `block_progress`'s locally stored canonical chain for `chain_id`,
@@ -1427,7 +1542,14 @@ pub fn poll_evm_once(
         return Ok(0);
     }
 
-    let pool_topics = [shield_topic0(), transact_topic0(), nullified_topic0(), unshield_topic0()];
+    let pool_topics = [
+        shield_topic0(),
+        transact_topic0(),
+        nullified_topic0(),
+        unshield_topic0(),
+        transact_owned_topic0(),
+        preimage_recorded_topic0(),
+    ];
     let adj_topics = [challenge_registered_topic0()];
 
     let mut total_chunks = 0u64;
@@ -1962,7 +2084,14 @@ mod tests {
         assert!(decode_pool_log(&unknown).expect("ok none").is_none());
         assert!(decode_challenge_registered_turn(&unknown).expect("ok none").is_none());
 
-        for topic in [shield_topic0(), transact_topic0(), nullified_topic0(), unshield_topic0()] {
+        for topic in [
+            shield_topic0(),
+            transact_topic0(),
+            nullified_topic0(),
+            unshield_topic0(),
+            transact_owned_topic0(),
+            preimage_recorded_topic0(),
+        ] {
             let bad = Log {
                 address: addr,
                 topics: vec![topic],
@@ -1978,7 +2107,7 @@ mod tests {
         let bad_challenge = Log {
             address: addr,
             topics: vec![challenge_registered_topic0()],
-            data: vec![0u8; 32],
+            data: vec![0u8; 16],
             block_number: 1,
             block_hash: B256::ZERO,
             transaction_hash: B256::ZERO,
@@ -2025,9 +2154,72 @@ mod tests {
         assert_eq!(
             challenge_registered_topic0().0,
             [
-                0x0a, 0xa1, 0x24, 0x61, 0xee, 0x6c, 0x13, 0x73, 0x32, 0x98, 0x9a, 0xa1, 0x2c, 0xec, 0x79, 0xf4, 0x77,
-                0x2a, 0xb2, 0xc1, 0xa8, 0x73, 0x2a, 0x38, 0x2a, 0xad, 0xa7, 0xe9, 0xf3, 0xec, 0x9d, 0x34,
+                0x60, 0xca, 0xf6, 0xd0, 0x42, 0xcb, 0x22, 0x32, 0x8b, 0xf5, 0xb4, 0x00, 0x71, 0x25, 0xa6, 0x2f, 0xa2,
+                0x8c, 0x89, 0x27, 0x73, 0x01, 0x00, 0x2c, 0xfc, 0xdb, 0xe3, 0xc2, 0x39, 0xc8, 0xb8, 0x36,
             ]
         );
+        assert_eq!(
+            transact_owned_topic0().0,
+            [
+                0xf0, 0x19, 0xf7, 0x2e, 0xd8, 0x4b, 0x88, 0x0c, 0x62, 0x63, 0xca, 0x00, 0xff, 0xc0, 0x32, 0xc2, 0xa2,
+                0xff, 0x3c, 0x8a, 0xf7, 0xb1, 0x20, 0x65, 0xf2, 0x70, 0xca, 0xce, 0x12, 0x89, 0x01, 0x1c,
+            ]
+        );
+        assert_eq!(
+            preimage_recorded_topic0().0,
+            [
+                0x88, 0xf8, 0x27, 0x8d, 0xe1, 0x39, 0xda, 0xd8, 0xc5, 0x7a, 0x9a, 0x75, 0x97, 0x1e, 0xca, 0xa4, 0x28,
+                0x8d, 0x0f, 0x3c, 0x92, 0x18, 0xe5, 0x93, 0x3e, 0x63, 0x7d, 0x0e, 0xfc, 0x27, 0x81, 0xd6,
+            ]
+        );
+    }
+
+    /// `TransactOwned`/`PreimageRecorded` decode real ABI data the same
+    /// way `Transact`/`Shield` already do — the "new Charter pool events
+    /// this module now recognizes" half of this module's own doc comment
+    /// on `PoolEventKind`.
+    #[test]
+    fn decode_pool_log_recognizes_transact_owned_and_preimage_recorded() {
+        let addr: Address = "0x1111111111111111111111111111111111111111".parse().unwrap();
+        let tx_hash = B256::from([0x42; 32]);
+
+        // TransactOwned(treeNumber=1, startPosition=5, hash=[0xaa..32])
+        let mut data = Vec::new();
+        data.extend_from_slice(&U256::from(1u64).to_be_bytes::<32>());
+        data.extend_from_slice(&U256::from(5u64).to_be_bytes::<32>());
+        data.extend_from_slice(&U256::from(96u64).to_be_bytes::<32>()); // hash[] offset
+        data.extend_from_slice(&U256::from(1u64).to_be_bytes::<32>()); // hash.length
+        data.extend_from_slice(&[0xaa; 32]);
+        let transact_owned_log = Log {
+            address: addr,
+            topics: vec![transact_owned_topic0()],
+            data,
+            block_number: 9,
+            block_hash: B256::ZERO,
+            transaction_hash: tx_hash,
+            log_index: 0,
+        };
+        let decoded = decode_pool_log(&transact_owned_log).expect("decode").expect("some");
+        assert_eq!(decoded.kind(), PoolEventKind::TransactOwned);
+        let DecodedPoolLog::TransactOwned(items) = decoded else { panic!("wrong variant") };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].tree, 1);
+        assert_eq!(items[0].position, 5);
+        assert_eq!(items[0].hash, "aa".repeat(32));
+
+        // PreimageRecorded(commitment=0xbb..32)
+        let preimage_log = Log {
+            address: addr,
+            topics: vec![preimage_recorded_topic0()],
+            data: vec![0xbb; 32],
+            block_number: 10,
+            block_hash: B256::ZERO,
+            transaction_hash: tx_hash,
+            log_index: 1,
+        };
+        let decoded = decode_pool_log(&preimage_log).expect("decode").expect("some");
+        assert_eq!(decoded.kind(), PoolEventKind::PreimageRecorded);
+        let DecodedPoolLog::PreimageRecorded(event) = decoded else { panic!("wrong variant") };
+        assert_eq!(event.commitment, "bb".repeat(32));
     }
 }

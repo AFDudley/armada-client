@@ -4,7 +4,14 @@ Exported Solidity ABI JSON (and, where the deployed bytecode is needed, forge/so
 artifacts) for every contract this workspace drives on-chain. Provenance is per-file, not
 uniform across the directory:
 
-- `ArmadaNitroAdjudicator.json`: `AFDudley/armada-nitro` (see directory-wide `SOURCE.json`).
+- `ArmadaNitroAdjudicator.json`: the real Charter-emitted `AdjudicatorSol` from
+  `AFDudley/armada-laconic-mono` (see directory-wide `SOURCE.json`) — a flat
+  `ChallengeRegistered(bytes32 indexed channelId, uint256 turnNumRecord, uint256 finalizesAt,
+  address challenger)` (never the legacy Opus `armada-nitro` nested-tuple shape), plus
+  `ChallengeCleared`/`Concluded`/`AllocationUpdated`/`Deposited`.
+- `PoolSol.json`: the real Charter-emitted `PoolSol` from `AFDudley/armada-laconic-mono` (same
+  `SOURCE.json` commit) — `Shield`/`Transact`/`Nullified`/`Unshield`/`TransactOwned`/
+  `PreimageRecorded`/`FeeRatioSet`.
 - `HubCustodian.json` / `HubCustodian.artifact.json`: the real Charter-emitted, Blanc-verified
   `HubCustodianSol` from `AFDudley/armada-laconic-mono` — FROST-only (no delegate ECDSA, no
   `revocationDelay`). Its own top-level `"source"` field is the ground truth, not `SOURCE.json`.
@@ -15,6 +22,9 @@ uniform across the directory:
   `frost-secp256k1-evm` 3.0.0 — the deployable library `HubCustodian.artifact.json` links
   against (matching selectors `isValidPublicKey`/`verifySignature`). Own `"source"` field.
 
-`scripts/sync-abis.mjs` only ever covered the single-repo, no-linking case
-(`ArmadaNitroAdjudicator.json`); it does not regenerate `HubCustodian.*` or
-`FROSTExternal.artifact.json` — see its own header comment.
+`scripts/sync-abis.mjs` targets the legacy single-repo `armada-nitro` copy case; now that
+`ArmadaNitroAdjudicator.json`/`PoolSol.json` are both the real Charter contracts from
+`armada-laconic-mono` (compiled directly via `solc 0.8.31 --abi --via-ir --optimize
+--optimize-runs 200`, `shanghai`/`osaka` respectively — see `SOURCE.json`), it does not
+regenerate either of them, nor `HubCustodian.*`/`FROSTExternal.artifact.json` — see its own
+header comment.

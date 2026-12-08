@@ -262,7 +262,14 @@ pub fn poll_cctp_chain_once(
         Err(poisoned) => poisoned.into_inner(),
     };
     for (hash, header) in sent_decoded {
-        let amounts = burn_message_v2_amounts(&header).unwrap_or(BurnMessageV2Amounts { amount: U256::ZERO, fee_executed: U256::ZERO });
+        let amounts = burn_message_v2_amounts(&header).ok_or_else(|| {
+            format!(
+                "cctp MessageSent 0x{} burn message body too short for amount/fee_executed (source_domain={}, nonce={})",
+                lower_hex_b256(hash),
+                header.source_domain,
+                header.nonce
+            )
+        })?;
         guard.relay.record_cctp_pending(header.source_domain, header.nonce, hash, amounts.amount, amounts.fee_executed);
     }
     for (source_domain, nonce, tx_hash) in received_decoded {

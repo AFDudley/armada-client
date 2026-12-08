@@ -74,28 +74,18 @@ fn encode_unshield_data(to: Address, token_type: u8, token_addr: Address, token_
     out
 }
 
-/// Real Solidity ABI layout for `ChallengeRegistered(bytes32 indexed
-/// channelId, uint48 finalizesAt, SignedVariablePart[] proof,
-/// SignedVariablePart candidate)` — same derivation as
-/// `evm_poller.rs::encode_challenge_registered_data`; `decode_challenge_
-/// registered_turn` only ever reads `candidate.variablePart.turnNum` from
-/// the non-indexed data, never `topics[1]` (`channelId`), so this
-/// contract's `LOG1` (topic0 only) is a faithful enough real log for it.
-fn encode_challenge_registered_data(finalizes_at: u64, turn_num: u64) -> Vec<u8> {
+/// Real Charter `AdjudicatorSol` ABI layout for `ChallengeRegistered(bytes32
+/// indexed channelId, uint256 turnNumRecord, uint256 finalizesAt, address
+/// challenger)` — same derivation as
+/// `evm_poller.rs::encode_challenge_registered_data`; `channelId` is
+/// `indexed` (never in `data`), so a 3-word flat `data` is a faithful
+/// real log for it, never the legacy Opus nested-`VariablePart` tuple
+/// this contract's own `LOG1` (topic0 only) used to need.
+fn encode_challenge_registered_data(turn_num: u64, finalizes_at: u64, challenger: Address) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&pad_u64(finalizes_at));
-    out.extend_from_slice(&pad_u64(96));
-    out.extend_from_slice(&pad_u64(128));
-    out.extend_from_slice(&pad_u64(0));
-    out.extend_from_slice(&pad_u64(64));
-    out.extend_from_slice(&pad_u64(256));
-    out.extend_from_slice(&pad_u64(128));
-    out.extend_from_slice(&pad_u64(160));
     out.extend_from_slice(&pad_u64(turn_num));
-    out.extend_from_slice(&pad_u64(0));
-    out.extend_from_slice(&pad_u64(0));
-    out.extend_from_slice(&pad_u64(0));
-    out.extend_from_slice(&pad_u64(0));
+    out.extend_from_slice(&pad_u64(finalizes_at));
+    out.extend_from_slice(&pad_addr(challenger));
     out
 }
 
@@ -297,7 +287,7 @@ fn real_anvil_typed_pool_event_and_watchtower_atomic_persistence() {
     let unshield_data = encode_unshield_data(to, 0, token, U256::ZERO, U256::from(500_000u64), U256::from(500u64));
     anvil.client.call_and_wait(deployer, unshield_logger, &unshield_data).expect("emit real unshield log");
 
-    let challenge_data = encode_challenge_registered_data(1234, 1); // stale: 1 < turn_num 3
+    let challenge_data = encode_challenge_registered_data(1, 1234, deployer); // stale: 1 < turn_num 3
     anvil.client.call_and_wait(deployer, challenge_logger, &challenge_data).expect("emit real challenge log");
 
     let mut quick_sync = serde_json::Value::Null;
@@ -387,7 +377,7 @@ fn real_anvil_reorg_rolls_back_pool_event_and_watchtower_response_atomically() {
 
     let stale_data = encode_unshield_data(to, 0, token, U256::ZERO, U256::from(111_000u64), U256::from(1u64));
     anvil.client.call_and_wait(deployer, unshield_logger, &stale_data).expect("emit stale unshield log");
-    let stale_challenge = encode_challenge_registered_data(1234, 1);
+    let stale_challenge = encode_challenge_registered_data(1, 1234, deployer);
     anvil.client.call_and_wait(deployer, challenge_logger, &stale_challenge).expect("emit stale challenge log");
 
     wait_for(

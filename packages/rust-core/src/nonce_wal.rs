@@ -179,7 +179,7 @@ impl NonceWal {
                         } else if id <= self.last_nonce_id {
                             self.verdict = WalVerdict::Replay;
                         } else {
-                            let commitment = NonceWal::from_hex(parts[2]);
+                            let commitment = NonceWal::from_hex(parts[2])?;
                             self.nonces.insert(id, commitment);
                             self.last_nonce_id = id;
                         }
@@ -211,14 +211,19 @@ impl NonceWal {
         s
     }
 
-    fn from_hex(s: &str) -> [u8; 32] {
+    /// Decodes a 32-byte nonce commitment from its 64-char hex encoding.
+    /// Fails closed (AC-024): a short/long string or a non-hex byte is a
+    /// malformed WAL record, never silently zero-filled.
+    fn from_hex(s: &str) -> Result<[u8; 32], WalError> {
+        if s.len() != 64 {
+            return Err(WalError { message: format!("malformed nonce commitment: expected 64 hex chars, got {}", s.len()) });
+        }
         let mut out = [0u8; 32];
         for i in 0..32 {
-            if 2 * i + 1 < s.len() {
-                out[i] = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap_or(0);
-            }
+            out[i] = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+                .map_err(|e| WalError { message: format!("malformed nonce commitment hex: {e}") })?;
         }
-        out
+        Ok(out)
     }
 }
 

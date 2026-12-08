@@ -1,0 +1,1051 @@
+[
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "feeAdmin_",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "treasury_",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "verifier_",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "maxBatch_",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint128",
+        "name": "num",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint128",
+        "name": "den",
+        "type": "uint128"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "constructor"
+  },
+  {
+    "inputs": [],
+    "name": "arithmetic",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "batchTooLarge",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "gasPriceTooLow",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "invalidFeeRatio",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "invalidUnshield",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "notFeeAdmin",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "notSealed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "nullifierSpent",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "ownerMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "poseidonFailed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "proofRejected",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "shapeTooLarge",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "tokenRejected",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "transferFailed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "unknownRoot",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "valueTooLarge",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "wrongAdaptContract",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "wrongChainId",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "zeroShieldAmount",
+    "type": "error"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint128",
+        "name": "num",
+        "type": "uint128"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint128",
+        "name": "den",
+        "type": "uint128"
+      }
+    ],
+    "name": "FeeRatioSet",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "treeNumber",
+        "type": "uint16"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32[]",
+        "name": "nullifier",
+        "type": "bytes32[]"
+      }
+    ],
+    "name": "Nullified",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "bytes32",
+        "name": "commitment",
+        "type": "bytes32"
+      }
+    ],
+    "name": "PreimageRecorded",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "treeNumber",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "startPosition",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "bytes32",
+            "name": "npk",
+            "type": "bytes32"
+          },
+          {
+            "components": [
+              {
+                "internalType": "enum PoolSol.TokenType",
+                "name": "tokenType",
+                "type": "uint8"
+              },
+              {
+                "internalType": "address",
+                "name": "tokenAddress",
+                "type": "address"
+              },
+              {
+                "internalType": "uint256",
+                "name": "tokenSubID",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct PoolSol.TokenData",
+            "name": "token",
+            "type": "tuple"
+          },
+          {
+            "internalType": "uint120",
+            "name": "value",
+            "type": "uint120"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct PoolSol.CommitmentPreimage[]",
+        "name": "commitments",
+        "type": "tuple[]"
+      },
+      {
+        "components": [
+          {
+            "internalType": "bytes32[3]",
+            "name": "encryptedBundle",
+            "type": "bytes32[3]"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "shieldKey",
+            "type": "bytes32"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct PoolSol.ShieldCiphertext[]",
+        "name": "shieldCiphertext",
+        "type": "tuple[]"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256[]",
+        "name": "fees",
+        "type": "uint256[]"
+      }
+    ],
+    "name": "Shield",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "treeNumber",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "startPosition",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32[]",
+        "name": "hash",
+        "type": "bytes32[]"
+      },
+      {
+        "components": [
+          {
+            "internalType": "bytes32[4]",
+            "name": "ciphertext",
+            "type": "bytes32[4]"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "blindedSenderViewingKey",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "blindedReceiverViewingKey",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes",
+            "name": "annotationData",
+            "type": "bytes"
+          },
+          {
+            "internalType": "bytes",
+            "name": "memo",
+            "type": "bytes"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct PoolSol.CommitmentCiphertext[]",
+        "name": "ciphertext",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "Transact",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "treeNumber",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "startPosition",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bytes32[]",
+        "name": "hash",
+        "type": "bytes32[]"
+      }
+    ],
+    "name": "TransactOwned",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "address",
+        "name": "to",
+        "type": "address"
+      },
+      {
+        "components": [
+          {
+            "internalType": "enum PoolSol.TokenType",
+            "name": "tokenType",
+            "type": "uint8"
+          },
+          {
+            "internalType": "address",
+            "name": "tokenAddress",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "tokenSubID",
+            "type": "uint256"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct PoolSol.TokenData",
+        "name": "token",
+        "type": "tuple"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "fee",
+        "type": "uint256"
+      }
+    ],
+    "name": "Unshield",
+    "type": "event"
+  },
+  {
+    "inputs": [],
+    "name": "merkleRoot",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "commitment",
+        "type": "bytes32"
+      }
+    ],
+    "name": "preimageOf",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "bytes32",
+            "name": "npk",
+            "type": "bytes32"
+          },
+          {
+            "components": [
+              {
+                "internalType": "enum PoolSol.TokenType",
+                "name": "tokenType",
+                "type": "uint8"
+              },
+              {
+                "internalType": "address",
+                "name": "tokenAddress",
+                "type": "address"
+              },
+              {
+                "internalType": "uint256",
+                "name": "tokenSubID",
+                "type": "uint256"
+              }
+            ],
+            "internalType": "struct PoolSol.TokenData",
+            "name": "token",
+            "type": "tuple"
+          },
+          {
+            "internalType": "uint120",
+            "name": "value",
+            "type": "uint120"
+          }
+        ],
+        "internalType": "struct PoolSol.CommitmentPreimage",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint128",
+        "name": "num",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint128",
+        "name": "den",
+        "type": "uint128"
+      }
+    ],
+    "name": "setFeeRatio",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "internalType": "bytes32",
+                "name": "npk",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "enum PoolSol.TokenType",
+                    "name": "tokenType",
+                    "type": "uint8"
+                  },
+                  {
+                    "internalType": "address",
+                    "name": "tokenAddress",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "tokenSubID",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct PoolSol.TokenData",
+                "name": "token",
+                "type": "tuple"
+              },
+              {
+                "internalType": "uint120",
+                "name": "value",
+                "type": "uint120"
+              }
+            ],
+            "internalType": "struct PoolSol.CommitmentPreimage",
+            "name": "preimage",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "bytes32[3]",
+                "name": "encryptedBundle",
+                "type": "bytes32[3]"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "shieldKey",
+                "type": "bytes32"
+              }
+            ],
+            "internalType": "struct PoolSol.ShieldCiphertext",
+            "name": "ciphertext",
+            "type": "tuple"
+          }
+        ],
+        "internalType": "struct PoolSol.ShieldRequest[]",
+        "name": "requests",
+        "type": "tuple[]"
+      },
+      {
+        "internalType": "address",
+        "name": "integrator",
+        "type": "address"
+      }
+    ],
+    "name": "shield",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "uint256",
+                    "name": "x",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "y",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct PoolSol.G1Point",
+                "name": "a",
+                "type": "tuple"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "uint256[2]",
+                    "name": "x",
+                    "type": "uint256[2]"
+                  },
+                  {
+                    "internalType": "uint256[2]",
+                    "name": "y",
+                    "type": "uint256[2]"
+                  }
+                ],
+                "internalType": "struct PoolSol.G2Point",
+                "name": "b",
+                "type": "tuple"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "uint256",
+                    "name": "x",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "y",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct PoolSol.G1Point",
+                "name": "c",
+                "type": "tuple"
+              }
+            ],
+            "internalType": "struct PoolSol.SnarkProof",
+            "name": "proof",
+            "type": "tuple"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "merkleRoot",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "nullifiers",
+            "type": "bytes32[]"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "commitments",
+            "type": "bytes32[]"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint16",
+                "name": "treeNumber",
+                "type": "uint16"
+              },
+              {
+                "internalType": "uint72",
+                "name": "minGasPrice",
+                "type": "uint72"
+              },
+              {
+                "internalType": "enum PoolSol.UnshieldType",
+                "name": "unshield",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint64",
+                "name": "chainID",
+                "type": "uint64"
+              },
+              {
+                "internalType": "address",
+                "name": "adaptContract",
+                "type": "address"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "adaptParams",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "bytes32[4]",
+                    "name": "ciphertext",
+                    "type": "bytes32[4]"
+                  },
+                  {
+                    "internalType": "bytes32",
+                    "name": "blindedSenderViewingKey",
+                    "type": "bytes32"
+                  },
+                  {
+                    "internalType": "bytes32",
+                    "name": "blindedReceiverViewingKey",
+                    "type": "bytes32"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "annotationData",
+                    "type": "bytes"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "memo",
+                    "type": "bytes"
+                  }
+                ],
+                "internalType": "struct PoolSol.CommitmentCiphertext[]",
+                "name": "commitmentCiphertext",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "ownerField",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "bytes32",
+                    "name": "npk",
+                    "type": "bytes32"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "enum PoolSol.TokenType",
+                        "name": "tokenType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "address",
+                        "name": "tokenAddress",
+                        "type": "address"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "tokenSubID",
+                        "type": "uint256"
+                      }
+                    ],
+                    "internalType": "struct PoolSol.TokenData",
+                    "name": "token",
+                    "type": "tuple"
+                  },
+                  {
+                    "internalType": "uint120",
+                    "name": "value",
+                    "type": "uint120"
+                  }
+                ],
+                "internalType": "struct PoolSol.CommitmentPreimage[]",
+                "name": "publicOutputs",
+                "type": "tuple[]"
+              }
+            ],
+            "internalType": "struct PoolSol.BoundParams",
+            "name": "boundParams",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "bytes32",
+                "name": "npk",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "enum PoolSol.TokenType",
+                    "name": "tokenType",
+                    "type": "uint8"
+                  },
+                  {
+                    "internalType": "address",
+                    "name": "tokenAddress",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "tokenSubID",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct PoolSol.TokenData",
+                "name": "token",
+                "type": "tuple"
+              },
+              {
+                "internalType": "uint120",
+                "name": "value",
+                "type": "uint120"
+              }
+            ],
+            "internalType": "struct PoolSol.CommitmentPreimage",
+            "name": "unshieldPreimage",
+            "type": "tuple"
+          }
+        ],
+        "internalType": "struct PoolSol.Transaction[]",
+        "name": "batch",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "transact",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "uint256",
+                    "name": "x",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "y",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct PoolSol.G1Point",
+                "name": "a",
+                "type": "tuple"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "uint256[2]",
+                    "name": "x",
+                    "type": "uint256[2]"
+                  },
+                  {
+                    "internalType": "uint256[2]",
+                    "name": "y",
+                    "type": "uint256[2]"
+                  }
+                ],
+                "internalType": "struct PoolSol.G2Point",
+                "name": "b",
+                "type": "tuple"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "uint256",
+                    "name": "x",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "y",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct PoolSol.G1Point",
+                "name": "c",
+                "type": "tuple"
+              }
+            ],
+            "internalType": "struct PoolSol.SnarkProof",
+            "name": "proof",
+            "type": "tuple"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "merkleRoot",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "nullifiers",
+            "type": "bytes32[]"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "commitments",
+            "type": "bytes32[]"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint16",
+                "name": "treeNumber",
+                "type": "uint16"
+              },
+              {
+                "internalType": "uint72",
+                "name": "minGasPrice",
+                "type": "uint72"
+              },
+              {
+                "internalType": "enum PoolSol.UnshieldType",
+                "name": "unshield",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint64",
+                "name": "chainID",
+                "type": "uint64"
+              },
+              {
+                "internalType": "address",
+                "name": "adaptContract",
+                "type": "address"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "adaptParams",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "bytes32[4]",
+                    "name": "ciphertext",
+                    "type": "bytes32[4]"
+                  },
+                  {
+                    "internalType": "bytes32",
+                    "name": "blindedSenderViewingKey",
+                    "type": "bytes32"
+                  },
+                  {
+                    "internalType": "bytes32",
+                    "name": "blindedReceiverViewingKey",
+                    "type": "bytes32"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "annotationData",
+                    "type": "bytes"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "memo",
+                    "type": "bytes"
+                  }
+                ],
+                "internalType": "struct PoolSol.CommitmentCiphertext[]",
+                "name": "commitmentCiphertext",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "ownerField",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "bytes32",
+                    "name": "npk",
+                    "type": "bytes32"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "enum PoolSol.TokenType",
+                        "name": "tokenType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "address",
+                        "name": "tokenAddress",
+                        "type": "address"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "tokenSubID",
+                        "type": "uint256"
+                      }
+                    ],
+                    "internalType": "struct PoolSol.TokenData",
+                    "name": "token",
+                    "type": "tuple"
+                  },
+                  {
+                    "internalType": "uint120",
+                    "name": "value",
+                    "type": "uint120"
+                  }
+                ],
+                "internalType": "struct PoolSol.CommitmentPreimage[]",
+                "name": "publicOutputs",
+                "type": "tuple[]"
+              }
+            ],
+            "internalType": "struct PoolSol.BoundParams",
+            "name": "boundParams",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "bytes32",
+                "name": "npk",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "enum PoolSol.TokenType",
+                    "name": "tokenType",
+                    "type": "uint8"
+                  },
+                  {
+                    "internalType": "address",
+                    "name": "tokenAddress",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "tokenSubID",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct PoolSol.TokenData",
+                "name": "token",
+                "type": "tuple"
+              },
+              {
+                "internalType": "uint120",
+                "name": "value",
+                "type": "uint120"
+              }
+            ],
+            "internalType": "struct PoolSol.CommitmentPreimage",
+            "name": "unshieldPreimage",
+            "type": "tuple"
+          }
+        ],
+        "internalType": "struct PoolSol.Transaction[]",
+        "name": "batch",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "transactOwned",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "treeNumber",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  }
+]

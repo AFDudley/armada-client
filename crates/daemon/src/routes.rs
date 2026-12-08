@@ -447,29 +447,30 @@ pub fn hub_custodian_execute(config: &crate::server::HubCustodianConfig, body: &
 }
 
 #[derive(Deserialize)]
-struct HubCustodianVerifyDelegateRequest {
+struct HubCustodianVerifySignatureRequest {
     hash_hex: String,
     signature_hex: String,
 }
 
 #[derive(Serialize)]
-struct HubCustodianVerifyDelegateWire {
+struct HubCustodianVerifySignatureWire {
     magic_hex: String,
     valid: bool,
 }
 
-/// `POST /hub-custodian/verify-delegate`: the real on-chain
+/// `POST /hub-custodian/verify-signature`: the real on-chain
 /// `isValidSignature(bytes32,bytes)` EIP-1271 check — a thin pass-through
 /// over `crate::hub_custodian_rpc::HubCustodianRpcClient::is_valid_signature`,
 /// exposed directly for `scripts/test.mjs --verify-hub-custodian-evm` to
-/// cross-check independently against the external `cast call` CLI. Pebble
-/// arc-b15 deleted this Rust workspace's ability to construct a valid
-/// delegate ECDSA signature (HubCustodian authorization here is
-/// FROST-only); this route stays a generic, signature-agnostic forward
-/// to the real deployed contract — never a type that re-implements or
-/// fabricates a "valid" answer itself.
-pub fn hub_custodian_verify_delegate(config: &crate::server::HubCustodianConfig, body: &[u8]) -> Response {
-    let request: HubCustodianVerifyDelegateRequest = match serde_json::from_slice(body) {
+/// cross-check independently against the external `cast call` CLI.
+/// HubCustodian authorization in this workspace is FROST-only (pebble
+/// arc-b15 deleted its `DelegateKey` ECDSA signer entirely — see
+/// `is_valid_signature_accepts_a_real_frost_signature_and_rejects_everything_else`),
+/// so this route stays a generic, signature-agnostic forward to the real
+/// deployed contract — never a type that re-implements or fabricates a
+/// "valid" answer itself.
+pub fn hub_custodian_verify_signature(config: &crate::server::HubCustodianConfig, body: &[u8]) -> Response {
+    let request: HubCustodianVerifySignatureRequest = match serde_json::from_slice(body) {
         Ok(r) => r,
         Err(e) => return bad_request(&format!("malformed JSON body: {e}")),
     };
@@ -484,7 +485,7 @@ pub fn hub_custodian_verify_delegate(config: &crate::server::HubCustodianConfig,
     match config.client.is_valid_signature(config.custodian, hash, &signature) {
         Ok(magic) => json_response(
             200,
-            &HubCustodianVerifyDelegateWire {
+            &HubCustodianVerifySignatureWire {
                 magic_hex: format!("0x{}", armada_crypto::hex::encode(magic)),
                 valid: magic == armada_crypto::HUB_CUSTODIAN_EIP1271_MAGIC_VALUE,
             },

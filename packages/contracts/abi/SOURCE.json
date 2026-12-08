@@ -1,4 +1,5 @@
 {
-  "repo": "AFDudley/armada-nitro",
-  "commit": "4265b3c667de3d05272fd30e48bb39e39818f480"
+  "repo": "AFDudley/armada-laconic-mono",
+  "commit": "512ab7b70dea2b303c17c5d04ca98756cdd8ddf2",
+  "note": "ArmadaNitroAdjudicator.json and PoolSol.json are the real Charter-emitted `AdjudicatorSol`/`PoolSol` (armada-sol/out/{AdjudicatorSol,PoolSol}.sol at this commit), compiled directly via `solc 0.8.31 --abi --via-ir --optimize --optimize-runs 200` — `--evm-version shanghai` for AdjudicatorSol, `--evm-version osaka` for PoolSol. HubCustodian.artifact.json/FROSTExternal.artifact.json keep their own separate provenance (see abi/CLAUDE.md) — this single-repo `scripts/sync-abis.mjs` copier only ever covers the armada-nitro-shaped ArmadaNitroAdjudicator artifact, never HubCustodian."
 }

@@ -4563,8 +4563,8 @@ function runVerifyMetalexCyberraise() {
 // back to anvil, (2) runs `cargo test --test metalex_nitro` — REAL
 // `armada_crypto::FrostGroup` signing against a real (mocked) TCP
 // JSON-RPC peer, zero anvil contract deployment — the co-signed
-// channel-update signature is an opaque 65-byte blob (pebble arc-b15
-// deleted this workspace's `DelegateKey` ECDSA signer; the mocked RPC's
+// channel-update signature is a real 96-byte ABI-encoded FROST
+// GroupSignature (pebble arc-b15 deleted this workspace's `DelegateKey`
 // `isValidSignature` answer is fixed/configured, never cryptographically
 // checked here) — confirming channel-update digest/provenance wiring,
 // HubCustodian.execute calldata, `AllocationType::Shield` (`== 3`)
@@ -4645,7 +4645,7 @@ function runVerifyMetalexNitroFunding() {
         channel_id_hex: channelIdHex,
         amount_hex: "0xf4240",
         channel_update_digest_hex: digestHex,
-        channel_update_signature_hex: `0x${"00".repeat(65)}`,
+        channel_update_signature_hex: `0x${"00".repeat(96)}`,
         execute_signature_commitment_x_hex: "0x1",
         execute_signature_commitment_y_hex: "0x1",
         execute_signature_z_hex: "0x1",
@@ -7006,7 +7006,7 @@ const HUB_CUSTODIAN_EVM_TEST_NAMES = [
   "replayed_signature_is_rejected",
   "signature_for_a_different_custodian_is_rejected",
   "signature_from_the_wrong_frost_group_is_rejected",
-  "is_valid_signature_rejects_every_signature_with_no_authorized_delegate",
+  "is_valid_signature_accepts_a_real_frost_signature_and_rejects_everything_else",
   "rotate_group_key_retires_the_old_frost_key_and_accepts_the_new_one",
   "eth_get_logs_decodes_real_executed_and_group_key_rotated_events",
   "hub_custodian_routes_are_404_when_not_configured",
@@ -7076,14 +7076,15 @@ function runVerifyHubCustodianEvm() {
 
         daemon = await spawnHubCustodianDaemon(cwd, join(workDir, "hub-custodian.sqlite3"), anvil.rpcUrl, fixture.custodian);
 
-        // --- FROST-only enforcement (pebble arc-b15): with no delegate
-        // ever authorized anywhere in this workspace, a well-formed
-        // signature is rejected exactly like a malformed one, never
-        // silently accepted — mirrors
-        // `hub_custodian_evm.rs::is_valid_signature_rejects_every_signature_with_no_authorized_delegate`.
+        // --- FROST-only enforcement (pebble arc-b15): HubCustodian
+        // authorization here is FROST-only — a 65-byte legacy-shaped
+        // blob is not a valid 96-byte ABI-encoded `GroupSignature`, so
+        // it is rejected exactly like a malformed one, never silently
+        // accepted — mirrors
+        // `hub_custodian_evm.rs::is_valid_signature_accepts_a_real_frost_signature_and_rejects_everything_else`.
         const approvalHash = `0x${"42".repeat(32)}`;
         const wellFormedSig = `0x${"ab".repeat(65)}`;
-        const verifyWellFormed = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
+        const verifyWellFormed = await postJson(daemon.baseUrl, "/hub-custodian/verify-signature", {
           hash_hex: approvalHash,
           signature_hex: wellFormedSig,
         });
@@ -7094,7 +7095,7 @@ function runVerifyHubCustodianEvm() {
         const castIsValidWellFormed = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, wellFormedSig]);
 
         const malformedSig = "0xdeadbeef";
-        const verifyMalformed = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
+        const verifyMalformed = await postJson(daemon.baseUrl, "/hub-custodian/verify-signature", {
           hash_hex: approvalHash,
           signature_hex: malformedSig,
         });

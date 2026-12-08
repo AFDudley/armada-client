@@ -22,7 +22,7 @@
 
 import { useState } from "react";
 import { Button, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { Wallet, getBytes, hexlify } from "ethers";
+import { Wallet, getBytes, hexlify, keccak256, concat, toUtf8Bytes } from "ethers";
 
 import type { CustodyProvider, SpendSignRequest, SpendSigner, SignedTxResult } from "../../../packages/custody/dist/types.js";
 import { INITIAL_WORKFLOW_STATE, usdcMicros, type WorkflowState } from "../../../packages/ui/dist/index.js";
@@ -54,21 +54,28 @@ const CONSUMER_DEPLOYMENT_CONTRACTS: ConsumerContractAddresses = {
 type ActivePanel = "none" | "shield" | "yield" | "unshield";
 
 /**
- * 32 random bytes without any Node builtin: `globalThis.crypto.getRandomValues`
- * when the Hermes runtime provides it, else a `Math.random`-seeded
- * fallback — so wallet creation never throws on a Hermes build where the
- * Web Crypto polyfill is absent.
+ * 32 cryptographically random bytes via `globalThis.crypto.getRandomValues`.
+ * No `Math.random()` fallback: `Math.random()` is not a CSPRNG (predictable
+ * internal state), so silently falling back to it on a Hermes build missing
+ * the Web Crypto polyfill would generate a guessable wallet root secret.
+ * Fails loud instead — wallet creation must never proceed on a weak RNG.
  */
 function randomBytes32(): Uint8Array {
   const bytes = new Uint8Array(32);
   const webCrypto: Crypto | undefined = globalThis.crypto;
-  if (webCrypto && typeof webCrypto.getRandomValues === "function") {
-    webCrypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  if (!webCrypto || typeof webCrypto.getRandomValues !== "function") {
+    throw new Error("CSPRNG unavailable: globalThis.crypto.getRandomValues is required for wallet key generation");
   }
+  webCrypto.getRandomValues(bytes);
   return bytes;
 }
+
+/**
+ * Domain-separation tag for `getViewingKey`'s derivation below — distinct
+ * output from the spend key itself (AC-013: a spend key must never double
+ * as the viewing key an observer/relayer is handed).
+ */
+const VIEWING_KEY_DOMAIN_TAG = toUtf8Bytes("armada-client/consumer-viewing-key:v1");
 
 /**
  * Builds a Hermes-safe `CustodyProvider` directly over an `ethers.Wallet`
@@ -85,7 +92,7 @@ function buildCustodyProvider(wallet: Wallet): CustodyProvider {
     mode: "local-enclave",
     async getViewingKey(): Promise<Uint8Array> {
       assertWiped("getViewingKey");
-      return getBytes(wallet.privateKey);
+      return getBytes(keccak256(concat([wallet.privateKey, VIEWING_KEY_DOMAIN_TAG])));
     },
     async getSpendingPublicKey(): Promise<string> {
       assertWiped("getSpendingPublicKey");

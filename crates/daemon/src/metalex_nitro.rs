@@ -11,10 +11,11 @@
 //!   this is the SAME transition `crate::metalex_funding::fund_from_pool`
 //!   already accepts for a PASSIVELY-observed inbound transfer; this
 //!   route instead ACTIVELY triggers that transfer), then:
-//!
 //!   1. **Co-signed channel update** (AC-031): verifies a REAL off-chain
-//!      `ArmadaNitroAdjudicator` channel update — the hub delegate's
-//!      65-byte ECDSA signature over
+//!      `ArmadaNitroAdjudicator` channel update — a FROST-signed
+//!      `GroupSignature(commitmentX, commitmentY, z)`, ABI-encoded as the
+//!      96-byte blob Charter `HubCustodianSol.isValidSignature` decodes
+//!      (`abi.decode(signature, (GroupSignature))`), over
 //!      `armada_crypto::deposit_binding(channel_id, amount)` — through
 //!      `crate::hub_custodian_rpc::HubCustodianRpcClient::
 //!      verify_custodian_signature`, the IDENTICAL EIP-1271 verifier
@@ -63,16 +64,19 @@ fn decode_u256(field: &str, hex_str: &str) -> Result<U256, String> {
     hex_str.parse::<U256>().map_err(|e| format!("malformed {field}: {e}"))
 }
 
-/// A real 65-byte Ethereum `(r, s, v)` signature — the exact shape the
-/// real deployed `HubCustodian.isValidSignature` checks against an
-/// authorized delegate's address. Pebble arc-b15 deleted this Rust
-/// workspace's own `DelegateKey` ECDSA signer: this daemon only ever
-/// verifies a caller-supplied signature here, never constructs one.
-fn decode_signature_65(field: &str, hex_str: &str) -> Result<Vec<u8>, String> {
+/// A real 96-byte ABI-encoded FROST `GroupSignature(commitmentX,
+/// commitmentY, z)` — `armada_crypto::hub_custodian_abi::
+/// encode_group_signature`'s own output shape, the exact payload the real
+/// deployed Charter `HubCustodianSol.isValidSignature(bytes32,bytes)`
+/// `abi.decode`s as `(GroupSignature)`. Pebble arc-b15 deleted this Rust
+/// workspace's own `DelegateKey` ECDSA signer: HubCustodian authorization
+/// here is FROST-only, so a legacy 65-byte `(r, s, v)` blob is refused
+/// exactly like any other malformed length, never silently accepted.
+fn decode_frost_signature_96(field: &str, hex_str: &str) -> Result<Vec<u8>, String> {
     let stripped = hex_str.strip_prefix("0x").unwrap_or(hex_str);
     let bytes = hex::decode(stripped).map_err(|e| format!("malformed {field}: {e}"))?;
-    if bytes.len() != 65 {
-        return Err(format!("{field} must encode exactly 65 bytes"));
+    if bytes.len() != 96 {
+        return Err(format!("{field} must encode exactly 96 bytes"));
     }
     Ok(bytes)
 }
@@ -134,7 +138,7 @@ struct FundFromNitroWire {
     address: String,
     channel_update_verified: bool,
     payout_status: bool,
-    nonce_hex: String,
+    nonce_hex: Option<String>,
 }
 
 /// `POST /metalex/fund-from-nitro` (M7, AC-031/AC-038). See this module's
@@ -170,7 +174,7 @@ pub fn fund_from_nitro(
         Err(e) => return bad_request(&e),
     };
     let channel_update_signature =
-        match decode_signature_65("channel_update_signature_hex", &request.channel_update_signature_hex) {
+        match decode_frost_signature_96("channel_update_signature_hex", &request.channel_update_signature_hex) {
             Ok(b) => b,
             Err(e) => return bad_request(&e),
         };
@@ -272,7 +276,13 @@ pub fn fund_from_nitro(
         return internal_error(&e.to_string());
     }
 
-    let nonce_hex = hub_custodian.client.nonce(hub_custodian.custodian).map(|v| format!("0x{v:x}")).unwrap_or_default();
+    // A best-effort post-funding status field — the funding event above
+    // is ALREADY durably persisted by this point (AC-007), so a transient
+    // nonce-lookup failure here must never fail the whole response; it
+    // must also never silently coerce into a fabricated `"0x0"`-shaped
+    // default that looks like a real nonce. `None` (never
+    // `unwrap_or_default`) is the honest "could not read it" value.
+    let nonce_hex = hub_custodian.client.nonce(hub_custodian.custodian).ok().map(|v| format!("0x{v:x}"));
 
     json_response(
         200,

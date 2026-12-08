@@ -101,7 +101,7 @@
     <h2>MetaLeX Act 1 (cyberSign)</h2>
     <div class="steps">
       <label for="metalex-root-secret">Root secret (0x-hex)</label>
-      <input id="metalex-root-secret" type="text" size="68" value="0xab00000000000000000000000000000000000000000000000000000000000000" />
+      <input id="metalex-root-secret" type="text" size="68" placeholder="0x-hex root secret (32 bytes)" />
       <label for="metalex-persona-tag">Persona tag</label>
       <input id="metalex-persona-tag" type="text" value="wallet" />
       <label for="metalex-index">Engagement index</label>
@@ -117,7 +117,7 @@
 
     <div class="steps">
       <label for="metalex-chain-id">Chain id</label>
-      <input id="metalex-chain-id" type="number" value="31337" min="0" />
+      <input id="metalex-chain-id" type="number" placeholder="31337" min="0" />
       <label for="metalex-contract-id">Contract id (bytes32, 0x-hex)</label>
       <input id="metalex-contract-id" type="text" size="68" value="0xcd00000000000000000000000000000000000000000000000000000000000000" />
       <label for="metalex-legal-uri">Legal contract URI</label>
@@ -130,7 +130,7 @@
     <p>Reuses the engagement derived above ("Root secret" / "Persona tag" / "Engagement index") as cyberRAISE's funded clean address.</p>
     <div class="steps">
       <label for="cyberraise-chain-id">Chain id</label>
-      <input id="cyberraise-chain-id" type="number" value="31337" min="0" />
+      <input id="cyberraise-chain-id" type="number" placeholder="31337" min="0" />
       <label for="cyberraise-clean-address">Clean address (0xClean_3, from the engagement above)</label>
       <input id="cyberraise-clean-address" type="text" size="42" />
       <label for="cyberraise-funding-source">Funding source</label>
@@ -147,8 +147,8 @@
       <input id="cyberraise-nitro-amount-hex" type="text" value="0xf4240" />
       <label for="cyberraise-nitro-channel-update-digest">Channel-update digest (bytes32, 0x-hex)</label>
       <input id="cyberraise-nitro-channel-update-digest" type="text" size="68" />
-      <label for="cyberraise-nitro-channel-update-signature">Hub delegate channel-update signature (65-byte, 0x-hex)</label>
-      <input id="cyberraise-nitro-channel-update-signature" type="text" size="132" />
+      <label for="cyberraise-nitro-channel-update-signature">Channel-update FROST GroupSignature (96-byte ABI-encoded commitmentX||commitmentY||z, 0x-hex)</label>
+      <input id="cyberraise-nitro-channel-update-signature" type="text" size="194" />
       <label for="cyberraise-nitro-execute-commitment-x">Execute GroupSignature commitment X (0x-hex)</label>
       <input id="cyberraise-nitro-execute-commitment-x" type="text" />
       <label for="cyberraise-nitro-execute-commitment-y">Execute GroupSignature commitment Y (0x-hex)</label>

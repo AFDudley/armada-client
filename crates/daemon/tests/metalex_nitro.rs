@@ -6,14 +6,16 @@
 //! JSON-RPC pattern — zero anvil contract deployment — while using REAL
 //! `armada_crypto::FrostGroup` cryptography throughout (the mock RPC
 //! stands in only for the chain transport, never for the FROST signing
-//! math). The co-signed channel update's own 65-byte signature is an
-//! OPAQUE blob (pebble arc-b15 deleted this Rust workspace's delegate
-//! ECDSA signer `DelegateKey`): `mock_rpc`'s `eth_call` answers a fixed
-//! configured `isValidSignature` result regardless of its input, so
-//! these tests never cryptographically verified the delegate's
-//! signature bytes themselves even before the cutover — only the
-//! digest-match/revert/provenance wiring this module's own doc below
-//! describes.
+//! math). The co-signed channel update's own 96-byte ABI-encoded FROST
+//! `GroupSignature` is a REAL threshold signature
+//! (`hub_custodian_abi::encode_group_signature`'s own wire shape, the
+//! exact payload Charter `HubCustodianSol.isValidSignature` decodes):
+//! `mock_rpc`'s `eth_call` answers a fixed configured
+//! `isValidSignature` result regardless of its input, so these tests
+//! never cryptographically verify that result against the real on-chain
+//! contract itself (`tests/hub_custodian_evm.rs` already does, against a
+//! live `anvil`) — only the digest-match/revert/provenance wiring this
+//! module's own doc below describes.
 //!
 //! Confirms: a funding target that was never derived via
 //! `POST /metalex/engagements` is refused before any chain read
@@ -28,7 +30,7 @@
 //! confirmed payout whose resulting `Transfer` log does not originate
 //! from the configured custodian is refused (`provenance_rejected`,
 //! `provenance_assertion_ok`'s negative half); and the full real pipeline
-//! — real delegate-signed channel update, real FROST-signed
+//! — a real FROST-signed channel update, real FROST-signed
 //! `execute(usdc, 0, transfer(target, amount), signature)` calldata
 //! (independently re-decoded, never trusted from the daemon's own
 //! self-report), and a real resulting `Transfer` log from the custodian —
@@ -137,13 +139,20 @@ fn rng_for(seed: u64) -> ChaCha20Rng {
     ChaCha20Rng::seed_from_u64(seed)
 }
 
-/// An opaque 65-byte "channel update signature" blob — never
-/// cryptographically meaningful here (`mock_rpc`'s `eth_call` answers a
-/// fixed configured result regardless of its input; see this module's
-/// own doc comment). `seed` only varies the bytes between call sites so
-/// a test never accidentally reuses another test's exact value.
-fn opaque_signature_65(seed: u8) -> [u8; 65] {
-    [seed; 65]
+/// A real 96-byte ABI-encoded FROST `GroupSignature` over `digest` — the
+/// exact wire shape the real deployed Charter `HubCustodianSol.
+/// isValidSignature` decodes (`abi.decode(signature, (GroupSignature))`).
+/// `mock_rpc`'s `eth_call` answers a fixed configured result regardless
+/// of its input (see this module's own doc comment), but `seed` still
+/// drives a genuinely distinct real FROST threshold signature per call
+/// site, never a hand-picked opaque blob.
+fn frost_channel_update_signature(digest: armada_crypto::B256, seed: u64) -> [u8; 96] {
+    let group = FrostGroup::keygen_2_of_3(&mut rng_for(seed)).expect("keygen");
+    let sig = group.sign_threshold(&[1, 2], digest, &mut rng_for(seed.wrapping_add(1))).expect("sign");
+    let encoded = hub_custodian_abi::encode_group_signature(sig);
+    let mut out = [0u8; 96];
+    out.copy_from_slice(&encoded);
+    out
 }
 
 /// `0x1626ba7e` (EIP-1271 magic value), left-aligned in its 32-byte word
@@ -190,7 +199,7 @@ fn target_not_derived_is_rejected_before_any_chain_read() {
             &format!("0x{}", "11".repeat(32)),
             1_000_000,
             &format!("0x{}", "00".repeat(32)),
-            &format!("0x{}", "00".repeat(65)),
+            &format!("0x{}", "00".repeat(96)),
             &sig,
         ),
     );
@@ -214,7 +223,7 @@ fn unconfigured_hub_custodian_is_a_502_before_any_chain_read() {
             &format!("0x{}", "11".repeat(32)),
             1_000_000,
             &format!("0x{}", "00".repeat(32)),
-            &format!("0x{}", "00".repeat(65)),
+            &format!("0x{}", "00".repeat(96)),
             &sig,
         ),
     );
@@ -247,7 +256,7 @@ fn a_channel_update_digest_that_does_not_match_the_recomputed_deposit_binding_is
             &format!("0x{}", "11".repeat(32)),
             1_000_000,
             &format!("0x{}", "ff".repeat(32)),
-            &format!("0x{}", "00".repeat(65)),
+            &format!("0x{}", "00".repeat(96)),
             &sig,
         ),
     );
@@ -270,7 +279,7 @@ fn a_reverted_hub_custodian_payout_is_refused_and_leaves_the_engagement_unfunded
     let channel_id: [u8; 32] = [0x11; 32];
     let amount = 1_000_000u64;
     let digest = deposit_binding(channel_id, U256::from(amount));
-    let channel_update_signature = opaque_signature_65(0x03);
+    let channel_update_signature = frost_channel_update_signature(digest, 3);
 
     let group = FrostGroup::keygen_2_of_3(&mut rng_for(1)).expect("keygen");
     let sig = group.sign_threshold(&[1, 2], armada_crypto::B256::ZERO, &mut rng_for(2)).expect("sign");
@@ -318,7 +327,7 @@ fn a_confirmed_payout_whose_transfer_log_does_not_originate_from_the_custodian_i
     let channel_id: [u8; 32] = [0x22; 32];
     let amount = 2_000_000u64;
     let digest = deposit_binding(channel_id, U256::from(amount));
-    let channel_update_signature = opaque_signature_65(0x04);
+    let channel_update_signature = frost_channel_update_signature(digest, 4);
 
     let group = FrostGroup::keygen_2_of_3(&mut rng_for(1)).expect("keygen");
     let sig = group.sign_threshold(&[1, 2], armada_crypto::B256::ZERO, &mut rng_for(2)).expect("sign");
@@ -360,7 +369,7 @@ fn a_real_delegate_signed_channel_update_and_frost_signed_payout_succeeds_and_pe
     let channel_id: [u8; 32] = [0x33; 32];
     let amount = 3_000_000u64;
     let digest = deposit_binding(channel_id, U256::from(amount));
-    let channel_update_signature = opaque_signature_65(0x05);
+    let channel_update_signature = frost_channel_update_signature(digest, 5);
 
     let group = FrostGroup::keygen_2_of_3(&mut rng_for(1)).expect("keygen");
     let sig = group.sign_threshold(&[1, 2], armada_crypto::B256::ZERO, &mut rng_for(2)).expect("sign");
