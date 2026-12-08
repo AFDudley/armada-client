@@ -38,10 +38,6 @@ export const HUB_CUSTODIAN_OPERATION_TYPEHASH: `0x${string}` = keccak256(
 
 /** `execute(address,uint256,bytes,(uint256,uint256,uint256))` — `cast sig` ground truth. */
 export const HUB_CUSTODIAN_EXECUTE_SELECTOR: `0x${string}` = "0x661402fa";
-/** `authorizeDelegate(address)` — `cast sig` ground truth. */
-export const HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR: `0x${string}` = "0x0cac139e";
-/** `revokeDelegate(address)` — `cast sig` ground truth. */
-export const HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR: `0x${string}` = "0xfa352c00";
 /** `rotateGroupKey(uint256,uint256)` — `cast sig` ground truth. */
 export const HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR: `0x${string}` = "0xef23921e";
 /** `operationHash(uint256,address,uint256,bytes)` — `cast sig` ground truth. */
@@ -63,8 +59,6 @@ export interface HubCustodianGroupSignature {
 // above and the real compiled `HubCustodian.artifact.json` ABI.
 const HUB_CUSTODIAN_INLINE_ABI = [
   "function execute(address target, uint256 value, bytes data, tuple(uint256 commitmentX, uint256 commitmentY, uint256 z) signature) returns (bytes)",
-  "function authorizeDelegate(address delegate)",
-  "function revokeDelegate(address delegate)",
   "function rotateGroupKey(uint256 newGroupKeyX, uint256 newGroupKeyY)",
   "function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)",
   "function operationHash(uint256 nonce, address target, uint256 value, bytes data) view returns (bytes32)",
@@ -129,16 +123,6 @@ export function decodeHubCustodianExecute(calldata: `0x${string}`): {
     data: result[2] as `0x${string}`,
     signature: { commitmentX: sig[0], commitmentY: sig[1], z: sig[2] },
   };
-}
-
-/** Calldata for `authorizeDelegate(delegate)` — `0x0cac139e`. */
-export function encodeAuthorizeDelegate(delegate: `0x${string}`): `0x${string}` {
-  return HUB_CUSTODIAN_IFACE.encodeFunctionData("authorizeDelegate", [delegate]) as `0x${string}`;
-}
-
-/** Calldata for `revokeDelegate(delegate)` — `0xfa352c00`. */
-export function encodeRevokeDelegate(delegate: `0x${string}`): `0x${string}` {
-  return HUB_CUSTODIAN_IFACE.encodeFunctionData("revokeDelegate", [delegate]) as `0x${string}`;
 }
 
 /** Calldata for `rotateGroupKey(newGroupKeyX, newGroupKeyY)` — `0xef23921e`. */

@@ -3216,7 +3216,10 @@ function runVerifyInterfaceRelayer() {
 
 // Pebble arc-1c5 (hardened real-anvil, pebble arc-a84): proves the FULL
 // multi-chain `armada-interface` relayer surface — hub
-// `GaslessShieldWrapper`/`ArmadaYieldAdapter` selectors, strict
+// `GaslessShieldWrapper` selectors (pebble arc-b15 deleted the
+// `--yield-adapter`/`ArmadaYieldAdapter` target this doc used to also
+// name: the only `BoundParams` shape this daemon decodes anywhere is the
+// strict 9-field `ArmadaNitroAdjudicator` one), strict
 // target-to-selector pairing, a genuinely multi-chain `--client-chain`
 // relay + `/fees`/`/status` chain routing, `/health`'s multi-chain
 // `chains[]`, and `GET /cctp-status/:messageHash` — against the compiled
@@ -3260,17 +3263,12 @@ function runVerifyInterfaceRelayerMultichain() {
       const GASLESS_XCHAIN_SUFFICIENT_FEE =
         "0xd34e1968000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00000000000000000000000000000000000000000000000000000002540be400000000000000000000000000000000000000000000000000000000000000000700000000000000000000000000000000000000000000000000000000000003e800000000000000000000000000000000000000000000000000000000000007d0000000000000000000000000000000000000000000000000000000000000001b1111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222200000000000000000000000000000000000000000000000000000000000002e0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00000000000000000000000000000000000000000000000000000000000186a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000135b9d6cf241d57b02fab3054d02c5c6b385fefd2ec136dafd6fc9952cacd51e00000000000000000000000000000000000000000000000000000000000013880000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000021234000000000000000000000000000000000000000000000000000000000000";
       const FEE_SHIELD_RANDOM = "1a".repeat(16);
-      const LEND_AND_SHIELD_PAYLOAD =
-        "0xf2987ad100000000000000000000000000000000000000000000000000000000000000c0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000005000000000000000000000000000000000000000000000000000000000000000600000000000000000000000000000000000000000000000000000000000000070000000000000000000000000000000000000000000000000000000000000008aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011111111111111111111111111111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000000122222222222222222222222222222222222222222222222222222222222222220000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007a690000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
-      const REDEEM_AND_SHIELD_PAYLOAD =
-        "0x7e2207590000000000000000000000000000000000000000000000000000000000000180aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000135b9d6cf241d57b02fab3054d02c5c6b385fefd2ec136dafd6fc9952cacd51e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000138800000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000005000000000000000000000000000000000000000000000000000000000000000600000000000000000000000000000000000000000000000000000000000000070000000000000000000000000000000000000000000000000000000000000008aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011111111111111111111111111111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000000122222222222222222222222222222222222222222222222222222222222222220000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007a690000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000012000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
       const TRANSACT_SUFFICIENT_FEE =
         "0x407ae1b2000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001388";
       function withSelector(data, newSelector) {
         return "0x" + newSelector.replace(/^0x/, "") + data.slice(10);
       }
       const GASLESS_WRAPPER = "0x0000000000000000000000000000000000000031";
-      const YIELD_ADAPTER = "0x0000000000000000000000000000000000000032";
       const CLIENT_CHAIN_ID = 31338;
       const CLIENT_POOL = "0x0000000000000000000000000000000000000041";
       const CLIENT_GASLESS_WRAPPER = "0x0000000000000000000000000000000000000042";
@@ -3302,8 +3300,6 @@ function runVerifyInterfaceRelayerMultichain() {
           hubRpcUrl,
           "--gasless-wrapper",
           GASLESS_WRAPPER,
-          "--yield-adapter",
-          YIELD_ADAPTER,
           "--client-chain",
           `${CLIENT_CHAIN_ID}=${clientRpcUrl}|${CLIENT_POOL}|${CLIENT_GASLESS_WRAPPER}`,
         ]);
@@ -3333,27 +3329,6 @@ function runVerifyInterfaceRelayerMultichain() {
           feeShieldRandom: FEE_SHIELD_RANDOM,
         });
         const gasless_shield_ok = gaslessResp.status === 200 && !!gaslessResp.json?.txHash;
-
-        // Hub lendAndShield + redeemAndShield via the configured
-        // ArmadaYieldAdapter.
-        const feesForLend = await (await fetch(baseUrl + "/fees")).json();
-        const lendResp = await postJson(baseUrl, "/relay", {
-          chainId: 31337,
-          to: YIELD_ADAPTER,
-          data: LEND_AND_SHIELD_PAYLOAD,
-          feesCacheId: feesForLend.cacheId,
-          idempotencyKey: "mc-lend-1",
-        });
-        const feesForRedeem = await (await fetch(baseUrl + "/fees")).json();
-        const redeemResp = await postJson(baseUrl, "/relay", {
-          chainId: 31337,
-          to: YIELD_ADAPTER,
-          data: REDEEM_AND_SHIELD_PAYLOAD,
-          feesCacheId: feesForRedeem.cacheId,
-          idempotencyKey: "mc-redeem-1",
-          feeShieldRandom: FEE_SHIELD_RANDOM,
-        });
-        const yield_adapter_ok = lendResp.status === 200 && redeemResp.status === 200;
 
         // Strict target-to-selector pairing: gaslessShield's selector is
         // INVALID_DATA on the pool, even though the pool is itself a
@@ -3441,7 +3416,6 @@ function runVerifyInterfaceRelayerMultichain() {
           fees_hub_ok &&
           fees_client_ok &&
           gasless_shield_ok &&
-          yield_adapter_ok &&
           selector_mismatch_ok &&
           client_relay_ok &&
           client_cross_chain_shield_ok &&
@@ -4587,11 +4561,15 @@ function runVerifyMetalexCyberraise() {
 // CI/gate container with no `FIXTURENET_MANIFEST`, this instead (1)
 // proves that exact live runner fails loud rather than silently falling
 // back to anvil, (2) runs `cargo test --test metalex_nitro` — REAL
-// `armada_crypto::FrostGroup`/`DelegateKey` signing against a real
-// (mocked) TCP JSON-RPC peer, zero anvil contract deployment — confirming
-// channel-update signing, HubCustodian.execute calldata,
-// `AllocationType::Shield` (`== 3`) settlement encoding, and AC-038
-// provenance, and (3) repeats the REACHABLE-without-FROST-key-material
+// `armada_crypto::FrostGroup` signing against a real (mocked) TCP
+// JSON-RPC peer, zero anvil contract deployment — the co-signed
+// channel-update signature is an opaque 65-byte blob (pebble arc-b15
+// deleted this workspace's `DelegateKey` ECDSA signer; the mocked RPC's
+// `isValidSignature` answer is fixed/configured, never cryptographically
+// checked here) — confirming channel-update digest/provenance wiring,
+// HubCustodian.execute calldata, `AllocationType::Shield` (`== 3`)
+// settlement encoding, and AC-038 provenance, and (3) repeats the
+// REACHABLE-without-FROST-key-material
 // rejection paths (no `--hub-custodian` configured, a non-derived
 // target, a channel-update digest that does not match the real
 // recomputed `deposit_binding`) live over HTTP against the COMPILED
@@ -6068,8 +6046,7 @@ const STAGE2_EIP1271_PATHS = [
   "path_05_wrong_binding_is_rejected",
   "path_06_wrong_selector_is_rejected",
   "path_07_wrong_allocation_type_is_rejected",
-  "path_08_custodian_group_key_rotation_valid_epoch_accepted",
-  "path_09_custodian_group_key_stale_epoch_is_rejected",
+  "path_08_09_no_delegate_ever_authorized_every_signature_is_rejected",
   "path_21_unknown_custodian_is_rejected",
 ];
 
@@ -6115,8 +6092,10 @@ function runVerifyStage2Channels() {
     }
 
     // (d)+(e) HubCustodian EIP-1271 valid + rotated-epoch rejection, and
-    // the full 21-path adjudicator/channel/watchtower matrix — both read
-    // off the one real `cargo test --test adjudicator_matrix` run.
+    // the full 20-path adjudicator/channel/watchtower matrix (pebble
+    // arc-b15 collapsed the historical paths 8/9 into a single
+    // FROST-only rejection test, so 21 distinct paths is now 20) — both
+    // read off the one real `cargo test --test adjudicator_matrix` run.
     const adjudicatorMatrix = spawnSync(
       "cargo",
       ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "adjudicator_matrix"],
@@ -6124,8 +6103,8 @@ function runVerifyStage2Channels() {
     );
     const adjudicatorOutput = adjudicatorMatrix.stdout ?? "";
     const passedMatch = adjudicatorOutput.match(/test result: ok\. (\d+) passed/);
-    const adjudicator_21_paths_ok =
-      adjudicatorMatrix.status === 0 && passedMatch !== null && Number(passedMatch[1]) >= 21;
+    const adjudicator_20_paths_ok =
+      adjudicatorMatrix.status === 0 && passedMatch !== null && Number(passedMatch[1]) >= 20;
     const hub_custodian_eip1271_ok =
       adjudicatorMatrix.status === 0 &&
       STAGE2_EIP1271_PATHS.every((name) => adjudicatorOutput.includes(`${name} ... ok`));
@@ -6135,7 +6114,7 @@ function runVerifyStage2Channels() {
       rust_core_unified_ok &&
       message_transport_ok &&
       hub_custodian_eip1271_ok &&
-      adjudicator_21_paths_ok;
+      adjudicator_20_paths_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -6144,7 +6123,7 @@ function runVerifyStage2Channels() {
         rust_core_unified_ok,
         message_transport_ok,
         hub_custodian_eip1271_ok,
-        adjudicator_21_paths_ok,
+        adjudicator_20_paths_ok,
       })}\n`,
     );
     process.exit(ok ? 0 : 1);
@@ -6487,8 +6466,6 @@ async function checkHubCustodianAbiParity(cwd) {
   const {
     HUB_CUSTODIAN_OPERATION_TYPEHASH,
     HUB_CUSTODIAN_EXECUTE_SELECTOR,
-    HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR,
-    HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR,
     HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR,
     HUB_CUSTODIAN_OPERATION_HASH_SELECTOR,
     EIP1271_MAGIC_VALUE,
@@ -6505,8 +6482,6 @@ async function checkHubCustodianAbiParity(cwd) {
   try {
     artifactOk =
       HUB_CUSTODIAN_EXECUTE_SELECTOR === `0x${ids["execute(address,uint256,bytes,(uint256,uint256,uint256))"]}` &&
-      HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR === `0x${ids["authorizeDelegate(address)"]}` &&
-      HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR === `0x${ids["revokeDelegate(address)"]}` &&
       HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR === `0x${ids["rotateGroupKey(uint256,uint256)"]}` &&
       HUB_CUSTODIAN_OPERATION_HASH_SELECTOR === `0x${ids["operationHash(uint256,address,uint256,bytes)"]}` &&
       EIP1271_MAGIC_VALUE === `0x${ids["isValidSignature(bytes32,bytes)"]}`;
@@ -6517,8 +6492,6 @@ async function checkHubCustodianAbiParity(cwd) {
   try {
     castOk =
       HUB_CUSTODIAN_EXECUTE_SELECTOR === castSigSelector("execute(address,uint256,bytes,(uint256,uint256,uint256))") &&
-      HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR === castSigSelector("authorizeDelegate(address)") &&
-      HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR === castSigSelector("revokeDelegate(address)") &&
       HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR === castSigSelector("rotateGroupKey(uint256,uint256)") &&
       HUB_CUSTODIAN_OPERATION_HASH_SELECTOR === castSigSelector("operationHash(uint256,address,uint256,bytes)") &&
       EIP1271_MAGIC_VALUE === castSigSelector("isValidSignature(bytes32,bytes)") &&
@@ -6632,8 +6605,9 @@ async function checkAnvilOperationHashParity(cwd) {
  * `consumer_spend_builder_ok`: `apps/consumer/dist/index.js`'s real
  * `buildConsumerSpendRequest` returns a valid non-0x ABI-encoded
  * `SpendSignRequest` for shielding, yielding (matching the real
- * `HubCustodian` `authorizeDelegate` selector and targeting the
- * `hubCustodian` address), and unshielding, given an explicit
+ * `HubCustodian` `operationHash` view selector and targeting the
+ * `hubCustodian` address — FROST-only: no delegate-authorization calldata
+ * exists anymore, pebble arc-b15), and unshielding, given an explicit
  * `contracts` (pebble arc-ef7 removed the hardcoded
  * `DEFAULT_CONSUMER_CONTRACTS` fallback — every caller supplies its own).
  */
@@ -6650,7 +6624,7 @@ async function checkConsumerSpendBuilder(cwd) {
     return false;
   }
   const { buildConsumerSpendRequest } = consumerMod;
-  const { HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR } = hubCustodianMod;
+  const { HUB_CUSTODIAN_OPERATION_HASH_SELECTOR } = hubCustodianMod;
   if (typeof buildConsumerSpendRequest !== "function") return false;
 
   const isNonPlaceholder = (req) =>
@@ -6661,7 +6635,7 @@ async function checkConsumerSpendBuilder(cwd) {
     req.data !== "0x" &&
     /^0x[0-9a-fA-F]+$/.test(req.data);
 
-  const delegateAddress = "0x5555555555555555555555555555555555555555";
+  const ownerAddress = "0x5555555555555555555555555555555555555555";
   const contracts = {
     pool: "0x1111111111111111111111111111111111111111",
     adjudicator: "0x2222222222222222222222222222222222222222",
@@ -6669,15 +6643,15 @@ async function checkConsumerSpendBuilder(cwd) {
     chainId: 31337n,
   };
   try {
-    const shieldReq = buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { delegateAddress, contracts });
-    const yieldReq = buildConsumerSpendRequest({ kind: "yielding", amount: 1_000_000n }, { delegateAddress, contracts });
-    const unshieldReq = buildConsumerSpendRequest({ kind: "unshielding", amount: 1_000_000n }, { delegateAddress, contracts });
+    const shieldReq = buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { ownerAddress, contracts });
+    const yieldReq = buildConsumerSpendRequest({ kind: "yielding", amount: 1_000_000n }, { ownerAddress, contracts });
+    const unshieldReq = buildConsumerSpendRequest({ kind: "unshielding", amount: 1_000_000n }, { ownerAddress, contracts });
 
     const addressesDistinct =
       shieldReq.to !== yieldReq.to && yieldReq.to !== unshieldReq.to && shieldReq.to !== unshieldReq.to;
     const yieldOk =
       yieldReq.to.toLowerCase() === contracts.hubCustodian.toLowerCase() &&
-      yieldReq.data.startsWith(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR);
+      yieldReq.data.startsWith(HUB_CUSTODIAN_OPERATION_HASH_SELECTOR);
 
     return (
       isNonPlaceholder(shieldReq) &&
@@ -6765,9 +6739,9 @@ async function checkMissingContractsRejected(cwd) {
   const { buildConsumerSpendRequest } = consumerMod;
   if (typeof buildConsumerSpendRequest !== "function") return false;
 
-  const delegateAddress = "0x6666666666666666666666666666666666666666";
+  const ownerAddress = "0x6666666666666666666666666666666666666666";
   try {
-    buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { delegateAddress });
+    buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { ownerAddress });
     return false;
   } catch {
     return true;
@@ -6887,11 +6861,6 @@ async function rpcCall(rpcUrl, method, params) {
   return json.result;
 }
 
-async function evmAdvanceTime(rpcUrl, seconds) {
-  await rpcCall(rpcUrl, "evm_increaseTime", [seconds]);
-  await rpcCall(rpcUrl, "evm_mine", []);
-}
-
 // Mirrors `crates/daemon/src/hub_custodian_rpc.rs::GAS_LIMIT_HEX` — a
 // fixed, generous gas limit so a real `eth_sendTransaction` against these
 // oracles' tiny deployed contracts never needs its own `eth_estimateGas`
@@ -6974,14 +6943,6 @@ function castCall(rpcUrl, address, sig, callArgs) {
   return r.stdout.trim().split(/\s+/)[0];
 }
 
-function castWalletSignNoHash(hashHex, privateKeyHex) {
-  const r = spawnSync("cast", ["wallet", "sign", "--no-hash", hashHex, "--private-key", privateKeyHex], {
-    encoding: "utf8",
-  });
-  if (r.status !== 0) throw new Error(`cast wallet sign failed: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
 /** Spawns the real `armada-daemon` binary with `--evm-rpc-url`/`--hub-custodian` wired, resolving once it prints its real `BOUND_ADDR` line (same pattern as `spawnStage0Daemon`). */
 function spawnHubCustodianDaemon(cwd, dbPath, evmRpcUrl, hubCustodian) {
   return new Promise((resolve, reject) => {
@@ -7045,14 +7006,12 @@ const HUB_CUSTODIAN_EVM_TEST_NAMES = [
   "replayed_signature_is_rejected",
   "signature_for_a_different_custodian_is_rejected",
   "signature_from_the_wrong_frost_group_is_rejected",
-  "authorize_delegate_requires_execute_not_a_direct_call",
-  "authorized_delegate_eip1271_signature_is_accepted_and_a_stranger_is_rejected",
-  "revoke_delegate_schedules_revocation_honored_after_the_delay",
+  "is_valid_signature_rejects_every_signature_with_no_authorized_delegate",
   "rotate_group_key_retires_the_old_frost_key_and_accepts_the_new_one",
   "eth_get_logs_decodes_real_executed_and_group_key_rotated_events",
   "hub_custodian_routes_are_404_when_not_configured",
   "hub_custodian_status_route_reports_the_real_deployed_contract",
-  "hub_custodian_execute_and_verify_delegate_routes_drive_the_real_contract",
+  "hub_custodian_execute_and_verify_routes_drive_the_real_contract",
 ];
 
 function runVerifyHubCustodianEvm() {
@@ -7081,7 +7040,7 @@ function runVerifyHubCustodianEvm() {
     const adjudicatorOk =
       adjudicatorMatrixTest.status === 0 &&
       adjudicatorPassedMatch !== null &&
-      Number(adjudicatorPassedMatch[1]) >= 21 &&
+      Number(adjudicatorPassedMatch[1]) >= 20 &&
       STAGE2_EIP1271_PATHS.every((name) => adjudicatorOutput.includes(`${name} ... ok`));
 
     const frost_onchain_execute_ok = hubCustodianEvmOk && adjudicatorOk;
@@ -7094,7 +7053,7 @@ function runVerifyHubCustodianEvm() {
     );
     const fixture_built_ok = fixtureBuild.status === 0;
 
-    let delegate_eip1271_revocation_ok = false;
+    let no_delegate_ever_valid_ok = false;
     let group_key_rotation_ok = false;
     let cast_independent_verify_ok = false;
 
@@ -7117,76 +7076,41 @@ function runVerifyHubCustodianEvm() {
 
         daemon = await spawnHubCustodianDaemon(cwd, join(workDir, "hub-custodian.sqlite3"), anvil.rpcUrl, fixture.custodian);
 
-        // --- authorizeDelegate via real HTTP, nonce 0 -> 1 ---
-        const authorizeExec = await postJson(daemon.baseUrl, "/hub-custodian/execute", {
-          from_hex: fixture.deployer,
-          target_hex: fixture.custodian,
-          value_hex: "0x0",
-          data_hex: fixture.authorize.data_hex,
-          signature_commitment_x_hex: fixture.authorize.commitment_x_hex,
-          signature_commitment_y_hex: fixture.authorize.commitment_y_hex,
-          signature_z_hex: fixture.authorize.z_hex,
-        });
-        const authorizeOk = authorizeExec.status === 200 && authorizeExec.json?.status === true;
-
-        const castActiveAfterAuthorize = castCall(anvil.rpcUrl, fixture.custodian, "isActiveDelegate(address)(bool)", [fixture.delegate_address]);
-        const castNonceAfterAuthorize = castCall(anvil.rpcUrl, fixture.custodian, "nonce()(uint256)", []);
-
-        const approvalHash = `0x${"11".repeat(32)}`;
-        const delegateSig = castWalletSignNoHash(approvalHash, fixture.delegate_private_key_hex);
-        const verifyAfterAuthorize = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
+        // --- FROST-only enforcement (pebble arc-b15): with no delegate
+        // ever authorized anywhere in this workspace, a well-formed
+        // signature is rejected exactly like a malformed one, never
+        // silently accepted — mirrors
+        // `hub_custodian_evm.rs::is_valid_signature_rejects_every_signature_with_no_authorized_delegate`.
+        const approvalHash = `0x${"42".repeat(32)}`;
+        const wellFormedSig = `0x${"ab".repeat(65)}`;
+        const verifyWellFormed = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
           hash_hex: approvalHash,
-          signature_hex: delegateSig,
+          signature_hex: wellFormedSig,
         });
-        const verifyAfterAuthorizeOk =
-          verifyAfterAuthorize.status === 200 &&
-          verifyAfterAuthorize.json?.valid === true &&
-          verifyAfterAuthorize.json?.magic_hex === "0x1626ba7e";
-        const castIsValidAfterAuthorize = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, delegateSig]);
+        const verifyWellFormedOk =
+          verifyWellFormed.status === 200 &&
+          verifyWellFormed.json?.valid === false &&
+          verifyWellFormed.json?.magic_hex === "0xffffffff";
+        const castIsValidWellFormed = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, wellFormedSig]);
 
-        // --- revokeDelegate via real HTTP, nonce 1 -> 2 ---
-        const revokeExec = await postJson(daemon.baseUrl, "/hub-custodian/execute", {
-          from_hex: fixture.deployer,
-          target_hex: fixture.custodian,
-          value_hex: "0x0",
-          data_hex: fixture.revoke.data_hex,
-          signature_commitment_x_hex: fixture.revoke.commitment_x_hex,
-          signature_commitment_y_hex: fixture.revoke.commitment_y_hex,
-          signature_z_hex: fixture.revoke.z_hex,
-        });
-        const revokeOk = revokeExec.status === 200 && revokeExec.json?.status === true;
-        const scheduledEvent = (revokeExec.json?.events ?? []).find((e) => e.kind === "DelegateRevocationScheduled");
-
-        await evmAdvanceTime(anvil.rpcUrl, fixture.revocation_delay - 1);
-        const verifyStillValid = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
+        const malformedSig = "0xdeadbeef";
+        const verifyMalformed = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
           hash_hex: approvalHash,
-          signature_hex: delegateSig,
+          signature_hex: malformedSig,
         });
-        const verifyStillValidOk = verifyStillValid.status === 200 && verifyStillValid.json?.valid === true;
+        const verifyMalformedOk =
+          verifyMalformed.status === 200 &&
+          verifyMalformed.json?.valid === false &&
+          verifyMalformed.json?.magic_hex === "0xffffffff";
+        const castIsValidMalformed = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, malformedSig]);
 
-        await evmAdvanceTime(anvil.rpcUrl, 2);
-        const verifyAfterRevocation = await postJson(daemon.baseUrl, "/hub-custodian/verify-delegate", {
-          hash_hex: approvalHash,
-          signature_hex: delegateSig,
-        });
-        const verifyAfterRevocationOk =
-          verifyAfterRevocation.status === 200 &&
-          verifyAfterRevocation.json?.valid === false &&
-          verifyAfterRevocation.json?.magic_hex === "0xffffffff";
-        const castIsValidAfterRevocation = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, delegateSig]);
+        no_delegate_ever_valid_ok =
+          verifyWellFormedOk &&
+          castIsValidWellFormed === "0xffffffff" &&
+          verifyMalformedOk &&
+          castIsValidMalformed === "0xffffffff";
 
-        delegate_eip1271_revocation_ok =
-          authorizeOk &&
-          castActiveAfterAuthorize === "true" &&
-          verifyAfterAuthorizeOk &&
-          castIsValidAfterAuthorize === "0x1626ba7e" &&
-          revokeOk &&
-          scheduledEvent !== undefined &&
-          verifyStillValidOk &&
-          verifyAfterRevocationOk &&
-          castIsValidAfterRevocation === "0xffffffff";
-
-        // --- rotateGroupKey via real HTTP, nonce 2 -> 3 ---
+        // --- rotateGroupKey via real HTTP, nonce 0 -> 1 ---
         const rotateExec = await postJson(daemon.baseUrl, "/hub-custodian/execute", {
           from_hex: fixture.deployer,
           target_hex: fixture.custodian,
@@ -7211,13 +7135,11 @@ function runVerifyHubCustodianEvm() {
           BigInt(castGroupKeyY) === BigInt(fixture.group2_key_y_hex);
 
         cast_independent_verify_ok =
-          castActiveAfterAuthorize === "true" &&
-          Number(castNonceAfterAuthorize) === 1 &&
-          castIsValidAfterAuthorize === "0x1626ba7e" &&
-          castIsValidAfterRevocation === "0xffffffff" &&
+          castIsValidWellFormed === "0xffffffff" &&
+          castIsValidMalformed === "0xffffffff" &&
           BigInt(castGroupKeyX) === BigInt(fixture.group2_key_x_hex) &&
           BigInt(castGroupKeyY) === BigInt(fixture.group2_key_y_hex) &&
-          Number(castNonceFinal) === 3;
+          Number(castNonceFinal) === 1;
       } catch (e) {
         process.stderr.write(`[verify-hub-custodian-evm] ${String(e)}\n`);
       } finally {
@@ -7230,7 +7152,7 @@ function runVerifyHubCustodianEvm() {
     const ok =
       fake_custodian_deleted_ok &&
       frost_onchain_execute_ok &&
-      delegate_eip1271_revocation_ok &&
+      no_delegate_ever_valid_ok &&
       group_key_rotation_ok &&
       cast_independent_verify_ok;
 
@@ -7238,7 +7160,7 @@ function runVerifyHubCustodianEvm() {
       `${JSON.stringify({
         ok,
         frost_onchain_execute_ok,
-        delegate_eip1271_revocation_ok,
+        no_delegate_ever_valid_ok,
         group_key_rotation_ok,
         cast_independent_verify_ok,
         fake_custodian_deleted_ok,

@@ -141,7 +141,7 @@ async function createWalletCustody(): Promise<CustodyProvider> {
 export default function App() {
   const [onboarding, setOnboarding] = useState<OnboardingState>(INITIAL_ONBOARDING_STATE);
   const [custody, setCustody] = useState<CustodyProvider | undefined>(undefined);
-  const [delegateAddress, setDelegateAddress] = useState<`0x${string}` | undefined>(undefined);
+  const [ownerAddress, setOwnerAddress] = useState<`0x${string}` | undefined>(undefined);
   const [workflow, setWorkflow] = useState<WorkflowState>(INITIAL_WORKFLOW_STATE);
   const [panel, setPanel] = useState<ActivePanel>("none");
   const [amountText, setAmountText] = useState("");
@@ -151,7 +151,7 @@ export default function App() {
     const provider = await createWalletCustody();
     const walletId = await provider.getEvmAddress();
     setCustody(provider);
-    setDelegateAddress(walletId as `0x${string}`);
+    setOwnerAddress(walletId as `0x${string}`);
     setOnboarding((state) => transitionOnboarding(state, { type: "wallet-created", walletId }));
   }
 
@@ -165,26 +165,26 @@ export default function App() {
   }
 
   async function onConfirmShield(): Promise<void> {
-    if (!custody || !delegateAddress) return;
+    if (!custody || !ownerAddress) return;
     const amount = usdcMicros(BigInt(Math.round(Number.parseFloat(amountText || "0") * 1_000_000)));
     const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-shield", amount }, (state) =>
-      buildConsumerSpendRequest(state, { delegateAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
+      buildConsumerSpendRequest(state, { ownerAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
     );
     setWorkflow(next);
   }
 
   async function onConfirmYield(): Promise<void> {
-    if (!custody || !delegateAddress) return;
+    if (!custody || !ownerAddress) return;
     const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-yield" }, (state) =>
-      buildConsumerSpendRequest(state, { delegateAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
+      buildConsumerSpendRequest(state, { ownerAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
     );
     setWorkflow(next);
   }
 
   async function onConfirmUnshield(): Promise<void> {
-    if (!custody || !delegateAddress) return;
+    if (!custody || !ownerAddress) return;
     const next = await dispatchWorkflowEvent(custody, workflow, { type: "start-unshield" }, (state) =>
-      buildConsumerSpendRequest(state, { delegateAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
+      buildConsumerSpendRequest(state, { ownerAddress, contracts: CONSUMER_DEPLOYMENT_CONTRACTS })
     );
     setWorkflow(next);
   }

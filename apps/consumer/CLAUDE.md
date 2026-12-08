@@ -24,16 +24,22 @@ dependency, `app.json` sets `expo.android.allowBackup = false` (AC-018).
   arc-016): the real, non-placeholder `SpendSignRequest` builder for the
   shield/yield/unshield flows, replacing `App.tsx`'s deleted dummy
   `buildSpendRequest` stub (`{ to: "0x...0001", data: "0x" }`). Shielding
-  targets `ctx.contracts.pool`, yielding targets `.hubCustodian` with real
-  `encodeAuthorizeDelegate` calldata (`packages/contracts/src/
-  hub-custodian.ts`), unshielding targets `.adjudicator` — every flow
-  returns real non-0x ABI-encoded calldata, never the dummy placeholder.
-  `ConsumerSpendContext.contracts` is required (pebble arc-ef7 removed the
-  hardcoded `DEFAULT_CONSUMER_CONTRACTS` fallback): a caller that omits
-  deployment addresses gets a thrown error, never a silent default. Also
-  exports `describeHubCustodianOperation(ctx)` (the Yield flow's
-  `hubCustodianOperationHash` + calldata pair), which fails closed the
-  same way. Hermes-safe: imports only
+  targets `ctx.contracts.pool`, unshielding targets `.adjudicator` — both
+  return real non-0x ABI-encoded calldata, never the dummy placeholder.
+  Yielding targets `.hubCustodian` with the real, non-deleted
+  `operationHash(nonce,target,value,data)` view selector
+  (`HUB_CUSTODIAN_OPERATION_HASH_SELECTOR`,
+  `packages/contracts/src/hub-custodian.ts`): pebble arc-b15 deleted the
+  `authorizeDelegate` self-registration call this flow used to build
+  (HubCustodian authorization is FROST-only now — `execute`/
+  `rotateGroupKey` both require a real FROST `GroupSignature` this
+  single-device wallet can never produce), so Yield's remaining real
+  HubCustodian interaction is this view-only operationHash read over the
+  wallet's own address and its real deposit-binding hash, never a
+  fabricated signature. `ConsumerSpendContext.contracts` is required
+  (pebble arc-ef7 removed the hardcoded `DEFAULT_CONSUMER_CONTRACTS`
+  fallback): a caller that omits deployment addresses gets a thrown
+  error, never a silent default. Hermes-safe: imports only
   `../../../packages/contracts/dist/hub-custodian.js` (never `dist/
   index.js`/`encoders.js`, both `node:fs`-backed through `abi.ts`), the
   frozen custody/ui types, and `ethers`.
@@ -42,7 +48,7 @@ dependency, `app.json` sets `expo.android.allowBackup = false` (AC-018).
   `usdcMicros`, and `buildConsumerSpendRequest`. Renders every onboarding
   and shield/yield/unshield label
   `e2e/maestro/consumer-shield-yield-unshield.yaml` drives. Stores the
-  wallet's real EVM address as `delegateAddress` on wallet creation and
+  wallet's real EVM address as `ownerAddress` on wallet creation and
   passes it, plus this file's own `CONSUMER_DEPLOYMENT_CONTRACTS` (the
   real local anvil deployment addresses, explicit here rather than a
   default inside the builder), to `buildConsumerSpendRequest` for every

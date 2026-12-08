@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { InMemorySqlExecutor } from "../../../packages/core/dist/index.js";
 import { MpcQuorumCustody, type CustodyProvider } from "../../../packages/custody/dist/index.js";
 import { INITIAL_WORKFLOW_STATE, usdcMicros } from "../../../packages/ui/dist/index.js";
-import { HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR } from "../../../packages/contracts/dist/hub-custodian.js";
+import { HUB_CUSTODIAN_OPERATION_HASH_SELECTOR } from "../../../packages/contracts/dist/hub-custodian.js";
 import {
   buildConsumerSpendRequest,
   createMobileBackup,
@@ -92,7 +92,7 @@ describe("screen-controller (shield/yield/unshield wired to custody)", () => {
 });
 
 describe("buildConsumerSpendRequest (pebble arc-016 — real HubCustodian/pool/adjudicator calldata)", () => {
-  const delegateAddress = "0x1234567890123456789012345678901234567890" as const;
+  const ownerAddress = "0x1234567890123456789012345678901234567890" as const;
   const contracts = {
     pool: "0x1111111111111111111111111111111111111111",
     adjudicator: "0x2222222222222222222222222222222222222222",
@@ -102,43 +102,43 @@ describe("buildConsumerSpendRequest (pebble arc-016 — real HubCustodian/pool/a
 
   it("shielding targets the pool with real non-0x ABI-encoded calldata", () => {
     const state = { kind: "shielding", amount: usdcMicros(1_000_000n) } as const;
-    const req = buildConsumerSpendRequest(state, { delegateAddress, contracts });
+    const req = buildConsumerSpendRequest(state, { ownerAddress, contracts });
     assert.notEqual(req.to, "0x0000000000000000000000000000000000000001");
     assert.notEqual(req.data, "0x");
     assert.match(req.data, /^0x[0-9a-f]+$/);
   });
 
-  it("yielding targets hubCustodian with real HubCustodian authorizeDelegate calldata", () => {
+  it("yielding targets hubCustodian with the real HubCustodian operationHash selector (FROST-only: no delegate-authorization calldata exists anymore)", () => {
     const state = { kind: "yielding", amount: usdcMicros(1_000_000n) } as const;
-    const req = buildConsumerSpendRequest(state, { delegateAddress, contracts });
+    const req = buildConsumerSpendRequest(state, { ownerAddress, contracts });
     assert.notEqual(req.to, "0x0000000000000000000000000000000000000001");
     assert.notEqual(req.data, "0x");
-    assert.ok(req.data.startsWith(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR));
+    assert.ok(req.data.startsWith(HUB_CUSTODIAN_OPERATION_HASH_SELECTOR));
   });
 
   it("unshielding targets the adjudicator with real non-0x ABI-encoded calldata", () => {
     const state = { kind: "unshielding", amount: usdcMicros(500_000n) } as const;
-    const req = buildConsumerSpendRequest(state, { delegateAddress, contracts });
+    const req = buildConsumerSpendRequest(state, { ownerAddress, contracts });
     assert.notEqual(req.to, "0x0000000000000000000000000000000000000001");
     assert.notEqual(req.data, "0x");
     assert.match(req.data, /^0x[0-9a-f]+$/);
   });
 
   it("the three flows target three distinct real contract addresses", () => {
-    const shield = buildConsumerSpendRequest({ kind: "shielding", amount: usdcMicros(1n) } as const, { delegateAddress, contracts });
-    const yield_ = buildConsumerSpendRequest({ kind: "yielding", amount: usdcMicros(1n) } as const, { delegateAddress, contracts });
-    const unshield = buildConsumerSpendRequest({ kind: "unshielding", amount: usdcMicros(1n) } as const, { delegateAddress, contracts });
+    const shield = buildConsumerSpendRequest({ kind: "shielding", amount: usdcMicros(1n) } as const, { ownerAddress, contracts });
+    const yield_ = buildConsumerSpendRequest({ kind: "yielding", amount: usdcMicros(1n) } as const, { ownerAddress, contracts });
+    const unshield = buildConsumerSpendRequest({ kind: "unshielding", amount: usdcMicros(1n) } as const, { ownerAddress, contracts });
     assert.notEqual(shield.to, yield_.to);
     assert.notEqual(yield_.to, unshield.to);
     assert.notEqual(shield.to, unshield.to);
   });
 
   it("throws for a workflow state that needs no signature, rather than returning a dummy request", () => {
-    assert.throws(() => buildConsumerSpendRequest(INITIAL_WORKFLOW_STATE, { delegateAddress, contracts }));
+    assert.throws(() => buildConsumerSpendRequest(INITIAL_WORKFLOW_STATE, { ownerAddress, contracts }));
   });
 
   it("fails closed (throws) when ctx.contracts is omitted, rather than falling back to a hardcoded default (pebble arc-ef7)", () => {
     const state = { kind: "shielding", amount: usdcMicros(1_000_000n) } as const;
-    assert.throws(() => buildConsumerSpendRequest(state, { delegateAddress } as never));
+    assert.throws(() => buildConsumerSpendRequest(state, { ownerAddress } as never));
   });
 });

@@ -16,16 +16,12 @@ import {
   hubCustodianBytecode,
   HUB_CUSTODIAN_OPERATION_TYPEHASH,
   HUB_CUSTODIAN_EXECUTE_SELECTOR,
-  HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR,
-  HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR,
   HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR,
   HUB_CUSTODIAN_OPERATION_HASH_SELECTOR,
   EIP1271_MAGIC_VALUE,
   hubCustodianOperationHash,
   encodeHubCustodianExecute,
   decodeHubCustodianExecute,
-  encodeAuthorizeDelegate,
-  encodeRevokeDelegate,
   encodeRotateGroupKey,
   encodeIsValidSignature,
   encodeDepositBinding,
@@ -260,8 +256,6 @@ describe("HubCustodian (pebble arc-016)", () => {
     };
     const ids = artifact.methodIdentifiers;
     assert.equal(HUB_CUSTODIAN_EXECUTE_SELECTOR, `0x${ids["execute(address,uint256,bytes,(uint256,uint256,uint256))"]}`);
-    assert.equal(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR, `0x${ids["authorizeDelegate(address)"]}`);
-    assert.equal(HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR, `0x${ids["revokeDelegate(address)"]}`);
     assert.equal(HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR, `0x${ids["rotateGroupKey(uint256,uint256)"]}`);
     assert.equal(HUB_CUSTODIAN_OPERATION_HASH_SELECTOR, `0x${ids["operationHash(uint256,address,uint256,bytes)"]}`);
     assert.equal(EIP1271_MAGIC_VALUE, `0x${ids["isValidSignature(bytes32,bytes)"]}`);
@@ -311,10 +305,7 @@ describe("HubCustodian (pebble arc-016)", () => {
     assert.throws(() => decodeHubCustodianExecute(`0x12${"00".repeat(100)}` as `0x${string}`));
   });
 
-  it("encodeAuthorizeDelegate / encodeRevokeDelegate / encodeRotateGroupKey / encodeIsValidSignature each start with their real selector", () => {
-    const addr = "0x3333333333333333333333333333333333333333" as const;
-    assert.ok(encodeAuthorizeDelegate(addr).startsWith(HUB_CUSTODIAN_AUTHORIZE_DELEGATE_SELECTOR));
-    assert.ok(encodeRevokeDelegate(addr).startsWith(HUB_CUSTODIAN_REVOKE_DELEGATE_SELECTOR));
+  it("encodeRotateGroupKey / encodeIsValidSignature each start with their real selector", () => {
     assert.ok(encodeRotateGroupKey(1n, 2n).startsWith(HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR));
     assert.ok(encodeIsValidSignature(`0x${"11".repeat(32)}`, "0xaa").startsWith(EIP1271_MAGIC_VALUE));
   });

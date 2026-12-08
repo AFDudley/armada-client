@@ -17,17 +17,20 @@ Strict-TS ESM package over the exported armada-nitro ABIs (see `abi/SOURCE.json`
   fragments rather than `abi.ts`'s `node:fs`-backed loader), so a Hermes
   bundle (`apps/consumer/src/spend-requests.ts`) can import it directly:
   - `HUB_CUSTODIAN_OPERATION_TYPEHASH`, the pinned selector constants
-    (`HUB_CUSTODIAN_EXECUTE_SELECTOR`, `..._AUTHORIZE_DELEGATE_SELECTOR`,
-    `..._REVOKE_DELEGATE_SELECTOR`, `..._ROTATE_GROUP_KEY_SELECTOR`,
-    `..._OPERATION_HASH_SELECTOR`), and `EIP1271_MAGIC_VALUE`.
+    (`HUB_CUSTODIAN_EXECUTE_SELECTOR`, `..._ROTATE_GROUP_KEY_SELECTOR`,
+    `..._OPERATION_HASH_SELECTOR`), and `EIP1271_MAGIC_VALUE`. Pebble
+    arc-b15 atomically deleted `encodeAuthorizeDelegate`/
+    `encodeRevokeDelegate` and their selector constants along with every
+    other delegate-management encoder: HubCustodian authorization here is
+    FROST-only.
   - `hubCustodianOperationHash(chainId, custodian, nonce, target, value, data)` —
     matches `HubCustodian.sol` and `crates/armada-crypto/src/hub_custodian.rs`
     byte-for-byte.
   - `encodeHubCustodianExecute`/`decodeHubCustodianExecute`,
-    `encodeAuthorizeDelegate`, `encodeRevokeDelegate`, `encodeRotateGroupKey`,
-    `encodeIsValidSignature`, and the pure `encodeDepositBinding(channelId,
-    expectedHeld)` (the same formula as `encoders.ts`'s `depositBinding`,
-    duplicated here because that file reaches `node:fs` through `abi.ts`).
+    `encodeRotateGroupKey`, `encodeIsValidSignature`, and the pure
+    `encodeDepositBinding(channelId, expectedHeld)` (the same formula as
+    `encoders.ts`'s `depositBinding`, duplicated here because that file
+    reaches `node:fs` through `abi.ts`).
 - `abi.ts` also exports `hubCustodianBytecode` (HubCustodian creation
   bytecode, from `abi/HubCustodian.artifact.json`'s `bytecode.object`).
 
