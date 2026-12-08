@@ -1,0 +1,43 @@
+{
+  "network": {
+    "name": "fixturenet",
+    "chainId": 1337,
+    "rpcUrl": "http://armada-fixturenet-geth:8545",
+    "hostRpcUrl": "http://127.0.0.1:8545"
+  },
+  "armada": {
+    "pool": "0x0000000000000000000000000000000000001001",
+    "usdc": "0x0000000000000000000000000000000000001002",
+    "poseidonT3": "0x0000000000000000000000000000000000001003",
+    "poseidonT4": "0x0000000000000000000000000000000000001004",
+    "deployBlock": 1200,
+    "artifactsBaseUrl": "https://circuits.knowable.run/v0.1.0-dev"
+  },
+  "armadaSol": {
+    "pool": "0x0000000000000000000000000000000000002001",
+    "deployBlock": 1250,
+    "feeAdmin": "0x0000000000000000000000000000000000002002",
+    "treasury": "0x0000000000000000000000000000000000002003",
+    "maxBatch": 8,
+    "poseidonT3": "0x0000000000000000000000000000000000001003",
+    "poseidonT4": "0x0000000000000000000000000000000000001004",
+    "monorepoCommit": "abc123def456"
+  },
+  "armadaNitro": {
+    "adjudicator": "0x0000000000000000000000000000000000003001",
+    "consensusApp": "0x0000000000000000000000000000000000003002",
+    "hubCustodian": "0x0000000000000000000000000000000000003003",
+    "groupKeyFile": "group-pubkey.json",
+    "groupKeyX": "0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179",
+    "groupKeyY": "0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b"
+  },
+  "assets": {
+    "weth": "0x0000000000000000000000000000000000004001",
+    "wstETH": "0x0000000000000000000000000000000000004002",
+    "waUSDC": "0x0000000000000000000000000000000000004003"
+  },
+  "testAccounts": [
+    { "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", "privateKeyFile": "data/test-account-1.key" },
+    { "address": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "privateKeyFile": "data/test-account-2.key" }
+  ]
+}
