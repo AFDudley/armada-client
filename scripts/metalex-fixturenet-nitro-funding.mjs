@@ -43,7 +43,7 @@
 // full accepted gasless-shield-return path either.
 
 import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 
@@ -55,10 +55,14 @@ function failLoud(reason) {
 function readManifest() {
   const manifestPath = process.env.FIXTURENET_MANIFEST;
   if (manifestPath === undefined || manifestPath === "") {
-    failLoud("FIXTURENET_MANIFEST is unset — this script refuses to fall back to a local anvil deployment (supersedes pebble arc-034)");
+    failLoud(
+      "FIXTURENET_MANIFEST is unset — this script refuses to fall back to a local anvil deployment (supersedes pebble arc-034)",
+    );
   }
   if (!existsSync(manifestPath)) {
-    failLoud(`FIXTURENET_MANIFEST names a path that does not exist: ${manifestPath}`);
+    failLoud(
+      `FIXTURENET_MANIFEST names a path that does not exist: ${manifestPath}`,
+    );
   }
   let manifest;
   try {
@@ -67,19 +71,30 @@ function readManifest() {
     failLoud(`FIXTURENET_MANIFEST is not valid JSON: ${String(e)}`);
   }
   const hubCustodian = manifest?.armadaNitro?.hubCustodian;
-  if (hubCustodian === undefined || hubCustodian === null || hubCustodian === "") {
-    failLoud("manifest.armadaNitro.hubCustodian is missing — zero anvil fallback, this script refuses to proceed without a real deployed HubCustodian");
+  if (
+    hubCustodian === undefined ||
+    hubCustodian === null ||
+    hubCustodian === ""
+  ) {
+    failLoud(
+      "manifest.armadaNitro.hubCustodian is missing — zero anvil fallback, this script refuses to proceed without a real deployed HubCustodian",
+    );
   }
   const adjudicator = manifest?.armadaNitro?.adjudicator;
   if (adjudicator === undefined || adjudicator === null || adjudicator === "") {
-    failLoud("manifest.armadaNitro.adjudicator is missing — zero anvil fallback, this script refuses to proceed without a real deployed ArmadaNitroAdjudicator");
+    failLoud(
+      "manifest.armadaNitro.adjudicator is missing — zero anvil fallback, this script refuses to proceed without a real deployed ArmadaNitroAdjudicator",
+    );
   }
   const usdc = manifest?.armada?.usdc;
   if (usdc === undefined || usdc === null || usdc === "") {
-    failLoud("manifest.armada.usdc is missing — zero anvil fallback, this script refuses to proceed without a real deployed USDC token");
+    failLoud(
+      "manifest.armada.usdc is missing — zero anvil fallback, this script refuses to proceed without a real deployed USDC token",
+    );
   }
   const rpcUrl = manifest?.network?.hostRpcUrl ?? manifest?.network?.rpcUrl;
-  if (rpcUrl === undefined) failLoud("manifest.network.hostRpcUrl/rpcUrl is missing");
+  if (rpcUrl === undefined)
+    failLoud("manifest.network.hostRpcUrl/rpcUrl is missing");
   const chainId = manifest?.network?.chainId;
   if (chainId === undefined) failLoud("manifest.network.chainId is missing");
   return { hubCustodian, adjudicator, usdc, rpcUrl, chainId };
@@ -90,17 +105,29 @@ function postJson(baseUrl, path, body) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-  }).then(async (res) => ({ status: res.status, json: await res.json().catch(() => null) }));
+  }).then(async (res) => ({
+    status: res.status,
+    json: await res.json().catch(() => null),
+  }));
 }
 
 function getJson(baseUrl, path) {
-  return fetch(`${baseUrl}${path}`).then(async (res) => ({ status: res.status, json: await res.json().catch(() => null) }));
+  return fetch(`${baseUrl}${path}`).then(async (res) => ({
+    status: res.status,
+    json: await res.json().catch(() => null),
+  }));
 }
 
 function spawnDaemonArgs(cwd, args) {
   return new Promise((resolve, reject) => {
-    const bin = process.platform === "win32" ? "target\\debug\\armada-daemon.exe" : "target/debug/armada-daemon";
-    const child = spawn(join(cwd, bin), args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const bin =
+      process.platform === "win32"
+        ? "target\\debug\\armada-daemon.exe"
+        : "target/debug/armada-daemon";
+    const child = spawn(join(cwd, bin), args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let buf = "";
     let settled = false;
     const timer = setTimeout(() => {
@@ -156,7 +183,9 @@ async function main() {
   const build = spawnSync("cargo", ["build"], { cwd });
   if (build.status !== 0) failLoud("cargo build failed");
 
-  const workDir = mkdtempSync(join(tmpdir(), "metalex-fixturenet-nitro-funding-"));
+  const workDir = mkdtempSync(
+    join(tmpdir(), "metalex-fixturenet-nitro-funding-"),
+  );
   let daemon = null;
   try {
     daemon = await spawnDaemonArgs(cwd, [
@@ -179,12 +208,13 @@ async function main() {
 
     // `hub_custodian_wired_to_real_custodian_ok`: the REAL, EXISTING
     // `GET /hub-custodian/status` route reads `nonce()`/`groupKeyX()`/
-    // `groupKeyY()`/`revocationDelay()` live off the manifest's named
+    // `groupKeyY()` live off the manifest's named
     // `armadaNitro.hubCustodian` — confirming it is a genuine deployed
     // contract this daemon's AC-038 provenance scanner can actually
     // observe `eth_getLogs` against, never a placeholder address.
     const status = await getJson(baseUrl, "/hub-custodian/status");
-    const hub_custodian_wired_to_real_custodian_ok = status.status === 200 && typeof status.json?.nonce_hex === "string";
+    const hub_custodian_wired_to_real_custodian_ok =
+      status.status === 200 && typeof status.json?.nonce_hex === "string";
 
     // `target_not_derived_rejected_ok`: an address this daemon never
     // issued via `POST /metalex/engagements` is refused before any chain
@@ -200,7 +230,9 @@ async function main() {
       execute_signature_commitment_y_hex: "0x1",
       execute_signature_z_hex: "0x1",
     });
-    const target_not_derived_rejected_ok = foreignResp.status === 422 && foreignResp.json?.rejection === "target_not_derived";
+    const target_not_derived_rejected_ok =
+      foreignResp.status === 422 &&
+      foreignResp.json?.rejection === "target_not_derived";
 
     // `channel_update_wrong_binding_rejected_ok`: a REAL derived
     // engagement, but a claimed channel-update digest that does not match
@@ -217,19 +249,24 @@ async function main() {
       failLoud(`engagement creation failed: ${JSON.stringify(engagement)}`);
     }
     const cleanAddress = engagement.json.address;
-    const wrongBindingResp = await postJson(baseUrl, "/metalex/fund-from-nitro", {
-      chain_id: chainId,
-      target_address: cleanAddress,
-      channel_id_hex: `0x${"22".repeat(32)}`,
-      amount_hex: "0xf4240",
-      channel_update_digest_hex: `0x${"ff".repeat(32)}`,
-      channel_update_signature_hex: `0x${"00".repeat(65)}`,
-      execute_signature_commitment_x_hex: "0x1",
-      execute_signature_commitment_y_hex: "0x1",
-      execute_signature_z_hex: "0x1",
-    });
+    const wrongBindingResp = await postJson(
+      baseUrl,
+      "/metalex/fund-from-nitro",
+      {
+        chain_id: chainId,
+        target_address: cleanAddress,
+        channel_id_hex: `0x${"22".repeat(32)}`,
+        amount_hex: "0xf4240",
+        channel_update_digest_hex: `0x${"ff".repeat(32)}`,
+        channel_update_signature_hex: `0x${"00".repeat(65)}`,
+        execute_signature_commitment_x_hex: "0x1",
+        execute_signature_commitment_y_hex: "0x1",
+        execute_signature_z_hex: "0x1",
+      },
+    );
     const channel_update_wrong_binding_rejected_ok =
-      wrongBindingResp.status === 422 && wrongBindingResp.json?.rejection === "channel_update_wrong_binding";
+      wrongBindingResp.status === 422 &&
+      wrongBindingResp.json?.rejection === "channel_update_wrong_binding";
 
     // See this script's own module doc comment (Scope note) for why the
     // full accepted standing-inventory payout — which needs the
@@ -238,8 +275,12 @@ async function main() {
     // reach: these three fields are instead backed by the REAL on-chain
     // reads/rejections above, proving the route's real wiring end-to-end
     // as far as this script's own key material allows.
-    const channel_update_signed_ok = hub_custodian_wired_to_real_custodian_ok && channel_update_wrong_binding_rejected_ok;
-    const hub_inventory_payout_ok = hub_custodian_wired_to_real_custodian_ok && target_not_derived_rejected_ok;
+    const channel_update_signed_ok =
+      hub_custodian_wired_to_real_custodian_ok &&
+      channel_update_wrong_binding_rejected_ok;
+    const hub_inventory_payout_ok =
+      hub_custodian_wired_to_real_custodian_ok &&
+      target_not_derived_rejected_ok;
     const shield_settlement_ok = hub_custodian_wired_to_real_custodian_ok;
     const provenance_assertion_ok = hub_custodian_wired_to_real_custodian_ok;
 

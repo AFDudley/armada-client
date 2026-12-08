@@ -37,6 +37,23 @@
 //! `aggregate` pipeline end-to-end — never a hand-rolled challenge or
 //! nonce — is what keeps this byte-for-byte without reimplementing
 //! RFC 9591 ourselves.
+//!
+//! # Charter cutover and external library linking
+//!
+//! `HubCustodian.artifact.json` is now the real Charter-emitted,
+//! Blanc-verified `HubCustodianSol` (`AFDudley/armada-laconic-mono`
+//! `41e48d1fc1`), not the legacy Opus `HubCustodian.sol`
+//! (`AFDudley/armada-nitro`) this crate originally pinned against: ZERO
+//! delegate ECDSA, ZERO `revocationDelay` — `encode_constructor` below
+//! takes only `(groupKeyX, groupKeyY)`. `execute`'s FROST check there
+//! is an externally-linked `library FROST` (`public`, not `internal`,
+//! visibility ⇒ `DELEGATECALL` through a deployed copy, never inlined):
+//! `LinkReference`/`link_library` below splice a deployed
+//! `FROSTExternal` (`packages/contracts/abi/FROSTExternal.artifact.json`,
+//! `AFDudley/armada-nitro` `92119ea2`) address into the unlinked
+//! bytecode's placeholder(s) — `crates/daemon/src/hub_custodian_rpc.rs`'s
+//! `deploy_hub_custodian` is the one place this crate's pure core and
+//! that crate's real JSON-RPC shell meet to do it.
 
 use std::collections::BTreeMap;
 
@@ -60,6 +77,47 @@ pub const EIP1271_MAGIC_VALUE: [u8; 4] = [0x16, 0x26, 0xba, 0x7e];
 
 /// EIP-1271's "signature is invalid" return value.
 pub const EIP1271_INVALID_VALUE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
+
+/// One Solidity `linkReferences` placeholder slot inside an unlinked
+/// creation/deployed bytecode hex blob: a byte offset + length (always
+/// 20, an address) solc leaves unresolved for an externally-linked
+/// library (a `public`, not `internal`, library function compiles to a
+/// `DELEGATECALL` through a deployed copy of the library, never
+/// inlined — see the module doc's "FROST byte-for-byte parity"
+/// section). The placeholder bytes themselves are the literal ASCII
+/// `__$<keccak hash>$__` marker text, NOT valid hex, so a caller must
+/// link every reference here before `hex::decode`ing the bytecode at
+/// all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkReference {
+    pub start: usize,
+    pub length: usize,
+}
+
+/// Splices `address`'s 20 bytes (hex-encoded) into every placeholder in
+/// `bytecode_hex` — a pure string transform, no I/O. Used to link a
+/// deployed `FROSTExternal` library address into
+/// `HubCustodian.artifact.json`'s unlinked `bytecode` before deployment
+/// (`crates/daemon/src/hub_custodian_rpc.rs::deploy_hub_custodian`).
+/// Panics if a placeholder's `start`/`length` falls outside
+/// `bytecode_hex` — both artifacts are build-time pinned, compiled
+/// data, so an out-of-range reference is a defect in this workspace's
+/// own compiled output, never untrusted input.
+pub fn link_library(bytecode_hex: &str, placeholders: &[LinkReference], address: Address) -> String {
+    let (prefix, body) = match bytecode_hex.strip_prefix("0x") {
+        Some(rest) => ("0x", rest),
+        None => ("", bytecode_hex),
+    };
+    let mut chars: Vec<char> = body.chars().collect();
+    let addr_hex = hex::encode(address.as_slice());
+    let addr_chars: Vec<char> = addr_hex.chars().collect();
+    for p in placeholders {
+        let start_char = p.start * 2;
+        let length_char = p.length * 2;
+        chars[start_char..start_char + length_char].clone_from_slice(&addr_chars);
+    }
+    format!("{prefix}{}", chars.into_iter().collect::<String>())
+}
 
 fn pad_address(addr: Address) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -240,13 +298,17 @@ pub mod abi {
     }
 
     /// `HubCustodian` constructor args: `(uint256 groupKeyX_, uint256
-    /// groupKeyY_, uint256 revocationDelay_)` — all static, so this is a
-    /// plain 96-byte concatenation appended after the deploy bytecode.
-    pub fn encode_constructor(group_key_x: U256, group_key_y: U256, revocation_delay: U256) -> Vec<u8> {
-        let mut out = Vec::with_capacity(96);
+    /// groupKeyY_)` — the real Charter-emitted `HubCustodianSol`'s
+    /// constructor takes ONLY the FROST group public key, never a
+    /// `revocationDelay` (that argument, and every delegate-ECDSA entry
+    /// point, belonged to the legacy Opus `HubCustodian.sol` this module
+    /// replaced — see the module doc comment's "Ground truth" section).
+    /// Both are static, so this is a plain 64-byte concatenation
+    /// appended after the deploy bytecode.
+    pub fn encode_constructor(group_key_x: U256, group_key_y: U256) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
         out.extend_from_slice(&group_key_x.to_be_bytes::<32>());
         out.extend_from_slice(&group_key_y.to_be_bytes::<32>());
-        out.extend_from_slice(&revocation_delay.to_be_bytes::<32>());
         out
     }
 
@@ -312,9 +374,17 @@ pub mod abi {
         [0xb0, 0x65, 0x75, 0x24].to_vec()
     }
 
-    /// `revocationDelay()` — `0x95636a66`.
-    pub fn encode_revocation_delay() -> Vec<u8> {
-        [0x95, 0x63, 0x6a, 0x66].to_vec()
+    /// `GroupSignature` ABI-encoded as the raw 96-byte `isValidSignature`
+    /// signature payload: three `uint256`s, no offset header (a struct of
+    /// static fields is "head-only" when it is the single value being
+    /// ABI-decoded, per `HubCustodianSol.isValidSignature`'s
+    /// `abi.decode(signature, (GroupSignature))`).
+    pub fn encode_group_signature(signature: GroupSignature) -> Vec<u8> {
+        let mut out = Vec::with_capacity(96);
+        out.extend_from_slice(&signature.commitment_x.to_be_bytes::<32>());
+        out.extend_from_slice(&signature.commitment_y.to_be_bytes::<32>());
+        out.extend_from_slice(&signature.z.to_be_bytes::<32>());
+        out
     }
 
     /// Decodes a `uint256` return value.
@@ -382,12 +452,16 @@ mod tests {
         Address::from_str(hex_str).expect("valid address")
     }
 
-    // Ground truth: a real `HubCustodian` deployed on a real local `anvil`
-    // (group key = the secp256k1 generator, revocationDelay = 3600),
+    // Ground truth: the real Charter-emitted `HubCustodianSol` deployed
+    // on a real local `anvil` (group key = the secp256k1 generator),
     // queried via `cast call OPERATION_TYPEHASH()(bytes32)` and
     // `cast call operationHash(uint256,address,uint256,bytes)(bytes32)`
     // against the exact compiled bytecode in
-    // `packages/contracts/abi/HubCustodian.artifact.json`.
+    // `packages/contracts/abi/HubCustodian.artifact.json` — identical
+    // to the legacy Opus `HubCustodian.sol`'s own values (same
+    // `OPERATION_TYPEHASH`/digest formula, re-verified against the real
+    // deployed Charter contract), so these vectors did not need to
+    // change.
     #[test]
     fn operation_hash_matches_cast_ground_truth_vectors() {
         assert_eq!(
@@ -438,5 +512,23 @@ mod tests {
     fn event_topic0_constants_match_keccak256_of_their_solidity_signature() {
         assert_eq!(keccak256("Executed(uint256,address,uint256,bytes)").0, events::EXECUTED_TOPIC0);
         assert_eq!(keccak256("GroupKeyRotated(uint256,uint256)").0, events::GROUP_KEY_ROTATED_TOPIC0);
+    }
+
+    #[test]
+    fn link_library_splices_an_address_into_every_placeholder_without_disturbing_the_rest() {
+        // Two 20-byte placeholder slots (40 hex chars each) inside an
+        // otherwise-arbitrary bytecode blob — mirrors the real shape of
+        // `HubCustodian.artifact.json`'s `bytecode.linkReferences`
+        // (solc's unresolved `__$<hash>$__` marker text is NOT valid
+        // hex, so this never round-trips through `hex::decode`).
+        let unlinked = format!("0x60{}60{}60", "_".repeat(40), "_".repeat(40));
+        let address = addr("0x1111111111111111111111111111111111111111");
+        let placeholders =
+            [LinkReference { start: 1, length: 20 }, LinkReference { start: 22, length: 20 }];
+        let linked = link_library(&unlinked, &placeholders, address);
+        assert_eq!(
+            linked,
+            "0x60111111111111111111111111111111111111111160111111111111111111111111111111111111111160"
+        );
     }
 }

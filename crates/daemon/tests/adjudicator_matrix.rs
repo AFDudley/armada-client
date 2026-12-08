@@ -34,8 +34,6 @@ fn channel_id(byte: u8) -> [u8; 32] {
     [byte; 32]
 }
 
-const REVOCATION_DELAY: u64 = 60;
-
 /// Deploys a real `HubCustodian` with a real FROST group key, returning
 /// the `Anvil` (kept alive for the duration of the test), its real
 /// `FrostGroup`, and the deployed custodian address.
@@ -44,10 +42,7 @@ fn deploy_real_custodian(seed: u64) -> (Anvil, FrostGroup, Address) {
     let mut rng = ChaCha20Rng::seed_from_u64(seed);
     let group = FrostGroup::keygen_2_of_3(&mut rng).expect("keygen");
     let (x, y) = group.group_key();
-    let custodian = anvil
-        .client
-        .deploy_hub_custodian(anvil.accounts[0], x, y, U256::from(REVOCATION_DELAY))
-        .expect("deploy HubCustodian");
+    let custodian = anvil.client.deploy_hub_custodian(anvil.accounts[0], x, y).expect("deploy HubCustodian");
     (anvil, group, custodian)
 }
 

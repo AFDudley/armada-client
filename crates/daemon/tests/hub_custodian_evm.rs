@@ -1,13 +1,19 @@
 //! Real on-chain `HubCustodian.sol` EVM test suite (pebble arc-a67): every
 //! test here drives a REAL `anvil` (via `tests/support/mod.rs::Anvil`)
 //! running the REAL compiled bytecode in
-//! `packages/contracts/abi/HubCustodian.artifact.json`, through
+//! `packages/contracts/abi/HubCustodian.artifact.json` — the real
+//! Charter-emitted, Blanc-verified `HubCustodianSol`, linked against a
+//! deployed `packages/contracts/abi/FROSTExternal.artifact.json`
+//! (`HubCustodianRpcClient::deploy_hub_custodian` does both) — through
 //! `armada_daemon::hub_custodian_rpc::HubCustodianRpcClient` and real
 //! `armada_crypto::FrostGroup` signatures — never a simulated contract or
 //! a self-grading assertion embedded in production code. Pebble arc-b15
 //! atomically deleted every delegate-management test below
 //! (`authorizeDelegate`/`revokeDelegate`/`isActiveDelegate`/delegate
-//! EIP-1271 signing): HubCustodian authorization here is FROST-only.
+//! EIP-1271 signing): HubCustodian authorization here is FROST-only —
+//! including `isValidSignature`, which the real Charter contract checks
+//! directly against a 96-byte `abi.encode(GroupSignature)` and the
+//! on-chain FROST group key, no delegate registry at all.
 
 mod support;
 
@@ -19,23 +25,21 @@ use armada_crypto::rand_chacha::rand_core::SeedableRng;
 use armada_crypto::rand_chacha::ChaCha20Rng;
 use support::Anvil;
 
-const REVOCATION_DELAY: u64 = 60;
 const NO_OP_TARGET: &str = "0x33333333333333333333333333333333333333dd";
 
 fn rng_for(seed: u64) -> ChaCha20Rng {
     ChaCha20Rng::seed_from_u64(seed)
 }
 
-/// Deploys a real `HubCustodian` with a real FROST group key + the given
-/// `revocation_delay`, returning everything a test needs to keep signing
-/// against it.
-fn deploy(anvil: &Anvil, seed: u64, revocation_delay: u64) -> (FrostGroup, Address) {
+/// Deploys a real `HubCustodian` with a real FROST group key, returning
+/// everything a test needs to keep signing against it.
+fn deploy(anvil: &Anvil, seed: u64) -> (FrostGroup, Address) {
     let mut rng = rng_for(seed);
     let group = FrostGroup::keygen_2_of_3(&mut rng).expect("keygen");
     let (x, y) = group.group_key();
     let custodian = anvil
         .client
-        .deploy_hub_custodian(anvil.accounts[0], x, y, U256::from(revocation_delay))
+        .deploy_hub_custodian(anvil.accounts[0], x, y)
         .expect("deploy HubCustodian with a real on-curve FROST group key");
     (group, custodian)
 }
@@ -66,14 +70,14 @@ fn off_curve_group_key_constructor_reverts() {
     let anvil = Anvil::spawn();
     // (1, 1) is not a point on secp256k1 (y^2 != x^3 + 7 at x=1) — a
     // deliberately off-curve "group key".
-    let result = anvil.client.deploy_hub_custodian(anvil.accounts[0], U256::from(1u64), U256::from(1u64), U256::from(REVOCATION_DELAY));
+    let result = anvil.client.deploy_hub_custodian(anvil.accounts[0], U256::from(1u64), U256::from(1u64));
     assert!(result.is_err(), "off-curve group key must revert the constructor, got {result:?}");
 }
 
 #[test]
 fn operation_hash_matches_the_real_deployed_contract() {
     let anvil = Anvil::spawn();
-    let (_, custodian) = deploy(&anvil, 101, REVOCATION_DELAY);
+    let (_, custodian) = deploy(&anvil, 101);
     let target = Address::from_str(NO_OP_TARGET).expect("valid address");
 
     let offchain = hub_custodian_operation_hash(chain_id(&anvil), custodian, U256::from(0u64), target, U256::from(42u64), b"hello");
@@ -84,7 +88,7 @@ fn operation_hash_matches_the_real_deployed_contract() {
 #[test]
 fn frost_2_of_3_execute_succeeds_for_all_three_pairs_and_advances_nonce() {
     let anvil = Anvil::spawn();
-    let (group, custodian) = deploy(&anvil, 102, REVOCATION_DELAY);
+    let (group, custodian) = deploy(&anvil, 102);
     let target = Address::from_str(NO_OP_TARGET).expect("valid address");
     let mut rng = rng_for(9102);
 
@@ -104,7 +108,7 @@ fn frost_2_of_3_execute_succeeds_for_all_three_pairs_and_advances_nonce() {
 #[test]
 fn replayed_signature_is_rejected() {
     let anvil = Anvil::spawn();
-    let (group, custodian) = deploy(&anvil, 103, REVOCATION_DELAY);
+    let (group, custodian) = deploy(&anvil, 103);
     let target = Address::from_str(NO_OP_TARGET).expect("valid address");
     let mut rng = rng_for(9103);
 
@@ -119,8 +123,8 @@ fn replayed_signature_is_rejected() {
 #[test]
 fn signature_for_a_different_custodian_is_rejected() {
     let anvil = Anvil::spawn();
-    let (group_a, custodian_a) = deploy(&anvil, 104, REVOCATION_DELAY);
-    let (_group_b, custodian_b) = deploy(&anvil, 105, REVOCATION_DELAY);
+    let (group_a, custodian_a) = deploy(&anvil, 104);
+    let (_group_b, custodian_b) = deploy(&anvil, 105);
     let target = Address::from_str(NO_OP_TARGET).expect("valid address");
     let mut rng = rng_for(9104);
 
@@ -140,7 +144,7 @@ fn signature_for_a_different_custodian_is_rejected() {
 #[test]
 fn signature_from_the_wrong_frost_group_is_rejected() {
     let anvil = Anvil::spawn();
-    let (_group, custodian) = deploy(&anvil, 106, REVOCATION_DELAY);
+    let (_group, custodian) = deploy(&anvil, 106);
     let target = Address::from_str(NO_OP_TARGET).expect("valid address");
     let mut rng = rng_for(9106);
 
@@ -155,36 +159,48 @@ fn signature_from_the_wrong_frost_group_is_rejected() {
     assert!(!receipt.status, "a signature from an unregistered FROST group must revert");
 }
 
-/// FROST-only enforcement (pebble arc-b15): with no delegate-management
-/// surface left anywhere in this Rust workspace, nothing it can ever
-/// construct makes the real deployed contract's `isValidSignature`
-/// return the EIP-1271 magic value — a well-formed 65-byte signature is
-/// rejected exactly like a malformed one, never silently accepted.
+/// EIP-1271 (real Charter cutover): `isValidSignature(bytes32,bytes)`
+/// checks a 96-byte `abi.encode(GroupSignature)` directly against the
+/// on-chain FROST group key — no delegate ECDSA, no registry, ever
+/// (pebble arc-b15 deleted every delegate-management surface this
+/// workspace could have used instead). A real 2-of-3 FROST signature
+/// over `hash` returns the EIP-1271 magic value; a signature from an
+/// unregistered FROST group, or anything that is not exactly 96 bytes,
+/// is rejected exactly the same way (`0xffffffff`).
 #[test]
-fn is_valid_signature_rejects_every_signature_with_no_authorized_delegate() {
+fn is_valid_signature_accepts_a_real_frost_signature_and_rejects_everything_else() {
     let anvil = Anvil::spawn();
-    let (_group, custodian) = deploy(&anvil, 108, REVOCATION_DELAY);
+    let (group, custodian) = deploy(&anvil, 108);
+    let mut rng = rng_for(9108);
     let approval_hash = armada_crypto::B256::from([0x42u8; 32]);
 
-    let well_formed = [0xabu8; 65];
-    let rejected = anvil
-        .client
-        .is_valid_signature(custodian, approval_hash, &well_formed)
-        .expect("isValidSignature (no delegate)");
+    let valid_sig = group.sign_threshold(&[1, 2], approval_hash, &mut rng).expect("real FROST threshold sign");
+    let valid_bytes = armada_crypto::hub_custodian_abi::encode_group_signature(valid_sig);
+    let accepted = anvil.client.is_valid_signature(custodian, approval_hash, &valid_bytes).expect("isValidSignature (valid FROST signature)");
     assert_eq!(
-        rejected,
-        armada_crypto::EIP1271_INVALID_VALUE,
-        "isValidSignature must reject every signature when no delegate was ever authorized"
+        accepted,
+        armada_crypto::HUB_CUSTODIAN_EIP1271_MAGIC_VALUE,
+        "a real 2-of-3 FROST signature over `hash` must return the EIP-1271 magic value"
     );
 
-    let malformed = anvil.client.is_valid_signature(custodian, approval_hash, &[0xde, 0xad, 0xbe, 0xef]).expect("isValidSignature (malformed)");
-    assert_eq!(malformed, armada_crypto::EIP1271_INVALID_VALUE, "a malformed signature must be rejected, not accepted");
+    let impostor = FrostGroup::keygen_2_of_3(&mut rng).expect("keygen (unregistered FROST group)");
+    let wrong_sig = impostor.sign_threshold(&[1, 2], approval_hash, &mut rng).expect("sign");
+    let wrong_bytes = armada_crypto::hub_custodian_abi::encode_group_signature(wrong_sig);
+    let rejected = anvil.client.is_valid_signature(custodian, approval_hash, &wrong_bytes).expect("isValidSignature (wrong FROST group)");
+    assert_eq!(rejected, armada_crypto::EIP1271_INVALID_VALUE, "a signature from an unregistered FROST group must be rejected");
+
+    let malformed = anvil.client.is_valid_signature(custodian, approval_hash, &[0xde, 0xad, 0xbe, 0xef]).expect("isValidSignature (malformed length)");
+    assert_eq!(
+        malformed,
+        armada_crypto::EIP1271_INVALID_VALUE,
+        "a signature that is not exactly 96 bytes must be rejected, never panic or default-accept"
+    );
 }
 
 #[test]
 fn rotate_group_key_retires_the_old_frost_key_and_accepts_the_new_one() {
     let anvil = Anvil::spawn();
-    let (old_group, custodian) = deploy(&anvil, 110, REVOCATION_DELAY);
+    let (old_group, custodian) = deploy(&anvil, 110);
     let mut rng = rng_for(9110);
     let new_group = FrostGroup::keygen_2_of_3(&mut rng).expect("new FROST group keygen");
     let (new_x, new_y) = new_group.group_key();
@@ -215,7 +231,7 @@ fn rotate_group_key_retires_the_old_frost_key_and_accepts_the_new_one() {
 #[test]
 fn eth_get_logs_decodes_real_executed_and_group_key_rotated_events() {
     let anvil = Anvil::spawn();
-    let (group, custodian) = deploy(&anvil, 111, REVOCATION_DELAY);
+    let (group, custodian) = deploy(&anvil, 111);
     let mut rng = rng_for(9111);
     let target = Address::from_str(NO_OP_TARGET).expect("valid address");
 
@@ -280,7 +296,7 @@ fn hub_custodian_routes_are_404_when_not_configured() {
 #[test]
 fn hub_custodian_status_route_reports_the_real_deployed_contract() {
     let anvil = Anvil::spawn();
-    let (group, custodian) = deploy(&anvil, 301, REVOCATION_DELAY);
+    let (group, custodian) = deploy(&anvil, 301);
     let (x, y) = group.group_key();
 
     // A second, independent `HubCustodianRpcClient` against the SAME
@@ -303,7 +319,7 @@ fn hub_custodian_status_route_reports_the_real_deployed_contract() {
 #[test]
 fn hub_custodian_execute_and_verify_routes_drive_the_real_contract() {
     let anvil = Anvil::spawn();
-    let (group, custodian) = deploy(&anvil, 302, REVOCATION_DELAY);
+    let (group, custodian) = deploy(&anvil, 302);
     let client = HubCustodianRpcClient::new(&anvil.rpc_url).expect("valid RPC url");
     let mut state = AppState::open(scratch_db("execute"), false).expect("open");
     state.set_hub_custodian(HubCustodianConfig { client, custodian });

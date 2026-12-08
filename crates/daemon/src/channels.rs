@@ -87,9 +87,8 @@ pub enum Eip1271Rejection {
     /// deployed `HubCustodian` at this address at all.
     UnknownCustodian,
     /// The real deployed contract's `isValidSignature` returned
-    /// something other than the EIP-1271 magic value (an unauthorized
-    /// signer, a revoked delegate past its `revocationDelay`, or a
-    /// malformed signature).
+    /// something other than the EIP-1271 magic value (an unregistered
+    /// FROST group's signature, or a malformed signature).
     OnChainRejected,
     /// A judge never fails open: a transport/connection failure talking
     /// to the real RPC endpoint is reported as its own inconclusive

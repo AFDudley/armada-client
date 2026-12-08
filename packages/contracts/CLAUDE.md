@@ -31,8 +31,18 @@ Strict-TS ESM package over the exported armada-nitro ABIs (see `abi/SOURCE.json`
     `encodeDepositBinding(channelId, expectedHeld)` (the same formula as
     `encoders.ts`'s `depositBinding`, duplicated here because that file
     reaches `node:fs` through `abi.ts`).
-- `abi.ts` also exports `hubCustodianBytecode` (HubCustodian creation
-  bytecode, from `abi/HubCustodian.artifact.json`'s `bytecode.object`).
+- `abi.ts` also exports `hubCustodianBytecode` (the real Charter-emitted
+  `HubCustodianSol` creation bytecode, from
+  `abi/HubCustodian.artifact.json`'s `bytecode.object` — UNLINKED: zero
+  delegate functions, zero `revocationDelay`, and `execute`'s FROST check
+  is an externally-linked `library FROST`), `frostExternalBytecode` (the
+  deployable `FROSTExternal` library, from
+  `abi/FROSTExternal.artifact.json`), and `linkHubCustodianBytecode
+  (frostExternalAddress)` — splices a deployed `FROSTExternal` address
+  into `hubCustodianBytecode`'s placeholder(s), returning bytecode ready
+  to deploy (mirrors `armada_crypto::hub_custodian::link_library` byte-
+  for-byte; see `test/contracts.test.ts`'s own anvil-backed deploy test
+  and `abi/CLAUDE.md`).
 
 `node scripts/test.mjs --verify-contracts` runs the cast ground-truth checks and prints
 `{ ok, binding_ok, selector_ok, roundtrip_ok }`. `node scripts/test.mjs

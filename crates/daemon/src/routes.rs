@@ -334,12 +334,15 @@ struct HubCustodianStatusWire {
     nonce_hex: String,
     group_key_x_hex: String,
     group_key_y_hex: String,
-    revocation_delay_hex: String,
 }
 
-/// `GET /hub-custodian/status`: `nonce()`/`groupKeyX()`/`groupKeyY()`/
-/// `revocationDelay()` read live off the real deployed contract — never
-/// cached, so a caller always sees the current on-chain state.
+/// `GET /hub-custodian/status`: `nonce()`/`groupKeyX()`/`groupKeyY()`
+/// read live off the real deployed contract — never cached, so a
+/// caller always sees the current on-chain state. The real Charter
+/// `HubCustodianSol` has no `revocationDelay()` (the legacy Opus
+/// `HubCustodian.sol` this route used to also report on did); this
+/// wire shape dropped that field along with it rather than reporting a
+/// value the deployed contract cannot answer.
 pub fn hub_custodian_status(config: &crate::server::HubCustodianConfig) -> Response {
     let custodian = config.custodian;
     let nonce = match config.client.nonce(custodian) {
@@ -354,10 +357,6 @@ pub fn hub_custodian_status(config: &crate::server::HubCustodianConfig) -> Respo
         Ok(v) => v,
         Err(e) => return hub_custodian_rpc_error(&e),
     };
-    let revocation_delay = match config.client.revocation_delay(custodian) {
-        Ok(v) => v,
-        Err(e) => return hub_custodian_rpc_error(&e),
-    };
     json_response(
         200,
         &HubCustodianStatusWire {
@@ -366,7 +365,6 @@ pub fn hub_custodian_status(config: &crate::server::HubCustodianConfig) -> Respo
             nonce_hex: format!("0x{nonce:x}"),
             group_key_x_hex: format!("0x{group_key_x:x}"),
             group_key_y_hex: format!("0x{group_key_y:x}"),
-            revocation_delay_hex: format!("0x{revocation_delay:x}"),
         },
     )
 }

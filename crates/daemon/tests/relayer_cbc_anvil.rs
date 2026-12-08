@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use armada_crypto::{Address, FrostGroup, U256};
+use armada_crypto::{Address, FrostGroup};
 use armada_crypto::rand_chacha::rand_core::SeedableRng;
 use armada_crypto::rand_chacha::ChaCha20Rng;
 use armada_daemon::relay::{self, RelayConfig};
@@ -121,10 +121,8 @@ fn real_anvil_gas_estimation_fails_closed_on_a_real_revert() {
     let mut rng = ChaCha20Rng::seed_from_u64(1);
     let group = FrostGroup::keygen_2_of_3(&mut rng).expect("keygen");
     let (x, y) = group.group_key();
-    let custodian: Address = anvil
-        .client
-        .deploy_hub_custodian(anvil.accounts[0], x, y, U256::from(60u64))
-        .expect("deploy real HubCustodian");
+    let custodian: Address =
+        anvil.client.deploy_hub_custodian(anvil.accounts[0], x, y).expect("deploy real HubCustodian");
 
     let mut state = AppState::open(scratch_db("gas-fails-closed"), true).expect("open");
     state.relay.configure(RelayConfig { adjudicator: custodian, ..RelayConfig::default() });

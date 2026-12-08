@@ -22,8 +22,6 @@ use armada_crypto::rand_chacha::ChaCha20Rng;
 use armada_crypto::{hub_custodian_abi as abi, hub_custodian_operation_hash, FrostGroup, U256};
 use armada_daemon::hub_custodian_rpc::HubCustodianRpcClient;
 
-const REVOCATION_DELAY: u64 = 5;
-
 fn hex_u256(v: U256) -> String {
     format!("0x{v:x}")
 }
@@ -48,9 +46,7 @@ fn main() {
     let group1 = FrostGroup::keygen_2_of_3(&mut rng).expect("FROST keygen (group 1)");
     let (group1_x, group1_y) = group1.group_key();
 
-    let custodian = client
-        .deploy_hub_custodian(deployer, group1_x, group1_y, U256::from(REVOCATION_DELAY))
-        .expect("deploy HubCustodian");
+    let custodian = client.deploy_hub_custodian(deployer, group1_x, group1_y).expect("deploy HubCustodian");
 
     // Nonce 0: rotateGroupKey(group2).
     let group2 = FrostGroup::keygen_2_of_3(&mut rng).expect("FROST keygen (group 2)");
@@ -64,7 +60,6 @@ fn main() {
         "deployer": deployer.to_string(),
         "custodian": custodian.to_string(),
         "chain_id_hex": hex_u256(chain_id),
-        "revocation_delay": REVOCATION_DELAY,
         "group1_key_x_hex": hex_u256(group1_x),
         "group1_key_y_hex": hex_u256(group1_y),
         "group2_key_x_hex": hex_u256(group2_x),

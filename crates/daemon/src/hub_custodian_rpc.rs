@@ -18,6 +18,7 @@ use armada_crypto::{hex, hub_custodian_abi as abi, hub_custodian_events as event
 use serde_json::{json, Value};
 
 const HUB_CUSTODIAN_ARTIFACT: &str = include_str!("../../../packages/contracts/abi/HubCustodian.artifact.json");
+const FROST_EXTERNAL_ARTIFACT: &str = include_str!("../../../packages/contracts/abi/FROSTExternal.artifact.json");
 
 /// A gas limit generous enough for every call this client makes (deploy,
 /// `execute`, `rotateGroupKey`) — set explicitly on every
@@ -321,28 +322,92 @@ impl HubCustodianRpcClient {
         }
     }
 
-    /// Deploys the REAL compiled `HubCustodian` bytecode
-    /// (`packages/contracts/abi/HubCustodian.artifact.json`,
-    /// `include_str!`ed above) with the given constructor args. Returns
-    /// the deployed address — `Err` (never a placeholder address) if the
-    /// deployment reverted (e.g. an off-curve group key).
-    pub fn deploy_hub_custodian(
-        &self,
-        deployer: Address,
-        group_key_x: U256,
-        group_key_y: U256,
-        revocation_delay: U256,
-    ) -> Result<Address, RpcError> {
-        let artifact: Value = serde_json::from_str(HUB_CUSTODIAN_ARTIFACT)
-            .map_err(|e| RpcError(format!("malformed HubCustodian.artifact.json: {e}")))?;
+    /// Deploys the REAL compiled `FROSTExternal` library bytecode
+    /// (`packages/contracts/abi/FROSTExternal.artifact.json`) — the
+    /// externally-linked `FROST` verifier `deploy_hub_custodian` below
+    /// links into every `HubCustodianSol` it deploys (see that method's
+    /// own doc comment). A plain library deployment: no constructor
+    /// args, so the artifact's `bytecode.object` is already valid,
+    /// complete init code.
+    pub fn deploy_frost_external(&self, deployer: Address) -> Result<Address, RpcError> {
+        let artifact: Value = serde_json::from_str(FROST_EXTERNAL_ARTIFACT)
+            .map_err(|e| RpcError(format!("malformed FROSTExternal.artifact.json: {e}")))?;
         let bytecode_hex = artifact
             .get("bytecode")
             .and_then(|b| b.get("object"))
             .and_then(Value::as_str)
+            .ok_or_else(|| RpcError("FROSTExternal.artifact.json missing bytecode.object".to_string()))?;
+        let init_code = hex::decode(bytecode_hex.strip_prefix("0x").unwrap_or(bytecode_hex))
+            .map_err(|e| RpcError(format!("malformed FROSTExternal bytecode hex: {e}")))?;
+        self.deploy_raw(deployer, &init_code)
+    }
+
+    /// Flattens a forge/solc-style `bytecode.linkReferences` JSON object
+    /// (`{file: {libraryName: [{start, length}, ...]}}`) into one flat
+    /// list — `HubCustodian.artifact.json` links against exactly one
+    /// externally-linked library (`FROST`), so this never needs to
+    /// distinguish placeholders by name/file, only patch every one of
+    /// them to the same deployed address.
+    fn parse_link_references(link_references: &Value) -> Result<Vec<armada_crypto::hub_custodian::LinkReference>, RpcError> {
+        let files = link_references
+            .as_object()
+            .ok_or_else(|| RpcError("artifact linkReferences: expected an object".to_string()))?;
+        let mut out = Vec::new();
+        for libs in files.values() {
+            let libs = libs
+                .as_object()
+                .ok_or_else(|| RpcError("artifact linkReferences: expected an object of libraries".to_string()))?;
+            for spots in libs.values() {
+                let spots = spots
+                    .as_array()
+                    .ok_or_else(|| RpcError("artifact linkReferences: expected an array of placeholder spots".to_string()))?;
+                for spot in spots {
+                    let start = spot
+                        .get("start")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| RpcError("artifact linkReferences: spot missing start".to_string()))?;
+                    let length = spot
+                        .get("length")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| RpcError("artifact linkReferences: spot missing length".to_string()))?;
+                    out.push(armada_crypto::hub_custodian::LinkReference { start: start as usize, length: length as usize });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Deploys the REAL Charter-emitted, Blanc-verified `HubCustodianSol`
+    /// bytecode (`packages/contracts/abi/HubCustodian.artifact.json`,
+    /// `include_str!`ed above) with the given FROST group public key —
+    /// its constructor takes ONLY `(groupKeyX, groupKeyY)`, never a
+    /// `revocationDelay` (the legacy Opus `HubCustodian.sol` this module
+    /// replaced had one; the real Charter contract has none — see
+    /// `armada_crypto::hub_custodian`'s module doc). `execute`'s FROST
+    /// check there is an externally-linked `library FROST` (`public`
+    /// visibility ⇒ `DELEGATECALL`, never inlined): this method deploys
+    /// `FROSTExternal` first (`deploy_frost_external`, above) and links
+    /// its address into every `bytecode.linkReferences` placeholder
+    /// before deploying. Returns the deployed `HubCustodian` address —
+    /// `Err` (never a placeholder address) if either deployment
+    /// reverted (e.g. an off-curve group key).
+    pub fn deploy_hub_custodian(&self, deployer: Address, group_key_x: U256, group_key_y: U256) -> Result<Address, RpcError> {
+        let frost_external = self.deploy_frost_external(deployer)?;
+
+        let artifact: Value = serde_json::from_str(HUB_CUSTODIAN_ARTIFACT)
+            .map_err(|e| RpcError(format!("malformed HubCustodian.artifact.json: {e}")))?;
+        let bytecode = artifact.get("bytecode").ok_or_else(|| RpcError("HubCustodian.artifact.json missing bytecode".to_string()))?;
+        let bytecode_hex = bytecode
+            .get("object")
+            .and_then(Value::as_str)
             .ok_or_else(|| RpcError("HubCustodian.artifact.json missing bytecode.object".to_string()))?;
-        let mut init_code =
-            hex::decode(bytecode_hex.strip_prefix("0x").unwrap_or(bytecode_hex)).map_err(|e| RpcError(format!("malformed bytecode hex: {e}")))?;
-        init_code.extend_from_slice(&abi::encode_constructor(group_key_x, group_key_y, revocation_delay));
+        let link_references = Self::parse_link_references(
+            bytecode.get("linkReferences").ok_or_else(|| RpcError("HubCustodian.artifact.json missing bytecode.linkReferences".to_string()))?,
+        )?;
+        let linked_hex = armada_crypto::hub_custodian::link_library(bytecode_hex, &link_references, frost_external);
+        let mut init_code = hex::decode(linked_hex.strip_prefix("0x").unwrap_or(&linked_hex))
+            .map_err(|e| RpcError(format!("malformed linked HubCustodian bytecode hex: {e}")))?;
+        init_code.extend_from_slice(&abi::encode_constructor(group_key_x, group_key_y));
 
         let receipt = self.send_and_wait(deployer, None, &init_code, U256::ZERO)?;
         if !receipt.status {
@@ -427,11 +492,6 @@ impl HubCustodianRpcClient {
     pub fn group_key_y(&self, custodian: Address) -> Result<U256, RpcError> {
         let ret = self.eth_call(custodian, &abi::encode_group_key_y())?;
         abi::decode_u256(&ret).ok_or_else(|| RpcError("groupKeyY(): short return".to_string()))
-    }
-
-    pub fn revocation_delay(&self, custodian: Address) -> Result<U256, RpcError> {
-        let ret = self.eth_call(custodian, &abi::encode_revocation_delay())?;
-        abi::decode_u256(&ret).ok_or_else(|| RpcError("revocationDelay(): short return".to_string()))
     }
 
     /// `isValidSignature(bytes32,bytes)` — the real on-chain EIP-1271

@@ -1,4 +1,10 @@
-export { adjudicatorAbi, custodianAbi, hubCustodianBytecode } from "./abi.js";
+export {
+  adjudicatorAbi,
+  custodianAbi,
+  hubCustodianBytecode,
+  frostExternalBytecode,
+  linkHubCustodianBytecode,
+} from "./abi.js";
 export {
   SHIELD_ALLOCATION_TYPE,
   DEPOSIT_FROM_NOTE_SELECTOR,
