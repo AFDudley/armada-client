@@ -77,26 +77,33 @@ fn remove_stale_rust_watcher_sidecars(dir: &std::path::Path, name: &str) {
     }
 }
 
-/// Real Charter `AdjudicatorSol` ABI layout for `ChallengeRegistered(bytes32
-/// indexed channelId, uint256 turnNumRecord, uint256 finalizesAt, address
-/// challenger)` — same derivation as
-/// `tests/poller_cbc_anvil.rs::encode_challenge_registered_data` (each
-/// `tests/*.rs` binary is its own compiled crate, so this is re-derived
-/// here rather than shared). `channelId` is `indexed` (never in `data`),
-/// so a 3-word flat `data` is a faithful real log for it.
-fn encode_challenge_registered_data(turn_num: u64, finalizes_at: u64, challenger: Address) -> Vec<u8> {
+/// Real full-Nitro Charter `AdjudicatorSol` ABI layout for
+/// `ChallengeRegistered(bytes32 indexed channelId, uint256 finalizesAt,
+/// SignedVariablePart[] proof, SignedVariablePart candidate)` — same
+/// derivation as `tests/poller_cbc_anvil.rs::encode_challenge_registered_data`
+/// (each `tests/*.rs` binary is its own compiled crate, so this is
+/// re-derived here rather than shared), via `armada_daemon::nitro_abi`
+/// (the SAME typed encoder `checkpoint_abi.rs` uses for `checkpoint()`).
+/// `channelId` is `indexed` (never in `data`).
+fn encode_challenge_registered_data(turn_num: u64, finalizes_at: u64) -> Vec<u8> {
+    use armada_daemon::nitro_abi::{encode_signed_variable_part, SignedVariablePart, VariablePart};
     fn pad_u64(v: u64) -> [u8; 32] {
         U256::from(v).to_be_bytes::<32>()
     }
-    fn pad_addr(addr: Address) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        out[12..].copy_from_slice(addr.as_slice());
-        out
-    }
+    let candidate = SignedVariablePart {
+        variable_part: VariablePart { outcome: vec![], app_data: vec![], turn_num, is_final: false },
+        sigs: vec![],
+    };
+    let candidate_block = encode_signed_variable_part(&candidate);
+    let proof_block = pad_u64(0); // empty SignedVariablePart[] proof: just its own length word (0)
+
+    let head_len = 3 * 32;
     let mut out = Vec::new();
-    out.extend_from_slice(&pad_u64(turn_num));
     out.extend_from_slice(&pad_u64(finalizes_at));
-    out.extend_from_slice(&pad_addr(challenger));
+    out.extend_from_slice(&pad_u64(head_len as u64)); // proof offset
+    out.extend_from_slice(&pad_u64((head_len + proof_block.len()) as u64)); // candidate offset
+    out.extend_from_slice(&proof_block);
+    out.extend_from_slice(&candidate_block);
     out
 }
 
@@ -409,7 +416,7 @@ fn real_anvil_stale_challenge_triggers_a_real_mined_checkpoint_broadcast() {
 
     open_channel(&base_url); // turn_num == 3
 
-    let challenge_data = encode_challenge_registered_data(1, 1234, deployer); // stale: 1 < turn_num 3
+    let challenge_data = encode_challenge_registered_data(1, 1234); // stale: 1 < turn_num 3
     anvil.client.call_and_wait(deployer, adjudicator, &challenge_data).expect("emit real challenge log");
 
     let mut watchtower = serde_json::Value::Null;
@@ -695,7 +702,7 @@ fn stale_challenge_broadcasts_the_exact_registered_signed_calldata() {
     let (register_status, _) = register_checkpoint(&base_url, 1, 3, &registered_calldata);
     assert_eq!(register_status, 200);
 
-    let challenge_data = encode_challenge_registered_data(1, 1234, deployer); // stale: 1 < turn_num 3
+    let challenge_data = encode_challenge_registered_data(1, 1234); // stale: 1 < turn_num 3
     anvil.client.call_and_wait(deployer, adjudicator, &challenge_data).expect("emit real challenge log");
 
     let mut watchtower = serde_json::Value::Null;

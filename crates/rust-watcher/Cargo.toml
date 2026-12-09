@@ -1,5 +1,6 @@
-# Vendored from AFDudley/rust-watcher @ db98be5 (`.worktrees/feat-charter-
-# adjudicator-parity`), see CLAUDE.md for full provenance. `crates/daemon`'s
+# Vendored from AFDudley/rust-watcher @ a2e08afc38bfdd38b8bb2e3240995814d660e715
+# (`.worktrees/w3-rust-watcher-full-nitro-topics`), see CLAUDE.md for full provenance.
+# `crates/daemon`'s
 # `watcher.rs` wires this crate's `WatcherEngine` + `JsonRpcBlockSource` +
 # `SqliteWatcherStore` in as the authoritative chain/event watcher engine
 # (header sync, reorg-cursor, MPT receipt-trie proof verification); this

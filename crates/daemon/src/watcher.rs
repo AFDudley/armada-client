@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use armada_crypto::{hex, keccak256, Address, B256, U256};
 use core_model::{step, ClientEffect, ClientEvent, ClientMode};
@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::checkpoint_abi;
 use crate::http::Response;
 use crate::hub_custodian_rpc::{HubCustodianRpcClient, Log};
+use crate::nitro_abi;
 use crate::poseidon::{poseidon3, SNARK_SCALAR_FIELD};
 use crate::server::AppState;
 use crate::{dto, store};
@@ -757,12 +758,6 @@ pub(crate) fn parse_query(query: &str) -> std::collections::HashMap<String, Stri
     out
 }
 
-/// `topic0 = keccak256(signature)` — Solidity's own `event` hash
-/// definition, computed by each `*_topic0` function below.
-fn event_topic0(signature: &str) -> B256 {
-    keccak256(signature.as_bytes())
-}
-
 /// Generated, ABI-derived `keccak256` topic0 constants for every real
 /// Charter `PoolSol` event (`crates/armada-crypto/src/generated/
 /// charter_abi.rs::pool_sol`, produced by `scripts/sync-charter-abi.mjs`
@@ -795,55 +790,36 @@ pub fn preimage_recorded_topic0() -> B256 {
     B256::new(armada_crypto::generated::charter_abi::pool_sol::PREIMAGE_RECORDED_TOPIC0)
 }
 
-pub(crate) const ARMADA_NITRO_ADJUDICATOR_ABI: &str = include_str!("../../../packages/contracts/abi/ArmadaNitroAdjudicator.json");
-
-/// Solidity ABI type -> canonical event-signature type text: a plain type
-/// (`"uint256"`, `"address"`, `"bytes32[3]"`, ...) is already canonical;
-/// a `"tuple"`/`"tuple[]"`/`"tuple[3]"` type recurses into its
-/// `components`, producing `"(<inner>,...)"` plus whatever array suffix
-/// followed `tuple` in the ABI's own `type` string.
-pub(crate) fn abi_canonical_type(input: &serde_json::Value) -> Result<String, String> {
-    let ty = input.get("type").and_then(serde_json::Value::as_str).ok_or_else(|| "ABI input missing 'type'".to_string())?;
-    match ty.strip_prefix("tuple") {
-        Some(array_suffix) => {
-            let components = input
-                .get("components")
-                .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| format!("ABI tuple type '{ty}' missing 'components'"))?;
-            let inner: Result<Vec<String>, String> = components.iter().map(abi_canonical_type).collect();
-            Ok(format!("({}){}", inner?.join(","), array_suffix))
-        }
-        None => Ok(ty.to_string()),
-    }
+/// Generated, ABI-derived `keccak256` topic0 constants for every real
+/// Charter `AdjudicatorSol` event (`crates/armada-crypto/src/generated/
+/// charter_abi.rs::armada_nitro_adjudicator`, produced by
+/// `scripts/sync-charter-abi.mjs` directly from the compiled
+/// `packages/contracts/abi/ArmadaNitroAdjudicator.json` — labbook
+/// `2026-12-09-charter-full-dsl-and-nitro-scope.md` Ruling 2: zero
+/// hand-transcribed selectors or layouts). Full-Nitro parity means ALL
+/// SEVEN of `AdjudicatorSol`'s real events get a getter here, not just
+/// `ChallengeRegistered` — `decode_adjudicator_log` below dispatches on
+/// every one of them.
+pub fn allocation_updated_topic0() -> B256 {
+    B256::new(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::ALLOCATION_UPDATED_TOPIC0)
 }
-
-/// Reconstructs `ChallengeRegistered`'s canonical event signature from the
-/// REAL compiled `ArmadaNitroAdjudicator.json` ABI (`include_str!`ed
-/// above) — never hand-typed — so `challenge_registered_topic0` below is a
-/// `keccak256` genuinely verified against a compiled artifact, not just
-/// this module's own belief about the event's shape.
-fn challenge_registered_event_signature() -> &'static str {
-    static SIGNATURE: LazyLock<String> = LazyLock::new(|| {
-        let abi: Vec<serde_json::Value> =
-            serde_json::from_str(ARMADA_NITRO_ADJUDICATOR_ABI).expect("ArmadaNitroAdjudicator.json is valid JSON");
-        let event = abi
-            .iter()
-            .find(|e| {
-                e.get("type").and_then(serde_json::Value::as_str) == Some("event")
-                    && e.get("name").and_then(serde_json::Value::as_str) == Some("ChallengeRegistered")
-            })
-            .expect("ArmadaNitroAdjudicator.json defines a ChallengeRegistered event");
-        let inputs = event.get("inputs").and_then(serde_json::Value::as_array).expect("event has 'inputs'");
-        let types: Vec<String> =
-            inputs.iter().map(|i| abi_canonical_type(i).expect("well-formed ABI input")).collect();
-        format!("ChallengeRegistered({})", types.join(","))
-    });
-    &SIGNATURE
+pub fn challenge_cleared_topic0() -> B256 {
+    B256::new(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CHALLENGE_CLEARED_TOPIC0)
 }
-
 pub fn challenge_registered_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(challenge_registered_event_signature()));
-    *CELL
+    B256::new(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CHALLENGE_REGISTERED_TOPIC0)
+}
+pub fn checkpointed_topic0() -> B256 {
+    B256::new(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CHECKPOINTED_TOPIC0)
+}
+pub fn concluded_topic0() -> B256 {
+    B256::new(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CONCLUDED_TOPIC0)
+}
+pub fn deposited_topic0() -> B256 {
+    B256::new(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::DEPOSITED_TOPIC0)
+}
+pub fn reclaimed_topic0() -> B256 {
+    B256::new(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::RECLAIMED_TOPIC0)
 }
 
 const MAX_LOG_CHUNK_BLOCKS: u64 = 2000;
@@ -1294,23 +1270,303 @@ pub fn decode_pool_log(log: &Log) -> Result<Option<DecodedPoolLog>, String> {
     }
 }
 
-/// Decodes Charter `AdjudicatorSol`'s flat
-/// `ChallengeRegistered(bytes32 indexed channelId, uint256 turnNumRecord,
-/// uint256 finalizesAt, address challenger)`'s `turnNumRecord` from a raw
-/// adjudicator `Log` — `turnNumRecord` is word 0 of `log.data`,
-/// `finalizesAt` word 1, `challenger` word 2 (`channelId` is `indexed`,
-/// so it never appears in `data` at all). Returns `Ok(None)` for
-/// unrelated logs and `Err(...)` on malformed `ChallengeRegistered` ABI
-/// data — never the legacy Opus nested-`VariablePart` tuple offset
-/// parsing this flat event has no use for.
-pub fn decode_challenge_registered_turn(log: &Log) -> Result<Option<u64>, String> {
+/// JSON mirror of `nitro_abi::Allocation` — real typed `Address`/`B256`/
+/// `U256` fields stringified (the SAME hex/decimal convention every
+/// pool-log JSON struct above already uses), never the primitive types
+/// directly (this module's one JSON wire-shape boundary).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AllocationEvent {
+    pub destination: String,
+    pub amount: String,
+    #[serde(rename = "allocationType")]
+    pub allocation_type: u8,
+    pub metadata: String,
+}
+
+impl From<&nitro_abi::Allocation> for AllocationEvent {
+    fn from(a: &nitro_abi::Allocation) -> Self {
+        AllocationEvent {
+            destination: lower_b256(a.destination),
+            amount: a.amount.to_string(),
+            allocation_type: a.allocation_type,
+            metadata: format!("0x{}", lower_hex(&a.metadata)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SingleAssetExitEvent {
+    pub asset: String,
+    #[serde(rename = "assetMetadata")]
+    pub asset_metadata: String,
+    pub allocations: Vec<AllocationEvent>,
+}
+
+impl From<&nitro_abi::SingleAssetExit> for SingleAssetExitEvent {
+    fn from(e: &nitro_abi::SingleAssetExit) -> Self {
+        SingleAssetExitEvent {
+            asset: lower_addr(e.asset),
+            asset_metadata: format!("0x{}", lower_hex(&e.asset_metadata)),
+            allocations: e.allocations.iter().map(AllocationEvent::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct VariablePartEvent {
+    pub outcome: Vec<SingleAssetExitEvent>,
+    #[serde(rename = "appData")]
+    pub app_data: String,
+    #[serde(rename = "turnNum")]
+    pub turn_num: u64,
+    #[serde(rename = "isFinal")]
+    pub is_final: bool,
+}
+
+impl From<&nitro_abi::VariablePart> for VariablePartEvent {
+    fn from(vp: &nitro_abi::VariablePart) -> Self {
+        VariablePartEvent {
+            outcome: vp.outcome.iter().map(SingleAssetExitEvent::from).collect(),
+            app_data: format!("0x{}", lower_hex(&vp.app_data)),
+            turn_num: vp.turn_num,
+            is_final: vp.is_final,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChannelSignatureEvent {
+    pub v: u8,
+    pub r: String,
+    pub s: String,
+    pub raw: String,
+}
+
+impl From<&nitro_abi::ChannelSignature> for ChannelSignatureEvent {
+    fn from(sig: &nitro_abi::ChannelSignature) -> Self {
+        ChannelSignatureEvent {
+            v: sig.v,
+            r: lower_b256(sig.r),
+            s: lower_b256(sig.s),
+            raw: format!("0x{}", lower_hex(&sig.raw)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SignedVariablePartEvent {
+    #[serde(rename = "variablePart")]
+    pub variable_part: VariablePartEvent,
+    pub sigs: Vec<ChannelSignatureEvent>,
+}
+
+impl From<&nitro_abi::SignedVariablePart> for SignedVariablePartEvent {
+    fn from(svp: &nitro_abi::SignedVariablePart) -> Self {
+        SignedVariablePartEvent {
+            variable_part: VariablePartEvent::from(&svp.variable_part),
+            sigs: svp.sigs.iter().map(ChannelSignatureEvent::from).collect(),
+        }
+    }
+}
+
+/// `AdjudicatorSol.AllocationUpdated(bytes32 indexed channelId, address
+/// asset, uint256 initialHoldings, uint256 finalHoldings)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AllocationUpdatedEvent {
+    pub asset: String,
+    #[serde(rename = "initialHoldings")]
+    pub initial_holdings: String,
+    #[serde(rename = "finalHoldings")]
+    pub final_holdings: String,
+}
+
+/// `AdjudicatorSol.ChallengeCleared(bytes32 indexed channelId, uint48
+/// newTurnNumRecord)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChallengeClearedEvent {
+    #[serde(rename = "newTurnNumRecord")]
+    pub new_turn_num_record: u64,
+}
+
+/// `AdjudicatorSol.ChallengeRegistered(bytes32 indexed channelId, uint256
+/// finalizesAt, SignedVariablePart[] proof, SignedVariablePart
+/// candidate)` — full Nitro parity: `candidate.variablePart.turnNum` is
+/// the disputed state's turn number `decode_challenge_registered_turn`
+/// extracts for `core_model::step`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChallengeRegisteredEvent {
+    #[serde(rename = "finalizesAt")]
+    pub finalizes_at: String,
+    pub proof: Vec<SignedVariablePartEvent>,
+    pub candidate: SignedVariablePartEvent,
+}
+
+/// `AdjudicatorSol.Checkpointed(bytes32 indexed channelId, uint48
+/// newTurnNumRecord)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CheckpointedEvent {
+    #[serde(rename = "newTurnNumRecord")]
+    pub new_turn_num_record: u64,
+}
+
+/// `AdjudicatorSol.Concluded(bytes32 indexed channelId, uint256
+/// finalizesAt)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConcludedEvent {
+    #[serde(rename = "finalizesAt")]
+    pub finalizes_at: String,
+}
+
+/// `AdjudicatorSol.Deposited(bytes32 indexed channelId, address asset,
+/// uint256 amountHeld)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DepositedEvent {
+    pub asset: String,
+    #[serde(rename = "amountHeld")]
+    pub amount_held: String,
+}
+
+/// `AdjudicatorSol.Reclaimed(bytes32 indexed sourceChannelId)` — every
+/// field is `indexed`, so `log.data` is empty; this event carries no
+/// decoded payload at all.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReclaimedEvent {}
+
+/// Every recognized Charter `AdjudicatorSol` event kind — mirrors
+/// `PoolEventKind`'s own doc comment: a typed alphabet, not a bare
+/// `event_name` string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdjudicatorEventKind {
+    AllocationUpdated,
+    ChallengeCleared,
+    ChallengeRegistered,
+    Checkpointed,
+    Concluded,
+    Deposited,
+    Reclaimed,
+}
+
+impl AdjudicatorEventKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            AdjudicatorEventKind::AllocationUpdated => "AllocationUpdated",
+            AdjudicatorEventKind::ChallengeCleared => "ChallengeCleared",
+            AdjudicatorEventKind::ChallengeRegistered => "ChallengeRegistered",
+            AdjudicatorEventKind::Checkpointed => "Checkpointed",
+            AdjudicatorEventKind::Concluded => "Concluded",
+            AdjudicatorEventKind::Deposited => "Deposited",
+            AdjudicatorEventKind::Reclaimed => "Reclaimed",
+        }
+    }
+}
+
+/// One decoded adjudicator-contract log — a closed, typed alphabet
+/// mirroring `DecodedPoolLog`'s own doc comment: `into_data_json` is the
+/// ONE place this typed data crosses back into `indexed_event.data_json`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecodedAdjudicatorLog {
+    AllocationUpdated(AllocationUpdatedEvent),
+    ChallengeCleared(ChallengeClearedEvent),
+    ChallengeRegistered(ChallengeRegisteredEvent),
+    Checkpointed(CheckpointedEvent),
+    Concluded(ConcludedEvent),
+    Deposited(DepositedEvent),
+    Reclaimed(ReclaimedEvent),
+}
+
+impl DecodedAdjudicatorLog {
+    pub fn kind(&self) -> AdjudicatorEventKind {
+        match self {
+            DecodedAdjudicatorLog::AllocationUpdated(_) => AdjudicatorEventKind::AllocationUpdated,
+            DecodedAdjudicatorLog::ChallengeCleared(_) => AdjudicatorEventKind::ChallengeCleared,
+            DecodedAdjudicatorLog::ChallengeRegistered(_) => AdjudicatorEventKind::ChallengeRegistered,
+            DecodedAdjudicatorLog::Checkpointed(_) => AdjudicatorEventKind::Checkpointed,
+            DecodedAdjudicatorLog::Concluded(_) => AdjudicatorEventKind::Concluded,
+            DecodedAdjudicatorLog::Deposited(_) => AdjudicatorEventKind::Deposited,
+            DecodedAdjudicatorLog::Reclaimed(_) => AdjudicatorEventKind::Reclaimed,
+        }
+    }
+
+    pub fn into_data_json(self) -> String {
+        match self {
+            DecodedAdjudicatorLog::AllocationUpdated(e) => serde_json::to_string(&e).expect("serialize AllocationUpdatedEvent"),
+            DecodedAdjudicatorLog::ChallengeCleared(e) => serde_json::to_string(&e).expect("serialize ChallengeClearedEvent"),
+            DecodedAdjudicatorLog::ChallengeRegistered(e) => {
+                serde_json::to_string(&e).expect("serialize ChallengeRegisteredEvent")
+            }
+            DecodedAdjudicatorLog::Checkpointed(e) => serde_json::to_string(&e).expect("serialize CheckpointedEvent"),
+            DecodedAdjudicatorLog::Concluded(e) => serde_json::to_string(&e).expect("serialize ConcludedEvent"),
+            DecodedAdjudicatorLog::Deposited(e) => serde_json::to_string(&e).expect("serialize DepositedEvent"),
+            DecodedAdjudicatorLog::Reclaimed(e) => serde_json::to_string(&e).expect("serialize ReclaimedEvent"),
+        }
+    }
+}
+
+/// Decodes one raw `AdjudicatorSol` log into its expanded wire
+/// representation, dispatching on the generated topic0 constants above
+/// (zero hand-pasted hex — labbook Ruling 2). Returns `Ok(None)` when
+/// `topic0` is not one of the seven recognized `AdjudicatorSol` events,
+/// and `Err(...)` when a recognized `topic0` has malformed ABI data.
+/// `channelId`/`sourceChannelId` are `indexed` on every one of these
+/// events, so none of them ever appear in `log.data` — see this module's
+/// own `rust_watcher::IndexedEvent` doc comment for why the live poller
+/// path never has indexed topics to decode in the first place.
+pub fn decode_adjudicator_log(log: &Log) -> Result<Option<DecodedAdjudicatorLog>, String> {
     let Some(topic0) = log.topics.first() else {
         return Ok(None);
     };
-    if *topic0 != challenge_registered_topic0() {
-        return Ok(None);
+    let data = &log.data;
+    if *topic0 == allocation_updated_topic0() {
+        let asset = read_address(data, 0)?;
+        let initial_holdings = read_u256(data, 32)?;
+        let final_holdings = read_u256(data, 64)?;
+        Ok(Some(DecodedAdjudicatorLog::AllocationUpdated(AllocationUpdatedEvent {
+            asset: lower_addr(asset),
+            initial_holdings: initial_holdings.to_string(),
+            final_holdings: final_holdings.to_string(),
+        })))
+    } else if *topic0 == challenge_cleared_topic0() {
+        let new_turn_num_record = read_u64(data, 0)?;
+        Ok(Some(DecodedAdjudicatorLog::ChallengeCleared(ChallengeClearedEvent { new_turn_num_record })))
+    } else if *topic0 == challenge_registered_topic0() {
+        let finalizes_at = read_u256(data, 0)?;
+        let proof_offset = read_usize(data, 32)?;
+        let candidate_offset = read_usize(data, 64)?;
+        let proof = nitro_abi::decode_signed_variable_part_array(data, proof_offset)?;
+        let candidate = nitro_abi::decode_signed_variable_part(data, candidate_offset)?;
+        Ok(Some(DecodedAdjudicatorLog::ChallengeRegistered(ChallengeRegisteredEvent {
+            finalizes_at: finalizes_at.to_string(),
+            proof: proof.iter().map(SignedVariablePartEvent::from).collect(),
+            candidate: SignedVariablePartEvent::from(&candidate),
+        })))
+    } else if *topic0 == checkpointed_topic0() {
+        let new_turn_num_record = read_u64(data, 0)?;
+        Ok(Some(DecodedAdjudicatorLog::Checkpointed(CheckpointedEvent { new_turn_num_record })))
+    } else if *topic0 == concluded_topic0() {
+        let finalizes_at = read_u256(data, 0)?;
+        Ok(Some(DecodedAdjudicatorLog::Concluded(ConcludedEvent { finalizes_at: finalizes_at.to_string() })))
+    } else if *topic0 == deposited_topic0() {
+        let asset = read_address(data, 0)?;
+        let amount_held = read_u256(data, 32)?;
+        Ok(Some(DecodedAdjudicatorLog::Deposited(DepositedEvent { asset: lower_addr(asset), amount_held: amount_held.to_string() })))
+    } else if *topic0 == reclaimed_topic0() {
+        Ok(Some(DecodedAdjudicatorLog::Reclaimed(ReclaimedEvent {})))
+    } else {
+        Ok(None)
     }
-    read_u64(&log.data, 0).map(Some)
+}
+
+/// Extracts `ChallengeRegistered`'s `candidate.variablePart.turnNum` —
+/// the disputed state's turn number `EvmPoller::poll_once` feeds into
+/// `core_model::step` as `ClientEvent::ChallengeRegistered { challenge_turn }`.
+/// Returns `Ok(None)` for every other (non-`ChallengeRegistered`) log,
+/// including the other six real `AdjudicatorSol` events
+/// `decode_adjudicator_log` also recognizes.
+pub fn decode_challenge_registered_turn(log: &Log) -> Result<Option<u64>, String> {
+    match decode_adjudicator_log(log)? {
+        Some(DecodedAdjudicatorLog::ChallengeRegistered(event)) => Ok(Some(event.candidate.variable_part.turn_num)),
+        _ => Ok(None),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1341,6 +1597,17 @@ struct PendingPoolRow {
 struct PendingChallenge {
     block_number: u64,
     challenge_turn: u64,
+}
+
+/// One decoded (non-`ChallengeRegistered`-specific) adjudicator event
+/// this tick, persisted generically into `indexed_event` exactly like
+/// `PendingPoolRow` — covers ALL SEVEN real `AdjudicatorSol` events
+/// (`ChallengeRegistered` included), never only the one
+/// `core_model`-consumed turn number `PendingChallenge` tracks.
+struct PendingAdjudicatorRow {
+    block_number: u64,
+    event_name: &'static str,
+    data_json: String,
 }
 
 fn read_synced_through_block(db_path: &Path, chain_id: u64) -> Result<Option<u64>, String> {
@@ -1423,6 +1690,7 @@ struct AddedBlock {
     number: u64,
     pool_rows: Vec<PendingPoolRow>,
     challenges: Vec<PendingChallenge>,
+    adjudicator_rows: Vec<PendingAdjudicatorRow>,
 }
 
 /// The live chain watcher for one configured chain (the hub, or one
@@ -1526,20 +1794,21 @@ impl EvmPoller {
             let events = self.engine.store().list_events(&bp.hash).map_err(|e| e.to_string())?;
             let mut pool_rows = Vec::new();
             let mut challenges = Vec::new();
+            let mut adjudicator_rows = Vec::new();
             for event in &events {
                 let log = log_from_indexed_event(event)?;
                 let is_pool = self.cfg.pool.is_some_and(|p| p.as_slice() == event.contract.as_slice());
                 let is_adjudicator = self.cfg.adjudicator.is_some_and(|a| a.as_slice() == event.contract.as_slice());
                 // A decode failure for ONE event is reported and skipped,
                 // never fatal for the whole tick: this module's own
-                // `decode_pool_log`/`decode_challenge_registered_turn`
-                // already fail closed (an `Err` here never becomes a
-                // silently-accepted value), so the ONLY question left is
-                // whether one malformed/unexpected log should also block
-                // every OTHER, legitimate event this same tick found —
-                // it must not (a real `AdjudicatorSol`/`PoolSol` would
-                // never emit malformed ABI data under these topics in the
-                // first place; this guards against a non-conforming or
+                // `decode_pool_log`/`decode_adjudicator_log` already fail
+                // closed (an `Err` here never becomes a silently-accepted
+                // value), so the ONLY question left is whether one
+                // malformed/unexpected log should also block every
+                // OTHER, legitimate event this same tick found — it must
+                // not (a real `AdjudicatorSol`/`PoolSol` would never emit
+                // malformed ABI data under these topics in the first
+                // place; this guards against a non-conforming or
                 // adversarial contract at the watched address, not a
                 // defect in the decoders themselves).
                 if is_pool {
@@ -1557,13 +1826,23 @@ impl EvmPoller {
                         ),
                     }
                 } else if is_adjudicator {
-                    match decode_challenge_registered_turn(&log) {
-                        Ok(Some(challenge_turn)) => {
-                            challenges.push(PendingChallenge { block_number: event.block_number, challenge_turn })
+                    match decode_adjudicator_log(&log) {
+                        Ok(Some(decoded)) => {
+                            if let DecodedAdjudicatorLog::ChallengeRegistered(ev) = &decoded {
+                                challenges.push(PendingChallenge {
+                                    block_number: event.block_number,
+                                    challenge_turn: ev.candidate.variable_part.turn_num,
+                                });
+                            }
+                            adjudicator_rows.push(PendingAdjudicatorRow {
+                                block_number: event.block_number,
+                                event_name: decoded.kind().as_str(),
+                                data_json: decoded.into_data_json(),
+                            });
                         }
                         Ok(None) => {}
                         Err(e) => eprintln!(
-                            "armada-daemon: evm poller: skipping unparseable ChallengeRegistered log at block {} log {}: {e}",
+                            "armada-daemon: evm poller: skipping unparseable adjudicator log at block {} log {}: {e}",
                             event.block_number, event.log_index
                         ),
                     }
@@ -1575,6 +1854,7 @@ impl EvmPoller {
                 number: bp.number,
                 pool_rows,
                 challenges,
+                adjudicator_rows,
             });
         }
 
@@ -1631,15 +1911,11 @@ impl EvmPoller {
                 )
                 .map_err(|e| e.to_string())?;
             }
-            for ch in &block.challenges {
+            for row in &block.adjudicator_rows {
                 tx.execute(
                     "INSERT INTO indexed_event (block_hash, block_number, contract, event_name, data_json) \
-                     VALUES (?1, ?2, 'ArmadaNitroAdjudicator', 'ChallengeRegistered', ?3)",
-                    params![
-                        block.hash_hex,
-                        ch.block_number as i64,
-                        serde_json::json!({ "challenge_turn": ch.challenge_turn }).to_string()
-                    ],
+                     VALUES (?1, ?2, 'ArmadaNitroAdjudicator', ?3, ?4)",
+                    params![block.hash_hex, row.block_number as i64, row.event_name, row.data_json],
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -2083,8 +2359,50 @@ mod tests {
         assert_eq!(
             challenge_registered_topic0().0,
             [
-                0x60, 0xca, 0xf6, 0xd0, 0x42, 0xcb, 0x22, 0x32, 0x8b, 0xf5, 0xb4, 0x00, 0x71, 0x25, 0xa6, 0x2f, 0xa2,
-                0x8c, 0x89, 0x27, 0x73, 0x01, 0x00, 0x2c, 0xfc, 0xdb, 0xe3, 0xc2, 0x39, 0xc8, 0xb8, 0x36,
+                0x94, 0xbc, 0xf4, 0xc9, 0x71, 0x9d, 0x53, 0x76, 0xc1, 0x4d, 0x0d, 0x25, 0x9d, 0x0f, 0x35, 0x6d, 0x50,
+                0xa8, 0xe7, 0xe6, 0x58, 0x2e, 0x96, 0xcb, 0xf5, 0xbc, 0x3f, 0x59, 0xe4, 0x17, 0xa1, 0xc2,
+            ]
+        );
+        assert_eq!(
+            allocation_updated_topic0().0,
+            [
+                0x0e, 0x70, 0x4f, 0xf9, 0x9c, 0xaf, 0x81, 0x49, 0xa2, 0x7b, 0xcf, 0x6e, 0xfe, 0xfe, 0x38, 0xc2, 0xd4,
+                0x76, 0x85, 0x4d, 0x60, 0xa7, 0x30, 0xde, 0x56, 0x40, 0x66, 0x94, 0x7e, 0xbc, 0x9b, 0x99,
+            ]
+        );
+        assert_eq!(
+            challenge_cleared_topic0().0,
+            [
+                0x07, 0xda, 0x0a, 0x06, 0x74, 0xfb, 0x92, 0x1e, 0x48, 0x40, 0x18, 0xc8, 0xb8, 0x1d, 0x80, 0xe2, 0x92,
+                0x74, 0x5e, 0x5d, 0x8e, 0xd1, 0x34, 0xb5, 0x80, 0xc8, 0xb9, 0xc6, 0x31, 0xc5, 0xe9, 0xe0,
+            ]
+        );
+        assert_eq!(
+            checkpointed_topic0().0,
+            [
+                0xf3, 0xf2, 0xd5, 0x57, 0x4c, 0x50, 0xe5, 0x81, 0xf1, 0xa2, 0x37, 0x1f, 0xac, 0x7d, 0xee, 0x87, 0xf7,
+                0xc6, 0xd5, 0x99, 0xa4, 0x96, 0x76, 0x5f, 0xbf, 0xa2, 0x54, 0x7c, 0xe7, 0xfd, 0x5f, 0x1a,
+            ]
+        );
+        assert_eq!(
+            concluded_topic0().0,
+            [
+                0xa7, 0x05, 0xf9, 0xe4, 0x12, 0x53, 0xd7, 0xda, 0xeb, 0x0b, 0x59, 0x07, 0x86, 0xff, 0xd8, 0x27, 0x9e,
+                0x33, 0x6e, 0x33, 0x14, 0x84, 0x63, 0xca, 0x6c, 0xac, 0x18, 0x52, 0xff, 0x6c, 0xf5, 0x78,
+            ]
+        );
+        assert_eq!(
+            deposited_topic0().0,
+            [
+                0x87, 0xd4, 0xc0, 0xb5, 0xe3, 0x0d, 0x68, 0x08, 0xbc, 0x8a, 0x94, 0xba, 0x1c, 0x4d, 0x83, 0x9b, 0x29,
+                0xd6, 0x64, 0x15, 0x15, 0x51, 0xa3, 0x17, 0x53, 0x38, 0x7e, 0xe9, 0xef, 0x48, 0x42, 0x9b,
+            ]
+        );
+        assert_eq!(
+            reclaimed_topic0().0,
+            [
+                0xbe, 0x9e, 0x48, 0x5e, 0x7f, 0x7a, 0xce, 0x1e, 0xaf, 0x28, 0x97, 0xca, 0x54, 0x83, 0xcd, 0xb8, 0xbf,
+                0x05, 0xd6, 0x5d, 0x8b, 0x66, 0x0c, 0x18, 0x07, 0x0a, 0xcc, 0x75, 0x96, 0x52, 0x94, 0x46,
             ]
         );
         assert_eq!(

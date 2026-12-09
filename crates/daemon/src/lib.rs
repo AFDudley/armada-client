@@ -23,6 +23,7 @@ pub mod metalex;
 pub mod metalex_cyberraise;
 pub mod metalex_funding;
 pub mod metalex_nitro;
+pub mod nitro_abi;
 pub mod poseidon;
 pub mod relay;
 pub mod routes;

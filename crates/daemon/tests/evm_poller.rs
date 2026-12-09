@@ -285,16 +285,31 @@ fn encode_unshield_data(to: &str, token_type: u8, token_addr: &str, token_sub_id
     out
 }
 
-/// Real Charter `AdjudicatorSol` ABI layout for `ChallengeRegistered(bytes32
-/// indexed channelId, uint256 turnNumRecord, uint256 finalizesAt, address
-/// challenger)` — `channelId` is `indexed` (lives in `topics[1]`, never
-/// `data`); `data` is three flat 32-byte words, never the legacy Opus
-/// nested-`VariablePart`/`SignedVariablePart` tuple layout.
-fn encode_challenge_registered_data(turn_num: u64, finalizes_at: u64, challenger: &str) -> Vec<u8> {
+/// Real full-Nitro Charter `AdjudicatorSol` ABI layout for
+/// `ChallengeRegistered(bytes32 indexed channelId, uint256 finalizesAt,
+/// SignedVariablePart[] proof, SignedVariablePart candidate)` —
+/// `channelId` is `indexed` (lives in `topics[1]`, never `data`); `data`
+/// is `(finalizesAt, proof, candidate)` ABI-encoded via
+/// `armada_daemon::nitro_abi` (the SAME typed encoder `checkpoint_abi.rs`
+/// uses for `checkpoint()`), with an otherwise-empty `candidate` carrying
+/// only `turnNum` and an empty `proof` array — never the legacy flat
+/// `(turnNumRecord, finalizesAt, challenger)` 3-word layout.
+fn encode_challenge_registered_data(turn_num: u64, finalizes_at: u64) -> Vec<u8> {
+    use armada_daemon::nitro_abi::{encode_signed_variable_part, SignedVariablePart, VariablePart};
+    let candidate = SignedVariablePart {
+        variable_part: VariablePart { outcome: vec![], app_data: vec![], turn_num, is_final: false },
+        sigs: vec![],
+    };
+    let candidate_block = encode_signed_variable_part(&candidate);
+    let proof_block = pad_u64(0); // empty SignedVariablePart[] proof: just its own length word (0)
+
+    let head_len = 3 * 32;
     let mut out = Vec::new();
-    out.extend_from_slice(&pad_u64(turn_num));
-    out.extend_from_slice(&pad_u64(finalizes_at));
-    out.extend_from_slice(&pad_addr(challenger));
+    out.extend_from_slice(&U256::from(finalizes_at).to_be_bytes::<32>());
+    out.extend_from_slice(&U256::from(head_len as u64).to_be_bytes::<32>()); // proof offset
+    out.extend_from_slice(&U256::from((head_len + proof_block.len()) as u64).to_be_bytes::<32>()); // candidate offset
+    out.extend_from_slice(&proof_block);
+    out.extend_from_slice(&candidate_block);
     out
 }
 
@@ -638,7 +653,7 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
     let challenge_log = Log {
         address: adj,
         topics: vec![challenge_registered_topic0(), B256::ZERO],
-        data: encode_challenge_registered_data(7, 999, "0x6666666666666666666666666666666666666666"),
+        data: encode_challenge_registered_data(7, 999),
         block_number: 11,
         block_hash,
         transaction_hash: tx_hash,
@@ -782,7 +797,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
         "0x4444444444444444444444444444444444444444444444444444444444444444",
     );
 
-    let challenge_data = encode_challenge_registered_data(1, 1234, "0x7777777777777777777777777777777777777777");
+    let challenge_data = encode_challenge_registered_data(1, 1234);
     rpc.push_log(
         ADJ_ADDR,
         vec![

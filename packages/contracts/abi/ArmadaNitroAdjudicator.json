@@ -27,17 +27,17 @@
   },
   {
     "inputs": [],
-    "name": "badSig",
+    "name": "badAssetIndex",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "badOutcome",
     "type": "error"
   },
   {
     "inputs": [],
     "name": "challengerNotParticipant",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "channelFinalized",
     "type": "error"
   },
   {
@@ -62,7 +62,7 @@
   },
   {
     "inputs": [],
-    "name": "depositNotPositive",
+    "name": "depositNotIncreasing",
     "type": "error"
   },
   {
@@ -77,7 +77,22 @@
   },
   {
     "inputs": [],
+    "name": "guaranteeAmountMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "heldMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "indicesNotSupported",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "malformed",
     "type": "error"
   },
   {
@@ -87,7 +102,12 @@
   },
   {
     "inputs": [],
-    "name": "noHoldings",
+    "name": "newOutcomeLengthMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "newOutcomeMismatch",
     "type": "error"
   },
   {
@@ -117,7 +137,17 @@
   },
   {
     "inputs": [],
-    "name": "notIncreasing",
+    "name": "notFoundLeft",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "notFoundRight",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "notGuarantee",
     "type": "error"
   },
   {
@@ -127,27 +157,52 @@
   },
   {
     "inputs": [],
-    "name": "notSingleState",
-    "type": "error"
-  },
-  {
-    "inputs": [],
     "name": "notSingleTransaction",
     "type": "error"
   },
   {
     "inputs": [],
-    "name": "outcomeMismatch",
+    "name": "notSupported",
     "type": "error"
   },
   {
     "inputs": [],
-    "name": "overAllocation",
+    "name": "notUnanimous",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "payoutCountMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "payoutNotErc20",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "payoutValueMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "payoutWrongAsset",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "payoutWrongDestination",
     "type": "error"
   },
   {
     "inputs": [],
     "name": "poolCallFailed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "poseidonFailed",
     "type": "error"
   },
   {
@@ -177,6 +232,11 @@
   },
   {
     "inputs": [],
+    "name": "targetAssetMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "tooManyAllocations",
     "type": "error"
   },
@@ -192,12 +252,17 @@
   },
   {
     "inputs": [],
-    "name": "transferNotMint",
+    "name": "tooManyProofStates",
     "type": "error"
   },
   {
     "inputs": [],
-    "name": "turnNumMismatch",
+    "name": "tooManySigs",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "transferNotMint",
     "type": "error"
   },
   {
@@ -212,22 +277,7 @@
   },
   {
     "inputs": [],
-    "name": "wrongAsset",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "wrongChainId",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "wrongNullifiers",
-    "type": "error"
-  },
-  {
-    "inputs": [],
-    "name": "wrongSigCount",
+    "name": "wrongChannelMode",
     "type": "error"
   },
   {
@@ -241,8 +291,20 @@
       },
       {
         "indexed": false,
+        "internalType": "address",
+        "name": "asset",
+        "type": "address"
+      },
+      {
+        "indexed": false,
         "internalType": "uint256",
         "name": "initialHoldings",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "finalHoldings",
         "type": "uint256"
       }
     ],
@@ -260,9 +322,9 @@
       },
       {
         "indexed": false,
-        "internalType": "uint256",
+        "internalType": "uint48",
         "name": "newTurnNumRecord",
-        "type": "uint256"
+        "type": "uint48"
       }
     ],
     "name": "ChallengeCleared",
@@ -280,23 +342,232 @@
       {
         "indexed": false,
         "internalType": "uint256",
-        "name": "turnNumRecord",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
         "name": "finalizesAt",
         "type": "uint256"
       },
       {
+        "components": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
+          }
+        ],
         "indexed": false,
-        "internalType": "address",
-        "name": "challenger",
-        "type": "address"
+        "internalType": "struct AdjudicatorSol.SignedVariablePart[]",
+        "name": "proof",
+        "type": "tuple[]"
+      },
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct AdjudicatorSol.SignedVariablePart",
+        "name": "candidate",
+        "type": "tuple"
       }
     ],
     "name": "ChallengeRegistered",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "channelId",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint48",
+        "name": "newTurnNumRecord",
+        "type": "uint48"
+      }
+    ],
+    "name": "Checkpointed",
     "type": "event"
   },
   {
@@ -344,6 +615,19 @@
     "type": "event"
   },
   {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "bytes32",
+        "name": "sourceChannelId",
+        "type": "bytes32"
+      }
+    ],
+    "name": "Reclaimed",
+    "type": "event"
+  },
+  {
     "inputs": [
       {
         "components": [
@@ -353,14 +637,19 @@
             "type": "address[]"
           },
           {
-            "internalType": "uint256",
-            "name": "chainId",
-            "type": "uint256"
+            "internalType": "uint64",
+            "name": "channelNonce",
+            "type": "uint64"
           },
           {
-            "internalType": "uint256",
+            "internalType": "address",
+            "name": "appDefinition",
+            "type": "address"
+          },
+          {
+            "internalType": "uint48",
             "name": "challengeDuration",
-            "type": "uint256"
+            "type": "uint48"
           }
         ],
         "internalType": "struct AdjudicatorSol.FixedPart",
@@ -368,63 +657,204 @@
         "type": "tuple"
       },
       {
-        "internalType": "uint256",
-        "name": "largestTurnNum",
-        "type": "uint256"
-      },
-      {
         "components": [
           {
-            "internalType": "bytes",
-            "name": "outcome",
-            "type": "bytes"
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
           },
           {
-            "internalType": "bytes",
-            "name": "appData",
-            "type": "bytes"
-          },
-          {
-            "internalType": "uint256",
-            "name": "turnNum",
-            "type": "uint256"
-          },
-          {
-            "internalType": "bool",
-            "name": "isFinal",
-            "type": "bool"
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
           }
         ],
-        "internalType": "struct AdjudicatorSol.VariablePart[]",
-        "name": "variableParts",
+        "internalType": "struct AdjudicatorSol.SignedVariablePart[]",
+        "name": "proof",
         "type": "tuple[]"
       },
       {
         "components": [
           {
-            "internalType": "uint8",
-            "name": "v",
-            "type": "uint8"
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
           },
           {
-            "internalType": "bytes32",
-            "name": "r",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "s",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes",
-            "name": "raw",
-            "type": "bytes"
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
           }
         ],
-        "internalType": "struct AdjudicatorSol.ChannelSignature[]",
-        "name": "sigs",
-        "type": "tuple[]"
+        "internalType": "struct AdjudicatorSol.SignedVariablePart",
+        "name": "candidate",
+        "type": "tuple"
       },
       {
         "components": [
@@ -469,14 +899,19 @@
             "type": "address[]"
           },
           {
-            "internalType": "uint256",
-            "name": "chainId",
-            "type": "uint256"
+            "internalType": "uint64",
+            "name": "channelNonce",
+            "type": "uint64"
           },
           {
-            "internalType": "uint256",
+            "internalType": "address",
+            "name": "appDefinition",
+            "type": "address"
+          },
+          {
+            "internalType": "uint48",
             "name": "challengeDuration",
-            "type": "uint256"
+            "type": "uint48"
           }
         ],
         "internalType": "struct AdjudicatorSol.FixedPart",
@@ -484,63 +919,204 @@
         "type": "tuple"
       },
       {
-        "internalType": "uint256",
-        "name": "largestTurnNum",
-        "type": "uint256"
-      },
-      {
         "components": [
           {
-            "internalType": "bytes",
-            "name": "outcome",
-            "type": "bytes"
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
           },
           {
-            "internalType": "bytes",
-            "name": "appData",
-            "type": "bytes"
-          },
-          {
-            "internalType": "uint256",
-            "name": "turnNum",
-            "type": "uint256"
-          },
-          {
-            "internalType": "bool",
-            "name": "isFinal",
-            "type": "bool"
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
           }
         ],
-        "internalType": "struct AdjudicatorSol.VariablePart[]",
-        "name": "variableParts",
+        "internalType": "struct AdjudicatorSol.SignedVariablePart[]",
+        "name": "proof",
         "type": "tuple[]"
       },
       {
         "components": [
           {
-            "internalType": "uint8",
-            "name": "v",
-            "type": "uint8"
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
           },
           {
-            "internalType": "bytes32",
-            "name": "r",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "s",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes",
-            "name": "raw",
-            "type": "bytes"
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
           }
         ],
-        "internalType": "struct AdjudicatorSol.ChannelSignature[]",
-        "name": "sigs",
-        "type": "tuple[]"
+        "internalType": "struct AdjudicatorSol.SignedVariablePart",
+        "name": "candidate",
+        "type": "tuple"
       }
     ],
     "name": "checkpoint",
@@ -558,14 +1134,19 @@
             "type": "address[]"
           },
           {
-            "internalType": "uint256",
-            "name": "chainId",
-            "type": "uint256"
+            "internalType": "uint64",
+            "name": "channelNonce",
+            "type": "uint64"
           },
           {
-            "internalType": "uint256",
+            "internalType": "address",
+            "name": "appDefinition",
+            "type": "address"
+          },
+          {
+            "internalType": "uint48",
             "name": "challengeDuration",
-            "type": "uint256"
+            "type": "uint48"
           }
         ],
         "internalType": "struct AdjudicatorSol.FixedPart",
@@ -575,56 +1156,102 @@
       {
         "components": [
           {
-            "internalType": "bytes",
-            "name": "outcome",
-            "type": "bytes"
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
           },
           {
-            "internalType": "bytes",
-            "name": "appData",
-            "type": "bytes"
-          },
-          {
-            "internalType": "uint256",
-            "name": "turnNum",
-            "type": "uint256"
-          },
-          {
-            "internalType": "bool",
-            "name": "isFinal",
-            "type": "bool"
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
           }
         ],
-        "internalType": "struct AdjudicatorSol.VariablePart",
-        "name": "variablePart",
+        "internalType": "struct AdjudicatorSol.SignedVariablePart",
+        "name": "candidate",
         "type": "tuple"
-      },
-      {
-        "components": [
-          {
-            "internalType": "uint8",
-            "name": "v",
-            "type": "uint8"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "r",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "s",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes",
-            "name": "raw",
-            "type": "bytes"
-          }
-        ],
-        "internalType": "struct AdjudicatorSol.ChannelSignature[]",
-        "name": "sigs",
-        "type": "tuple[]"
       }
     ],
     "name": "conclude",
@@ -666,6 +1293,11 @@
       {
         "internalType": "uint256",
         "name": "expectedHeld",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "depositRandom",
         "type": "uint256"
       },
       {
@@ -909,6 +1541,47 @@
   {
     "inputs": [
       {
+        "components": [
+          {
+            "internalType": "address[]",
+            "name": "participants",
+            "type": "address[]"
+          },
+          {
+            "internalType": "uint64",
+            "name": "channelNonce",
+            "type": "uint64"
+          },
+          {
+            "internalType": "address",
+            "name": "appDefinition",
+            "type": "address"
+          },
+          {
+            "internalType": "uint48",
+            "name": "challengeDuration",
+            "type": "uint48"
+          }
+        ],
+        "internalType": "struct AdjudicatorSol.FixedPart",
+        "name": "fixedPart",
+        "type": "tuple"
+      }
+    ],
+    "name": "getChannelId",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "address",
         "name": "asset",
         "type": "address"
@@ -965,9 +1638,421 @@
   {
     "inputs": [
       {
-        "internalType": "address",
-        "name": "asset",
-        "type": "address"
+        "components": [
+          {
+            "internalType": "bytes32",
+            "name": "sourceChannelId",
+            "type": "bytes32"
+          },
+          {
+            "components": [
+              {
+                "internalType": "address[]",
+                "name": "participants",
+                "type": "address[]"
+              },
+              {
+                "internalType": "uint64",
+                "name": "channelNonce",
+                "type": "uint64"
+              },
+              {
+                "internalType": "address",
+                "name": "appDefinition",
+                "type": "address"
+              },
+              {
+                "internalType": "uint48",
+                "name": "challengeDuration",
+                "type": "uint48"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.FixedPart",
+            "name": "fixedPart",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
+          },
+          {
+            "internalType": "bytes",
+            "name": "sourceOutcomeBytes",
+            "type": "bytes"
+          },
+          {
+            "internalType": "uint256",
+            "name": "sourceAssetIndex",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "indexOfTargetInSource",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "targetStateHash",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes",
+            "name": "targetOutcomeBytes",
+            "type": "bytes"
+          },
+          {
+            "internalType": "uint256",
+            "name": "targetAssetIndex",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct AdjudicatorSol.ReclaimArgs",
+        "name": "args",
+        "type": "tuple"
+      },
+      {
+        "internalType": "bytes",
+        "name": "newSourceOutcomeBytes",
+        "type": "bytes"
+      },
+      {
+        "internalType": "uint256",
+        "name": "sourceRandom",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "targetRandom",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "uint256",
+                    "name": "x",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "y",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.G1Point",
+                "name": "a",
+                "type": "tuple"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "uint256[2]",
+                    "name": "x",
+                    "type": "uint256[2]"
+                  },
+                  {
+                    "internalType": "uint256[2]",
+                    "name": "y",
+                    "type": "uint256[2]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.G2Point",
+                "name": "b",
+                "type": "tuple"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "uint256",
+                    "name": "x",
+                    "type": "uint256"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "y",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.G1Point",
+                "name": "c",
+                "type": "tuple"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.SnarkProof",
+            "name": "proof",
+            "type": "tuple"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "merkleRoot",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "nullifiers",
+            "type": "bytes32[]"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "commitments",
+            "type": "bytes32[]"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint16",
+                "name": "treeNumber",
+                "type": "uint16"
+              },
+              {
+                "internalType": "uint72",
+                "name": "minGasPrice",
+                "type": "uint72"
+              },
+              {
+                "internalType": "enum AdjudicatorSol.UnshieldType",
+                "name": "unshield",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint64",
+                "name": "chainID",
+                "type": "uint64"
+              },
+              {
+                "internalType": "address",
+                "name": "adaptContract",
+                "type": "address"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "adaptParams",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "bytes32[4]",
+                    "name": "ciphertext",
+                    "type": "bytes32[4]"
+                  },
+                  {
+                    "internalType": "bytes32",
+                    "name": "blindedSenderViewingKey",
+                    "type": "bytes32"
+                  },
+                  {
+                    "internalType": "bytes32",
+                    "name": "blindedReceiverViewingKey",
+                    "type": "bytes32"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "annotationData",
+                    "type": "bytes"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "memo",
+                    "type": "bytes"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.CommitmentCiphertext[]",
+                "name": "commitmentCiphertext",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "ownerField",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "bytes32",
+                    "name": "npk",
+                    "type": "bytes32"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.TokenType",
+                        "name": "tokenType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "address",
+                        "name": "tokenAddress",
+                        "type": "address"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "tokenSubID",
+                        "type": "uint256"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.TokenData",
+                    "name": "token",
+                    "type": "tuple"
+                  },
+                  {
+                    "internalType": "uint120",
+                    "name": "value",
+                    "type": "uint120"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.CommitmentPreimage[]",
+                "name": "publicOutputs",
+                "type": "tuple[]"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.BoundParams",
+            "name": "boundParams",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "bytes32",
+                "name": "npk",
+                "type": "bytes32"
+              },
+              {
+                "components": [
+                  {
+                    "internalType": "enum AdjudicatorSol.TokenType",
+                    "name": "tokenType",
+                    "type": "uint8"
+                  },
+                  {
+                    "internalType": "address",
+                    "name": "tokenAddress",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "uint256",
+                    "name": "tokenSubID",
+                    "type": "uint256"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.TokenData",
+                "name": "token",
+                "type": "tuple"
+              },
+              {
+                "internalType": "uint120",
+                "name": "value",
+                "type": "uint120"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.CommitmentPreimage",
+            "name": "unshieldPreimage",
+            "type": "tuple"
+          }
+        ],
+        "internalType": "struct AdjudicatorSol.Transaction[]",
+        "name": "spendTx",
+        "type": "tuple[]"
+      }
+    ],
+    "name": "reclaim",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "components": [
+          {
+            "internalType": "address[]",
+            "name": "participants",
+            "type": "address[]"
+          },
+          {
+            "internalType": "uint64",
+            "name": "channelNonce",
+            "type": "uint64"
+          },
+          {
+            "internalType": "address",
+            "name": "appDefinition",
+            "type": "address"
+          },
+          {
+            "internalType": "uint48",
+            "name": "challengeDuration",
+            "type": "uint48"
+          }
+        ],
+        "internalType": "struct AdjudicatorSol.FixedPart",
+        "name": "fixedPart",
+        "type": "tuple"
       },
       {
         "internalType": "bytes32",
@@ -975,9 +2060,233 @@
         "type": "bytes32"
       },
       {
+        "components": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
+          }
+        ],
+        "internalType": "struct AdjudicatorSol.SignedVariablePart[]",
+        "name": "proof",
+        "type": "tuple[]"
+      },
+      {
+        "components": [
+          {
+            "components": [
+              {
+                "components": [
+                  {
+                    "internalType": "address",
+                    "name": "asset",
+                    "type": "address"
+                  },
+                  {
+                    "internalType": "bytes",
+                    "name": "assetMetadata",
+                    "type": "bytes"
+                  },
+                  {
+                    "components": [
+                      {
+                        "internalType": "bytes32",
+                        "name": "destination",
+                        "type": "bytes32"
+                      },
+                      {
+                        "internalType": "uint256",
+                        "name": "amount",
+                        "type": "uint256"
+                      },
+                      {
+                        "internalType": "uint8",
+                        "name": "allocationType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.Allocation[]",
+                    "name": "allocations",
+                    "type": "tuple[]"
+                  }
+                ],
+                "internalType": "struct AdjudicatorSol.SingleAssetExit[]",
+                "name": "outcome",
+                "type": "tuple[]"
+              },
+              {
+                "internalType": "bytes",
+                "name": "appData",
+                "type": "bytes"
+              },
+              {
+                "internalType": "uint48",
+                "name": "turnNum",
+                "type": "uint48"
+              },
+              {
+                "internalType": "bool",
+                "name": "isFinal",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.VariablePart",
+            "name": "variablePart",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "v",
+                "type": "uint8"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "r",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes32",
+                "name": "s",
+                "type": "bytes32"
+              },
+              {
+                "internalType": "bytes",
+                "name": "raw",
+                "type": "bytes"
+              }
+            ],
+            "internalType": "struct AdjudicatorSol.ChannelSignature[]",
+            "name": "sigs",
+            "type": "tuple[]"
+          }
+        ],
+        "internalType": "struct AdjudicatorSol.SignedVariablePart",
+        "name": "candidate",
+        "type": "tuple"
+      }
+    ],
+    "name": "stateIsSupported",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "assetIndex",
+        "type": "uint256"
+      },
+      {
         "internalType": "bytes32",
-        "name": "outcomeHash",
+        "name": "fromChannelId",
         "type": "bytes32"
+      },
+      {
+        "internalType": "bytes",
+        "name": "outcomeBytes",
+        "type": "bytes"
       },
       {
         "internalType": "bytes32",
@@ -985,48 +2294,14 @@
         "type": "bytes32"
       },
       {
-        "components": [
-          {
-            "internalType": "address",
-            "name": "asset",
-            "type": "address"
-          },
-          {
-            "internalType": "bytes",
-            "name": "assetMetadata",
-            "type": "bytes"
-          },
-          {
-            "components": [
-              {
-                "internalType": "bytes32",
-                "name": "destination",
-                "type": "bytes32"
-              },
-              {
-                "internalType": "uint256",
-                "name": "amount",
-                "type": "uint256"
-              },
-              {
-                "internalType": "uint8",
-                "name": "allocationType",
-                "type": "uint8"
-              },
-              {
-                "internalType": "bytes",
-                "name": "metadata",
-                "type": "bytes"
-              }
-            ],
-            "internalType": "struct AdjudicatorSol.Allocation[]",
-            "name": "allocations",
-            "type": "tuple[]"
-          }
-        ],
-        "internalType": "struct AdjudicatorSol.SingleAssetExit",
-        "name": "exit",
-        "type": "tuple"
+        "internalType": "uint256[]",
+        "name": "indices",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "uint256",
+        "name": "remainderRandom",
+        "type": "uint256"
       },
       {
         "components": [

@@ -16,7 +16,7 @@ function loadAbi(name: string): readonly object[] {
 /** Exported ABI for ArmadaNitroAdjudicator (from armada-nitro, see abi/SOURCE.json). */
 export const adjudicatorAbi = loadAbi("ArmadaNitroAdjudicator");
 /** Exported ABI for HubCustodian (the real Charter-emitted HubCustodianSol, from armada-laconic-mono — see abi/CLAUDE.md). */
-export const custodianAbi = loadAbi("HubCustodian");
+export const custodianAbi = loadAbi("HubCustodianSol");
 
 interface LinkReferenceSpot {
   readonly start: number;

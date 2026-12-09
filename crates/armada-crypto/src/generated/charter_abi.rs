@@ -25,8 +25,14 @@ pub mod pool_sol {
     pub const UNSHIELD_TOPIC0: [u8; 32] = [0xd9, 0x3c, 0xf8, 0x95, 0xc7, 0xd5, 0xb2, 0xcd, 0x7d, 0xc7, 0xa0, 0x98, 0xb6, 0x78, 0xb3, 0x08, 0x9f, 0x37, 0xd9, 0x1f, 0x48, 0xd9, 0xb8, 0x3a, 0x08, 0x00, 0xa9, 0x1c, 0xbd, 0xf0, 0x52, 0x84];
     /// `merkleRoot()`
     pub const MERKLE_ROOT_SELECTOR: [u8; 4] = [0x2e, 0xb4, 0xa7, 0xab];
+    /// `nextLeafIndex()`
+    pub const NEXT_LEAF_INDEX_SELECTOR: [u8; 4] = [0x0b, 0xe4, 0xf4, 0x22];
+    /// `nullifiers(uint256,bytes32)`
+    pub const NULLIFIERS_SELECTOR: [u8; 4] = [0xf1, 0x9e, 0xa9, 0x03];
     /// `preimageOf(bytes32)`
     pub const PREIMAGE_OF_SELECTOR: [u8; 4] = [0xae, 0xa8, 0x43, 0x75];
+    /// `rootHistory(uint256,bytes32)`
+    pub const ROOT_HISTORY_SELECTOR: [u8; 4] = [0xc7, 0x18, 0xdb, 0xda];
     /// `setFeeRatio(uint128,uint128)`
     pub const SET_FEE_RATIO_SELECTOR: [u8; 4] = [0xb8, 0xae, 0x30, 0x22];
     /// `shield(((bytes32,(uint8,address,uint256),uint120),(bytes32[3],bytes32))[],address)`
@@ -39,7 +45,7 @@ pub mod pool_sol {
     pub const TREE_NUMBER_SELECTOR: [u8; 4] = [0x66, 0x50, 0x33, 0x15];
 }
 
-/// Generated from `packages/contracts/abi/HubCustodian.json`.
+/// Generated from `packages/contracts/abi/HubCustodianSol.json`.
 pub mod hub_custodian {
     /// `Executed(uint256,address,uint256,bytes)`
     pub const EXECUTED_TOPIC0: [u8; 32] = [0x1f, 0x92, 0x0d, 0xbd, 0xa5, 0x97, 0xd7, 0xbf, 0x95, 0x03, 0x54, 0x64, 0x17, 0x0f, 0xa5, 0x8d, 0x0a, 0x4b, 0x57, 0xf1, 0x3a, 0x1c, 0x31, 0x5a, 0xce, 0x67, 0x93, 0xb9, 0xf6, 0x36, 0x88, 0xb8];
@@ -65,32 +71,48 @@ pub mod hub_custodian {
 
 /// Generated from `packages/contracts/abi/ArmadaNitroAdjudicator.json`.
 pub mod armada_nitro_adjudicator {
-    /// `AllocationUpdated(bytes32,uint256)`
-    pub const ALLOCATION_UPDATED_TOPIC0: [u8; 32] = [0x1b, 0x69, 0xea, 0x2d, 0xea, 0x10, 0xea, 0x47, 0x97, 0xea, 0xd7, 0x69, 0x2e, 0x71, 0x92, 0x00, 0xc9, 0xc5, 0x2c, 0xba, 0x6f, 0xb5, 0xdf, 0xc8, 0xdd, 0x9d, 0x53, 0x06, 0xa8, 0xf3, 0xfe, 0x18];
-    /// `ChallengeCleared(bytes32,uint256)`
-    pub const CHALLENGE_CLEARED_TOPIC0: [u8; 32] = [0x2f, 0xf6, 0x47, 0x0c, 0xe3, 0x0f, 0xcc, 0x06, 0x14, 0xd5, 0xdf, 0x9c, 0x8e, 0x95, 0xc4, 0xeb, 0xa9, 0x8f, 0x89, 0x77, 0x46, 0xff, 0x8e, 0xec, 0xf7, 0x08, 0xee, 0xc7, 0xb1, 0x05, 0x09, 0x02];
-    /// `ChallengeRegistered(bytes32,uint256,uint256,address)`
-    pub const CHALLENGE_REGISTERED_TOPIC0: [u8; 32] = [0x60, 0xca, 0xf6, 0xd0, 0x42, 0xcb, 0x22, 0x32, 0x8b, 0xf5, 0xb4, 0x00, 0x71, 0x25, 0xa6, 0x2f, 0xa2, 0x8c, 0x89, 0x27, 0x73, 0x01, 0x00, 0x2c, 0xfc, 0xdb, 0xe3, 0xc2, 0x39, 0xc8, 0xb8, 0x36];
+    /// `AllocationUpdated(bytes32,address,uint256,uint256)`
+    pub const ALLOCATION_UPDATED_TOPIC0: [u8; 32] = [0x0e, 0x70, 0x4f, 0xf9, 0x9c, 0xaf, 0x81, 0x49, 0xa2, 0x7b, 0xcf, 0x6e, 0xfe, 0xfe, 0x38, 0xc2, 0xd4, 0x76, 0x85, 0x4d, 0x60, 0xa7, 0x30, 0xde, 0x56, 0x40, 0x66, 0x94, 0x7e, 0xbc, 0x9b, 0x99];
+    /// `ChallengeCleared(bytes32,uint48)`
+    pub const CHALLENGE_CLEARED_TOPIC0: [u8; 32] = [0x07, 0xda, 0x0a, 0x06, 0x74, 0xfb, 0x92, 0x1e, 0x48, 0x40, 0x18, 0xc8, 0xb8, 0x1d, 0x80, 0xe2, 0x92, 0x74, 0x5e, 0x5d, 0x8e, 0xd1, 0x34, 0xb5, 0x80, 0xc8, 0xb9, 0xc6, 0x31, 0xc5, 0xe9, 0xe0];
+    /// `ChallengeRegistered(bytes32,uint256,(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))`
+    pub const CHALLENGE_REGISTERED_TOPIC0: [u8; 32] = [0x94, 0xbc, 0xf4, 0xc9, 0x71, 0x9d, 0x53, 0x76, 0xc1, 0x4d, 0x0d, 0x25, 0x9d, 0x0f, 0x35, 0x6d, 0x50, 0xa8, 0xe7, 0xe6, 0x58, 0x2e, 0x96, 0xcb, 0xf5, 0xbc, 0x3f, 0x59, 0xe4, 0x17, 0xa1, 0xc2];
+    /// `Checkpointed(bytes32,uint48)`
+    pub const CHECKPOINTED_TOPIC0: [u8; 32] = [0xf3, 0xf2, 0xd5, 0x57, 0x4c, 0x50, 0xe5, 0x81, 0xf1, 0xa2, 0x37, 0x1f, 0xac, 0x7d, 0xee, 0x87, 0xf7, 0xc6, 0xd5, 0x99, 0xa4, 0x96, 0x76, 0x5f, 0xbf, 0xa2, 0x54, 0x7c, 0xe7, 0xfd, 0x5f, 0x1a];
     /// `Concluded(bytes32,uint256)`
     pub const CONCLUDED_TOPIC0: [u8; 32] = [0xa7, 0x05, 0xf9, 0xe4, 0x12, 0x53, 0xd7, 0xda, 0xeb, 0x0b, 0x59, 0x07, 0x86, 0xff, 0xd8, 0x27, 0x9e, 0x33, 0x6e, 0x33, 0x14, 0x84, 0x63, 0xca, 0x6c, 0xac, 0x18, 0x52, 0xff, 0x6c, 0xf5, 0x78];
     /// `Deposited(bytes32,address,uint256)`
     pub const DEPOSITED_TOPIC0: [u8; 32] = [0x87, 0xd4, 0xc0, 0xb5, 0xe3, 0x0d, 0x68, 0x08, 0xbc, 0x8a, 0x94, 0xba, 0x1c, 0x4d, 0x83, 0x9b, 0x29, 0xd6, 0x64, 0x15, 0x15, 0x51, 0xa3, 0x17, 0x53, 0x38, 0x7e, 0xe9, 0xef, 0x48, 0x42, 0x9b];
-    /// `challenge((address[],uint256,uint256),uint256,(bytes,bytes,uint256,bool)[],(uint8,bytes32,bytes32,bytes)[],(uint8,bytes32,bytes32,bytes))`
-    pub const CHALLENGE_SELECTOR: [u8; 4] = [0xf6, 0x4a, 0xbe, 0x72];
-    /// `checkpoint((address[],uint256,uint256),uint256,(bytes,bytes,uint256,bool)[],(uint8,bytes32,bytes32,bytes)[])`
-    pub const CHECKPOINT_SELECTOR: [u8; 4] = [0x87, 0xf2, 0xfb, 0x53];
-    /// `conclude((address[],uint256,uint256),(bytes,bytes,uint256,bool),(uint8,bytes32,bytes32,bytes)[])`
-    pub const CONCLUDE_SELECTOR: [u8; 4] = [0x33, 0xc0, 0x06, 0xb0];
+    /// `Reclaimed(bytes32)`
+    pub const RECLAIMED_TOPIC0: [u8; 32] = [0xbe, 0x9e, 0x48, 0x5e, 0x7f, 0x7a, 0xce, 0x1e, 0xaf, 0x28, 0x97, 0xca, 0x54, 0x83, 0xcd, 0xb8, 0xbf, 0x05, 0xd6, 0x5d, 0x8b, 0x66, 0x0c, 0x18, 0x07, 0x0a, 0xcc, 0x75, 0x96, 0x52, 0x94, 0x46];
+    /// `challenge((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]),(uint8,bytes32,bytes32,bytes))`
+    pub const CHALLENGE_SELECTOR: [u8; 4] = [0x73, 0x68, 0x75, 0xee];
+    /// `checkpoint((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))`
+    pub const CHECKPOINT_SELECTOR: [u8; 4] = [0xbd, 0x6a, 0x7d, 0x2e];
+    /// `conclude((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))`
+    pub const CONCLUDE_SELECTOR: [u8; 4] = [0x80, 0x3a, 0x40, 0xac];
     /// `depositBinding(bytes32,uint256)`
     pub const DEPOSIT_BINDING_SELECTOR: [u8; 4] = [0x89, 0x55, 0xdb, 0xd7];
-    /// `depositFromNote(bytes32,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])`
-    pub const DEPOSIT_FROM_NOTE_SELECTOR: [u8; 4] = [0x10, 0xa8, 0x75, 0x40];
+    /// `depositFromNote(bytes32,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])`
+    pub const DEPOSIT_FROM_NOTE_SELECTOR: [u8; 4] = [0x76, 0x9a, 0x57, 0xf7];
+    /// `getChannelId((address[],uint64,address,uint48))`
+    pub const GET_CHANNEL_ID_SELECTOR: [u8; 4] = [0x7b, 0x66, 0xa5, 0x43];
     /// `heldValue(address,bytes32)`
     pub const HELD_VALUE_SELECTOR: [u8; 4] = [0xce, 0xf3, 0x21, 0x1f];
     /// `isAsset(address)`
     pub const IS_ASSET_SELECTOR: [u8; 4] = [0xc8, 0x7f, 0xa4, 0x2a];
     /// `pool()`
     pub const POOL_SELECTOR: [u8; 4] = [0x16, 0xf0, 0x11, 0x5b];
-    /// `transfer(address,bytes32,bytes32,bytes32,(address,bytes,(bytes32,uint256,uint8,bytes)[]),(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])`
-    pub const TRANSFER_SELECTOR: [u8; 4] = [0xda, 0xbf, 0x89, 0xf9];
+    /// `reclaim((bytes32,(address[],uint64,address,uint48),((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),bytes,uint256,uint256,bytes32,bytes,uint256),bytes,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])`
+    pub const RECLAIM_SELECTOR: [u8; 4] = [0x49, 0x7e, 0x08, 0x42];
+    /// `stateIsSupported((address[],uint64,address,uint48),bytes32,(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))`
+    pub const STATE_IS_SUPPORTED_SELECTOR: [u8; 4] = [0xf9, 0x4a, 0xba, 0x1c];
+    /// `transfer(uint256,bytes32,bytes,bytes32,uint256[],uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])`
+    pub const TRANSFER_SELECTOR: [u8; 4] = [0xa3, 0x8d, 0x43, 0x32];
+}
+
+/// Generated from `packages/contracts/abi/ConsensusAppSol.json`.
+pub mod consensus_app_sol {
+    /// `stateIsSupported((address[],uint64,address,uint48),(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),uint256)[],(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),uint256))`
+    pub const STATE_IS_SUPPORTED_SELECTOR: [u8; 4] = [0x99, 0x36, 0xd8, 0x12];
 }

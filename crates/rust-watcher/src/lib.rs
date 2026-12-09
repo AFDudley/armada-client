@@ -17,10 +17,16 @@
 //!   `serde_json`), with automatic chunked `eth_getLogs` and
 //!   `eth_getProof`-sourced `ProofEnvelope`s.
 //! - [`engine`]: `WatcherEngine`, the read -> pure `step` -> write sandwich.
+//! - [`generated_topics`]: `*_EVENT_TOPIC0S`, every named event's
+//!   `(signature, topic0_hex)` pair, derived mechanically from a vendored
+//!   Charter-compiled ABI snapshot (`contracts/charter_abi/`) by
+//!   `scripts/sync_charter_topics.py` — never hand-transcribed (labbook
+//!   2026-12-09 Ruling 2).
 #![forbid(unsafe_code)]
 
 pub mod dto;
 pub mod engine;
+pub mod generated_topics;
 pub mod rpc;
 pub mod server;
 pub mod sqlite;
@@ -29,6 +35,10 @@ pub mod traits;
 pub mod types;
 
 pub use engine::{ActivePoller, EngineError, WatcherEngine};
+pub use generated_topics::{
+    ADJUDICATOR_EVENT_TOPIC0S, CONSENSUS_APP_EVENT_TOPIC0S, HUB_CUSTODIAN_EVENT_TOPIC0S,
+    POOL_EVENT_TOPIC0S,
+};
 pub use server::{serve, serve_forever, IndexMode, ServerState};
 pub use sqlite::{SqliteError, SqliteWatcherStore};
 pub use store::{InMemoryError, InMemoryWatcherStore};

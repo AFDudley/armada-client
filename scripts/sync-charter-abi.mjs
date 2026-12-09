@@ -40,11 +40,12 @@ const ABI_DIR = join(ROOT, "packages/contracts/abi");
 // re-typed, so a future contract addition is a one-line config change.
 const CONTRACTS = [
   { abiFile: "PoolSol.json", contractName: "PoolSol" },
-  { abiFile: "HubCustodian.json", contractName: "HubCustodian" },
+  { abiFile: "HubCustodianSol.json", contractName: "HubCustodian" },
   {
     abiFile: "ArmadaNitroAdjudicator.json",
     contractName: "ArmadaNitroAdjudicator",
   },
+  { abiFile: "ConsensusAppSol.json", contractName: "ConsensusAppSol" },
 ];
 
 const RUST_OUT = join(

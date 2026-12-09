@@ -747,20 +747,19 @@ impl JsonRpcBlockSource {
     /// `rust_watcher_core_model::step`'s own ancestor search (not this
     /// adapter) then decides how deep the resulting rollback is.
     ///
-    /// `armada-client` patch (see `crates/rust-watcher/CLAUDE.md`): a
-    /// SHRINK reorg (e.g. a real `evm_snapshot`/`evm_revert` past a height
-    /// this source already delivered a header for) can make the real chain
-    /// SHORTER than that height — the block does not exist at all anymore,
-    /// so refetching it the way upstream did unconditionally returns a
-    /// JSON `null` `eth_getBlockByNumber` result, which `fetch_header`
+    /// A SHRINK reorg (e.g. a real `evm_snapshot`/`evm_revert` past a
+    /// height this source already delivered a header for) can make the
+    /// real chain SHORTER than that height — the block does not exist at
+    /// all anymore, so refetching it unconditionally would make
+    /// `eth_getBlockByNumber` return JSON `null`, which [`Self::fetch_header`]
     /// cannot parse a hash out of, surfacing as a permanent `Err` on every
-    /// subsequent call (this source never advances `next_block` on that
-    /// path, so it retries the exact same now-nonexistent height forever).
-    /// Every `delivered` entry taller than the current real tip is first
-    /// stripped — it cannot possibly still exist — before the live-reorg
-    /// recheck ever runs; if stripping empties `delivered` entirely while
-    /// `next_block` is still stuck past the new tip, `next_block` resumes
-    /// from that new tip instead.
+    /// subsequent call (this source would never advance `next_block` on
+    /// that path, so it would retry the exact same now-nonexistent height
+    /// forever). Every `delivered` entry taller than the current real tip
+    /// is first stripped — it cannot possibly still exist — before the
+    /// live-reorg recheck ever runs; if stripping empties `delivered`
+    /// entirely while `next_block` is still stuck past the new tip,
+    /// `next_block` resumes from that new tip instead.
     pub fn try_next_header(&mut self) -> Result<Option<BlockHeader>, RpcError> {
         let tip = self.fetch_block_number()?;
 
@@ -798,15 +797,13 @@ impl JsonRpcBlockSource {
     /// log in the block, regardless of which watched contract it
     /// belongs to) and builds a real receipt-trie proof per surviving
     /// event via [`Self::parse_log_receipt`].
-    /// `armada-client` patch (see `crates/rust-watcher/CLAUDE.md`):
-    /// upstream fetched `debug_getRawReceipts`/`receiptsRoot` for every
-    /// block in multi-contract mode unconditionally, even one whose
-    /// `raw_logs` came back empty (nothing to build a receipt-trie proof
-    /// for) — wasteful for the common case of a sparse-event chain's many
-    /// boring blocks, and the dominant cost of a long empty-range catch-up
-    /// scan (`crates/daemon/tests/evm_poller.rs`'s own `>2000`-block
-    /// bounded-chunking claim exercises exactly this). An early return on
-    /// `raw_logs.is_empty()` skips both calls in that case.
+    ///
+    /// A block whose `eth_getLogs` response came back empty has nothing
+    /// to build a receipt-trie proof for, so `debug_getRawReceipts` and
+    /// the `receiptsRoot` header fetch are both skipped for it — the
+    /// dominant cost of a long empty-range catch-up scan over a
+    /// sparse-event chain is otherwise fetching and discarding full
+    /// receipt bodies for every boring block in between.
     pub fn try_logs_for(&self, block_hash: &BlockHash) -> Result<Vec<IndexedEvent>, RpcError> {
         let Some(&number) = self.block_number_of.get(&block_hash.val) else {
             return Ok(Vec::new());
@@ -906,63 +903,29 @@ impl BlockSource for JsonRpcBlockSource {
 #[cfg(test)]
 mod topics_0_tests {
     //! Unit tests for [`topics_0`] (rus-fe7 charter-adjudicator-parity
-    //! audit): the boundary where this crate's one protocol-specific
-    //! adapter decides what `log.topics[0]` is — every event this watcher
-    //! is driven against in the `armada-sol` Charter stack
-    //! (`AdjudicatorSol`'s `ChallengeRegistered`/`ChallengeCleared`/
-    //! `Concluded`/`AllocationUpdated`/`Deposited`, `HubCustodianSol`'s
-    //! `Executed`/`GroupKeyRotated`) is a *named* (non-anonymous) Solidity
-    //! event, so `topics[0]` is always present on a genuine log; a present
-    //! log lacking it is malformed and must be rejected, never silently
-    //! treated as an empty selector.
+    //! audit, extended rus-w3 full-nitro-topics): the boundary where this
+    //! crate's one protocol-specific adapter decides what `log.topics[0]`
+    //! is — every event `AdjudicatorSol`/`HubCustodianSol`/`PoolSol`
+    //! declare (`crate::generated_topics`, mechanically derived from
+    //! Charter's own compiled ABI by `scripts/sync_charter_topics.py`,
+    //! zero hand-transcribed selectors per labbook 2026-12-09 Ruling 2)
+    //! is a *named* (non-anonymous) Solidity event, so `topics[0]` is
+    //! always present on a genuine log; a present log lacking it is
+    //! malformed and must be rejected, never silently treated as an empty
+    //! selector.
     use super::topics_0;
+    use crate::generated_topics::{
+        ADJUDICATOR_EVENT_TOPIC0S, HUB_CUSTODIAN_EVENT_TOPIC0S, POOL_EVENT_TOPIC0S,
+    };
     use serde_json::json;
-
-    /// `keccak256(eventSignature)` for every named event this watcher's
-    /// `ContractWatcher` consumers dispatch on, taken from the real
-    /// Charter `armada-sol` source (`event` declarations in
-    /// `armada-sol/src/AdjudicatorSol.sol` and
-    /// `armada-sol/src/HubCustodianSol.sol`) and cross-checked with
-    /// `cast sig-event <signature>` (Foundry) — a known-answer check
-    /// against the real, currently-deployed system, not a value this
-    /// module's own code produced. There is no `ForceMove`,
-    /// `Checkpointed`, `DelegateAuthorized`, or
-    /// `DelegateRevocationScheduled` in this stack: those are legacy Opus
-    /// events this adapter must never dispatch on.
-    const REAL_ADJUDICATOR_EVENT_TOPIC0S: &[(&str, &str)] = &[
-        (
-            "ChallengeRegistered(bytes32,uint256,uint256,address)",
-            "60caf6d042cb22328bf5b4007125a62fa28c89277301002cfcdbe3c239c8b836",
-        ),
-        (
-            "ChallengeCleared(bytes32,uint256)",
-            "2ff6470ce30fcc0614d5df9c8e95c4eba98f897746ff8eecf708eec7b1050902",
-        ),
-        (
-            "Concluded(bytes32,uint256)",
-            "a705f9e41253d7daeb0b590786ffd8279e336e33148463ca6cac1852ff6cf578",
-        ),
-        (
-            "AllocationUpdated(bytes32,uint256)",
-            "1b69ea2dea10ea4797ead7692e719200c9c52cba6fb5dfc8dd9d5306a8f3fe18",
-        ),
-        (
-            "Deposited(bytes32,address,uint256)",
-            "87d4c0b5e30d6808bc8a94ba1c4d839b29d664151551a31753387ee9ef48429b",
-        ),
-        (
-            "Executed(uint256,address,uint256,bytes)",
-            "1f920dbda597d7bf95035464170fa58d0a4b57f13a1c315ace6793b9f63688b8",
-        ),
-        (
-            "GroupKeyRotated(uint256,uint256)",
-            "fa919fe962ba50824b57e0470b01beca1527e3c36c9b6b31ec860959ee067ea9",
-        ),
-    ];
 
     #[test]
     fn decodes_every_real_adjudicator_event_selector_byte_exact() -> Result<(), String> {
-        for (signature, topic0_hex) in REAL_ADJUDICATOR_EVENT_TOPIC0S {
+        for (signature, topic0_hex) in ADJUDICATOR_EVENT_TOPIC0S
+            .iter()
+            .chain(HUB_CUSTODIAN_EVENT_TOPIC0S)
+            .chain(POOL_EVENT_TOPIC0S)
+        {
             let log = json!({ "topics": [format!("0x{topic0_hex}")] });
             let decoded = topics_0(&log).map_err(|e| format!("{signature}: {e:?}"))?;
             let expected = hex::decode(topic0_hex)

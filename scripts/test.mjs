@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { extractTarGz } from "./tar-mini.mjs";
@@ -149,12 +149,19 @@ function validateIrAndEmitter() {
   }
 
   const actualGen = readFileSync(genPath, "utf8");
-  const provenanceSha = createHash("sha256").update(irRaw, "utf8").digest("hex");
+  const provenanceSha = createHash("sha256")
+    .update(irRaw, "utf8")
+    .digest("hex");
   const expectedGen = renderInvariantsTs(rootId, records, provenanceSha);
   const emitterOk = actualGen === expectedGen;
   const irOk = records.length === EXPECTED_COUNT && emitterOk;
 
-  return { irOk, count: records.length, rootId, drift_count: countDiffLines(actualGen, expectedGen) };
+  return {
+    irOk,
+    count: records.length,
+    rootId,
+    drift_count: countDiffLines(actualGen, expectedGen),
+  };
 }
 
 function countDiffLines(a, b) {
@@ -197,7 +204,8 @@ function verifyDocsPresent() {
 function parseLexiconDeclarations(lexiconContent) {
   const nouns = new Set();
   const verbs = new Set();
-  const wordPattern = /^(noun_sg|noun_pl|tv_finsg|tv_infpl|tv_pp)\(\s*'?([a-z][a-z0-9-]*)'?\s*,/;
+  const wordPattern =
+    /^(noun_sg|noun_pl|tv_finsg|tv_infpl|tv_pp)\(\s*'?([a-z][a-z0-9-]*)'?\s*,/;
   for (const rawLine of lexiconContent.split(/\r?\n/)) {
     const line = rawLine.trim();
     const m = wordPattern.exec(line);
@@ -213,9 +221,10 @@ function parseLexiconDeclarations(lexiconContent) {
 }
 
 function parseSvoSentence(line) {
-  const m = /^Every ([a-z][a-z0-9-]*) ([a-z]+) (?:a|an) ([a-z][a-z0-9-]*)\.$/.exec(
-    line,
-  );
+  const m =
+    /^Every ([a-z][a-z0-9-]*) ([a-z]+) (?:a|an) ([a-z][a-z0-9-]*)\.$/.exec(
+      line,
+    );
   if (!m) return null;
   const [, subject, verb, object] = m;
   return { subject, verb, object };
@@ -225,18 +234,30 @@ function verifyLkb() {
   const glossaryPath = ".exophial/lkb/glossary.txt";
   const lexiconPath = ".exophial/lkb/lexicon.ulex";
   if (!existsSync(glossaryPath) || !existsSync(lexiconPath)) {
-    return { ok: false, glossaryLexiconClosed: false, missingLexiconTerms: null };
+    return {
+      ok: false,
+      glossaryLexiconClosed: false,
+      missingLexiconTerms: null,
+    };
   }
   const lexiconContent = readFileSync(lexiconPath, "utf8").trim();
   if (lexiconContent.length === 0) {
-    return { ok: false, glossaryLexiconClosed: false, missingLexiconTerms: null };
+    return {
+      ok: false,
+      glossaryLexiconClosed: false,
+      missingLexiconTerms: null,
+    };
   }
   const lines = readFileSync(glossaryPath, "utf8")
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   if (lines.length < 20) {
-    return { ok: false, glossaryLexiconClosed: false, missingLexiconTerms: null };
+    return {
+      ok: false,
+      glossaryLexiconClosed: false,
+      missingLexiconTerms: null,
+    };
   }
   const wellFormed = lines.every(
     (line) =>
@@ -352,13 +373,18 @@ function runVerifyConfig() {
     // round-trips its addresses unchanged through `parseConfig`; and
     // `parseConfig` strictly refuses a `metalex` section missing the
     // required `cyberAgreementRegistry` address.
-    const DEFAULT_CYBER_AGREEMENT_REGISTRY = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+    const DEFAULT_CYBER_AGREEMENT_REGISTRY =
+      "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
     const fixturenetHasNoMetalex = config.metalex === undefined;
 
-    const mainnetManifest = { ...manifest, network: { ...manifest.network, chainId: 1 } };
+    const mainnetManifest = {
+      ...manifest,
+      network: { ...manifest.network, chainId: 1 },
+    };
     const mainnetConfig = projectManifest(mainnetManifest, { host: true });
     const mainnetDefaultOk =
-      mainnetConfig.metalex?.cyberAgreementRegistry === DEFAULT_CYBER_AGREEMENT_REGISTRY;
+      mainnetConfig.metalex?.cyberAgreementRegistry ===
+      DEFAULT_CYBER_AGREEMENT_REGISTRY;
     let mainnetDefaultParsesOk = true;
     try {
       parseConfig(mainnetConfig, join(cwd, "data"));
@@ -373,19 +399,30 @@ function runVerifyConfig() {
         roundManager: "0x0000000000000000000000000000000000000012",
       },
     };
-    const explicitConfig = projectManifest(explicitMetalexManifest, { host: true });
+    const explicitConfig = projectManifest(explicitMetalexManifest, {
+      host: true,
+    });
     let explicitMetalexOk = true;
     try {
       const parsed = parseConfig(explicitConfig, join(cwd, "data"));
       explicitMetalexOk =
-        parsed.metalex?.roundManager !== undefined && parsed.metalex?.dealManager === undefined;
+        parsed.metalex?.roundManager !== undefined &&
+        parsed.metalex?.dealManager === undefined;
     } catch {
       explicitMetalexOk = false;
     }
 
     let malformedMetalexRejected = false;
     try {
-      parseConfig({ ...config, metalex: { roundManager: "0x0000000000000000000000000000000000000012" } }, join(cwd, "data"));
+      parseConfig(
+        {
+          ...config,
+          metalex: {
+            roundManager: "0x0000000000000000000000000000000000000012",
+          },
+        },
+        join(cwd, "data"),
+      );
     } catch {
       malformedMetalexRejected = true;
     }
@@ -457,9 +494,13 @@ function runVerifyRelay() {
   return (async () => {
     const cwd = process.cwd();
     ensureRelayBuilt(cwd);
-    const { Relay, StaticFeeSchedule, DedupCache, verifyFee } = await import("../packages/relay/dist/index.js");
+    const { Relay, StaticFeeSchedule, DedupCache, verifyFee } = await import(
+      "../packages/relay/dist/index.js"
+    );
     const { parseConfig } = await import("../packages/config/dist/index.js");
-    const { encodeDepositFromNote } = await import("../packages/contracts/dist/index.js");
+    const { encodeDepositFromNote } = await import(
+      "../packages/contracts/dist/index.js"
+    );
     const { projectManifest } = await import("./config-from-manifest.mjs");
     const manifestPath = join(cwd, "scripts/fixtures/fixturenet.manifest.json");
     const manifest = JSON.parse(readFileSync(manifestPath));
@@ -484,7 +525,7 @@ function runVerifyRelay() {
         this.estGas = 21000n;
         this.txHash = "0x" + "ab".repeat(32);
         this.busy = false;
-        this.submitOk =true;
+        this.submitOk = true;
         this.submittedGasLimit = null;
       }
       async lock() {
@@ -515,18 +556,29 @@ function runVerifyRelay() {
 
     // Build a real depositFromNote caldata with fee = 5000 (0.005 USDC).
     const tx = {
-      proof: { a: { x: 1n, y: 2n }, b: { x: [1n, 2n], y: [3n, 4n] }, c: { x: 5n, y: 6n } },
+      proof: {
+        a: { x: 1n, y: 2n },
+        b: { x: [1n, 2n], y: [3n, 4n] },
+        c: { x: 5n, y: 6n },
+      },
       merkleRoot: "0x" + "0a".repeat(32),
       nullifiers: ["0x" + "01".repeat(32)],
       commitments: ["0x" + "b1".repeat(32)],
       boundParams: {
-        treeNumber: 0, minGasPrice: 0, unshield: 1, chainID: 0,
+        treeNumber: 0,
+        minGasPrice: 0,
+        unshield: 1,
+        chainID: 0,
         adaptContract: "0x" + "0e".repeat(20),
         adaptParams: "0x" + "0b".repeat(32),
         commitmentCiphertext: [],
         ownerField: "0x" + "0c".repeat(32),
         publicOutputs: [
-          { npk: cfg.relayerIdentity, token: { tokenType: 0, tokenAddress: cfg.usdc, tokenSubID: 0n }, value: 5000n },
+          {
+            npk: cfg.relayerIdentity,
+            token: { tokenType: 0, tokenAddress: cfg.usdc, tokenSubID: 0n },
+            value: 5000n,
+          },
         ],
       },
       unshieldPreimage: {
@@ -535,7 +587,7 @@ function runVerifyRelay() {
         value: 10n,
       },
     };
-    const data = encodeDepositFromNote("0x" + "09".repeat(32), 1n, tx);
+    const data = encodeDepositFromNote("0x" + "09".repeat(32), 1n, 1n, tx);
 
     const request = {
       chainId: cfg.chainId,
@@ -547,7 +599,12 @@ function runVerifyRelay() {
     // fee_verify_ok: verifyFee passes for the real caldata (fee 5000 == advertised 5000).
     let fee_verify_ok = true;
     try {
-      verifyFee({ usdc: cfg.usdc, relayerIdentity: cfg.relayerIdentity }, cfg.adjudicator, data, 5000n);
+      verifyFee(
+        { usdc: cfg.usdc, relayerIdentity: cfg.relayerIdentity },
+        cfg.adjudicator,
+        data,
+        5000n,
+      );
     } catch {
       fee_verify_ok = false;
     }
@@ -557,7 +614,7 @@ function runVerifyRelay() {
     let submit_ok = true;
     let step_order_ok = true;
     try {
-      const first = await relay.relay(request);
+      const _first = await relay.relay(request);
       submit_ok = true;
       // Second identical call must be a DUPLICATE_TX.
       let dupCaught = false;
@@ -576,14 +633,19 @@ function runVerifyRelay() {
     // fee_schedule_ok: the grace window resolves for the issued schedule.
     let fee_schedule_ok = true;
     try {
-      const graceMs = (cfg.feeTtlSeconds * cfg.feeBufferBps) / 10000;
+      const _graceMs = (cfg.feeTtlSeconds * cfg.feeBufferBps) / 10000;
       sched.resolve(cfg.chainId, issued.cacheId, Date.now());
     } catch {
       fee_schedule_ok = false;
     }
 
     const result = {
-      ok: submit_ok && dedup_ok && fee_verify_ok && fee_schedule_ok && step_order_ok,
+      ok:
+        submit_ok &&
+        dedup_ok &&
+        fee_verify_ok &&
+        fee_schedule_ok &&
+        step_order_ok,
       step_order_ok,
       fee_schedule_ok,
       fee_verify_ok,
@@ -643,20 +705,31 @@ function runVerifyCore() {
       const good = Uint8Array.of(1, 2, 3, 4);
       const digest = createHash("sha256").update(good).digest("hex");
       const entry = { path: "join.wasm", sha256: digest };
-      const manifest = { circuits: { join: { wasm: entry, zkey: entry, vkey: entry } } };
+      const manifest = {
+        circuits: { join: { wasm: entry, zkey: entry, vkey: entry } },
+      };
 
-      const verifiedGood = new VerifiedArtifactSource({ fetch: async () => good }, manifest);
+      const verifiedGood = new VerifiedArtifactSource(
+        { fetch: async () => good },
+        manifest,
+      );
       const bytes = await verifiedGood.fetch("join", "wasm");
-      const matches = bytes.length === good.length && bytes.every((b, i) => b === good[i]);
+      const matches =
+        bytes.length === good.length && bytes.every((b, i) => b === good[i]);
 
       const tampered = Uint8Array.from(good);
       tampered[0] ^= 0b0000_0001;
-      const verifiedBad = new VerifiedArtifactSource({ fetch: async () => tampered }, manifest);
+      const verifiedBad = new VerifiedArtifactSource(
+        { fetch: async () => tampered },
+        manifest,
+      );
       let rejected = false;
       try {
         await verifiedBad.fetch("join", "wasm");
       } catch (err) {
-        rejected = err instanceof ArtifactIntegrityError && err.reason === "digest-mismatch";
+        rejected =
+          err instanceof ArtifactIntegrityError &&
+          err.reason === "digest-mismatch";
       }
       artifacts_ok = matches && rejected;
     } catch {
@@ -668,7 +741,10 @@ function runVerifyCore() {
     let backup_ok;
     try {
       const passphrase = "correct horse battery staple";
-      const payload = { rootSecret: new Uint8Array(32).fill(7), creationBlock: 100n };
+      const payload = {
+        rootSecret: new Uint8Array(32).fill(7),
+        creationBlock: 100n,
+      };
       const blob = encryptBackup(payload, passphrase, { iterations: 1000 });
       const decrypted = decryptBackup(blob, passphrase);
       const roundTrips =
@@ -690,7 +766,9 @@ function runVerifyCore() {
     }
 
     const ok = storage_ok && artifacts_ok && backup_ok;
-    process.stdout.write(`${JSON.stringify({ ok, storage_ok, artifacts_ok, backup_ok })}\n`);
+    process.stdout.write(
+      `${JSON.stringify({ ok, storage_ok, artifacts_ok, backup_ok })}\n`,
+    );
     process.exit(ok ? 0 : 1);
   })();
 }
@@ -699,12 +777,17 @@ function runVerifyWallet() {
   return (async () => {
     const cwd = process.cwd();
     ensureWalletBuilt(cwd);
-    const { openWallet, DEPOSIT_FROM_NOTE_SELECTOR } = await import("../packages/wallet/dist/index.js");
+    const { openWallet, DEPOSIT_FROM_NOTE_SELECTOR } = await import(
+      "../packages/wallet/dist/index.js"
+    );
     const { projectManifest } = await import("./config-from-manifest.mjs");
     const { parseConfig } = await import("../packages/config/dist/index.js");
     const manifestPath = join(cwd, "scripts/fixtures/fixturenet.manifest.json");
     const manifest = JSON.parse(readFileSync(manifestPath));
-    const config = parseConfig(projectManifest(manifest, { host: true }), join(cwd, "data"));
+    const config = parseConfig(
+      projectManifest(manifest, { host: true }),
+      join(cwd, "data"),
+    );
     const rootSecret = new Uint8Array(64);
     const channelId = "0x" + "09".repeat(32);
     const quote = {
@@ -720,19 +803,32 @@ function runVerifyWallet() {
 
     function makeTxStruct() {
       return {
-        proof: { a: { x: 1n, y: 2n }, b: { x: [1n, 2n], y: [3n, 4n] }, c: { x: 5n, y: 6n } },
+        proof: {
+          a: { x: 1n, y: 2n },
+          b: { x: [1n, 2n], y: [3n, 4n] },
+          c: { x: 5n, y: 6n },
+        },
         merkleRoot: "0x" + "0a".repeat(32),
         nullifiers: ["0x" + "01".repeat(32)],
         commitments: ["0x" + "b1".repeat(32)],
         boundParams: {
-          treeNumber: 0, minGasPrice: 0, unshield: 1, chainID: 0,
+          treeNumber: 0,
+          minGasPrice: 0,
+          unshield: 1,
+          chainID: 0,
           adaptContract: "0x" + "0e".repeat(20),
           adaptParams: "0x" + "0b".repeat(32),
-          commitmentCiphertext: [], ownerField: "0x" + "0c".repeat(32), publicOutputs: [],
+          commitmentCiphertext: [],
+          ownerField: "0x" + "0c".repeat(32),
+          publicOutputs: [],
         },
         unshieldPreimage: {
           npk: "0x" + "0d".repeat(32),
-          token: { tokenType: 0, tokenAddress: "0x" + "0e".repeat(20), tokenSubID: 0 },
+          token: {
+            tokenType: 0,
+            tokenAddress: "0x" + "0e".repeat(20),
+            tokenSubID: 0,
+          },
           value: 10n,
         },
       };
@@ -748,13 +844,21 @@ function runVerifyWallet() {
         this.spent = new Set();
       }
       async sync() {}
-      async notes() { return this.noteList; }
-      async shield() { return "0x" + "01".repeat(32); }
-      async buildUnshield(p) {
-        const note = this.noteList.find((n) => !this.spent.has(n.nullifier) && n.spendable);
+      async notes() {
+        return this.noteList;
+      }
+      async shield() {
+        return "0x" + "01".repeat(32);
+      }
+      async buildUnshield(_p) {
+        const note = this.noteList.find(
+          (n) => !this.spent.has(n.nullifier) && n.spendable,
+        );
         if (note) {
           this.spent.add(note.nullifier);
-          this.noteList = this.noteList.map((n) => n.nullifier === note.nullifier ? { ...n, spendable: false } : n);
+          this.noteList = this.noteList.map((n) =>
+            n.nullifier === note.nullifier ? { ...n, spendable: false } : n,
+          );
           return { transaction: makeTxStruct(), notesSpent: [note] };
         }
         return { transaction: makeTxStruct(), notesSpent: [] };
@@ -763,20 +867,43 @@ function runVerifyWallet() {
     }
 
     const tmp = (prefix) => mkdtempSync(join(tmpdir(), prefix));
-    const cleanup = (dir) => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } };
+    const cleanup = (dir) => {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    };
 
     // reservation_ok: two back-to-back deposits pick strictly disjoint notes.
     let reservation_ok = false;
     try {
       const dir = tmp("wallet-resv-");
       const port1 = new FakePort();
-      const w1 = await openWallet(config, rootSecret, "relayer", { port: port1, dataDir: dir });
-      const call1 = await w1.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
-      const call2 = await w1.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 7n, quote });
-      reservation_ok = !!(call1.callId && call2.callId && call1.callId !== call2.callId);
+      const w1 = await openWallet(config, rootSecret, "relayer", {
+        port: port1,
+        dataDir: dir,
+      });
+      const call1 = await w1.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 5n,
+        quote,
+      });
+      const call2 = await w1.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 7n,
+        quote,
+      });
+      reservation_ok = !!(
+        call1.callId &&
+        call2.callId &&
+        call1.callId !== call2.callId
+      );
       await w1.close();
       cleanup(dir);
-    } catch (e) {
+    } catch {
       reservation_ok = false;
     }
 
@@ -785,17 +912,33 @@ function runVerifyWallet() {
     try {
       const dir = tmp("wallet-rstrt-");
       const portA = new FakePort();
-      let w = await openWallet(config, rootSecret, "wallet", { port: portA, dataDir: dir });
-      await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
-      await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 7n, quote });
+      let w = await openWallet(config, rootSecret, "wallet", {
+        port: portA,
+        dataDir: dir,
+      });
+      await w.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 5n,
+        quote,
+      });
+      await w.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 7n,
+        quote,
+      });
       await w.close();
       const portB = new FakePort();
-      w = await openWallet(config, rootSecret, "wallet", { port: portB, dataDir: dir });
+      w = await openWallet(config, rootSecret, "wallet", {
+        port: portB,
+        dataDir: dir,
+      });
       const bal = await w.usdcBalance();
       restart_ok = bal.spendable === 0n;
       await w.close();
       cleanup(dir);
-    } catch (e) {
+    } catch {
       restart_ok = false;
     }
 
@@ -804,15 +947,33 @@ function runVerifyWallet() {
     try {
       const dir = tmp("wallet-rel-");
       const port = new FakePort();
-      const w = await openWallet(config, rootSecret, "relayer", { port, dataDir: dir });
-      const c1 = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
-      const c2 = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 0n, quote });
+      const w = await openWallet(config, rootSecret, "relayer", {
+        port,
+        dataDir: dir,
+      });
+      const _c1 = await w.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 5n,
+        quote,
+      });
+      const c2 = await w.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 0n,
+        quote,
+      });
       await w.release(c2.callId);
-      const c3 = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 7n, quote });
-      release_ok = !!(c3.callId);
+      const c3 = await w.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 7n,
+        quote,
+      });
+      release_ok = !!c3.callId;
       await w.close();
       cleanup(dir);
-    } catch (e) {
+    } catch {
       release_ok = false;
     }
 
@@ -821,30 +982,47 @@ function runVerifyWallet() {
     try {
       const dir = tmp("wallet-lock-");
       const portA = new FakePort();
-      const wA = await openWallet(config, rootSecret, "relayer", { port: portA, dataDir: dir });
+      const wA = await openWallet(config, rootSecret, "relayer", {
+        port: portA,
+        dataDir: dir,
+      });
       const portB = new FakePort();
       try {
-        await openWallet(config, rootSecret, "relayer", { port: portB, dataDir: dir });
+        await openWallet(config, rootSecret, "relayer", {
+          port: portB,
+          dataDir: dir,
+        });
       } catch {
         // expected: lock collision
       }
       const portC = new FakePort();
-      const wC = await openWallet(config, rootSecret, "wallet", { port: portC, dataDir: dir });
+      const wC = await openWallet(config, rootSecret, "wallet", {
+        port: portC,
+        dataDir: dir,
+      });
       lock_ok = !!(wC && wC.shieldedAddress);
       await wC.close();
       await wA.close();
       cleanup(dir);
-    } catch (e) {
+    } catch {
       lock_ok = false;
     }
 
-    // deposit_call_ok: calldata = encodeDepositFromNote (selector 0x10a87540).
+    // deposit_call_ok: calldata = encodeDepositFromNote (real ABI-derived selector).
     let deposit_call_ok = false;
     try {
       const dir = tmp("wallet-dep-");
       const port = new FakePort();
-      const w = await openWallet(config, rootSecret, "relayer", { port, dataDir: dir });
-      const call = await w.buildChannelDeposit({ channelId, expectedHeld: 0n, amount: 5n, quote });
+      const w = await openWallet(config, rootSecret, "relayer", {
+        port,
+        dataDir: dir,
+      });
+      const call = await w.buildChannelDeposit({
+        channelId,
+        expectedHeld: 0n,
+        amount: 5n,
+        quote,
+      });
       deposit_call_ok =
         call.to === config.armadaNitro.adjudicator &&
         call.data.startsWith(DEPOSIT_FROM_NOTE_SELECTOR) &&
@@ -852,13 +1030,21 @@ function runVerifyWallet() {
         !!call.callId;
       await w.close();
       cleanup(dir);
-    } catch (e) {
+    } catch {
       deposit_call_ok = false;
     }
 
-    const ok = reservation_ok && restart_ok && release_ok && lock_ok && deposit_call_ok;
+    const ok =
+      reservation_ok && restart_ok && release_ok && lock_ok && deposit_call_ok;
     process.stdout.write(
-      JSON.stringify({ ok, reservation_ok, restart_ok, release_ok, lock_ok, deposit_call_ok }) + "\n"
+      JSON.stringify({
+        ok,
+        reservation_ok,
+        restart_ok,
+        release_ok,
+        lock_ok,
+        deposit_call_ok,
+      }) + "\n",
     );
     process.exit(ok ? 0 : 1);
   })();
@@ -873,18 +1059,24 @@ function runVerifyDaemon() {
     ensureRelayBuilt(cwd);
     ensureDaemonBuilt(cwd);
 
-    const { startDaemon, createHttpServer } = await import("../apps/daemon/dist/index.js");
-    const {
-      DedupCache,
-      Relay,
-      StaticFeeSchedule,
-    } = await import("../packages/relay/dist/index.js");
-    const { adjudicatorAbi } = await import("../packages/contracts/dist/index.js");
+    const { startDaemon, createHttpServer } = await import(
+      "../apps/daemon/dist/index.js"
+    );
+    const { DedupCache, Relay, StaticFeeSchedule } = await import(
+      "../packages/relay/dist/index.js"
+    );
+    const { adjudicatorAbi } = await import(
+      "../packages/contracts/dist/index.js"
+    );
 
     // Build a config the daemon loads (fixturenet shape).
     const dataDir = join(tmpdir(), "daemon-verify-" + Date.now());
     const cfgDisabled = {
-      network: { name: "fixturenet", chainId: 31337, rpcUrl: "http://127.0.0.1:3334" },
+      network: {
+        name: "fixturenet",
+        chainId: 31337,
+        rpcUrl: "http://127.0.0.1:3334",
+      },
       armada: {
         pool: "0x0000000000000000000000000000000000000001",
         usdc: "0x0000000000000000000000000000000000000002",
@@ -915,8 +1107,14 @@ function runVerifyDaemon() {
     {
       const { writeFileSync, mkdirSync, existsSync } = await import("node:fs");
       if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
-      writeFileSync(join(dataDir, "eoa-key.json"), JSON.stringify({ privateKey: "0x" + "11".repeat(32) }) + "\n");
-      writeFileSync(join(dataDir, "shielded-secret.json"), "0x" + "11".repeat(32) + "\n");
+      writeFileSync(
+        join(dataDir, "eoa-key.json"),
+        JSON.stringify({ privateKey: "0x" + "11".repeat(32) }) + "\n",
+      );
+      writeFileSync(
+        join(dataDir, "shielded-secret.json"),
+        "0x" + "11".repeat(32) + "\n",
+      );
     }
 
     // --- AC-009: disabled by default (no HTTP listener) ----------------
@@ -936,10 +1134,16 @@ function runVerifyDaemon() {
     try {
       // Fake submitter so the pipeline's 200/402/400/replay can be exercised.
       class FakeSubmitter {
-        async lock() { return true; }
+        async lock() {
+          return true;
+        }
         async unlock() {}
-        async estimateGas() { return 100n; }
-        async submit() { return "0x" + "ab".repeat(32); }
+        async estimateGas() {
+          return 100n;
+        }
+        async submit() {
+          return "0x" + "ab".repeat(32);
+        }
       }
       const feeSchedule = new StaticFeeSchedule({
         chainId: 31337,
@@ -977,7 +1181,11 @@ function runVerifyDaemon() {
         ];
         const iface = new Interface(transactAbi);
         const tx = {
-          proof: { a: { x: 0, y: 0 }, b: { x: [0, 0], y: [0, 0] }, c: { x: 0, y: 0 } },
+          proof: {
+            a: { x: 0, y: 0 },
+            b: { x: [0, 0], y: [0, 0] },
+            c: { x: 0, y: 0 },
+          },
           merkleRoot: ZERO32,
           nullifiers: [],
           commitments: [],
@@ -1034,7 +1242,7 @@ function runVerifyDaemon() {
 
       // GET /fees
       const feesRes = await fetch(base + "/fees");
-      const feesBody = await feesRes.json();
+      const _feesBody = await feesRes.json();
 
       // GET /fees?chainId=999 -> 404 with supported list
       const badRes = await fetch(base + "/fees?chainId=999");
@@ -1078,7 +1286,7 @@ function runVerifyDaemon() {
 
       // GET /status/:txHash
       const statusRes = await fetch(base + "/status/" + okBody.txHash);
-      const statusBody = await statusRes.json();
+      const _statusBody = await statusRes.json();
 
       // GET /health
       const healthRes = await fetch(base + "/health");
@@ -1090,7 +1298,11 @@ function runVerifyDaemon() {
       const negRes = await fetch(base + "/relay", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...payload, idempotencyKey: "key-neg", data: buildTransactData(usdcAddr, RELAYER_NPK, advertised - 1n) }),
+        body: JSON.stringify({
+          ...payload,
+          idempotencyKey: "key-neg",
+          data: buildTransactData(usdcAddr, RELAYER_NPK, advertised - 1n),
+        }),
       });
       const negBody = await negRes.json();
 
@@ -1099,7 +1311,8 @@ function runVerifyDaemon() {
         badRes.status === 404 &&
         Array.isArray(badBody.supported) &&
         missingRes.status === 400 &&
-        missingBody.error === "Missing required fields: chainId, to, data, feesCacheId" &&
+        missingBody.error ===
+          "Missing required fields: chainId, to, data, feesCacheId" &&
         okRes.status === 200 &&
         !!okBody.txHash &&
         replayRes.status === 200 &&
@@ -1110,7 +1323,7 @@ function runVerifyDaemon() {
         negRes.status === 402 &&
         negBody.code === "FEE_INSUFFICIENT";
       await relayServer.stop();
-    } catch (e) {
+    } catch {
       http_routes_ok = false;
     }
 
@@ -1126,17 +1339,20 @@ function runVerifyDaemon() {
       // the config's rootSecretFile must be a readable 32-byte hex secret.
       if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
       writeFileSync(walletKeyFile, "0x" + "11".repeat(32) + "\n");
-      writeFileSync(cfgFile, JSON.stringify({
-        ...cfgEnabled,
-        wallet: { rootSecretFile: walletKeyFile },
-      }));
+      writeFileSync(
+        cfgFile,
+        JSON.stringify({
+          ...cfgEnabled,
+          wallet: { rootSecretFile: walletKeyFile },
+        }),
+      );
       const cli = spawnSync(
         "node",
         ["apps/daemon/dist/main.js", "--config", cfgFile, "wallet", "address"],
         { cwd: cwd, encoding: "utf8" },
       );
       wallet_cli_ok = cli.status === 0 && !cli.stderr;
-    } catch (e) {
+    } catch {
       wallet_cli_ok = false;
     }
 
@@ -1152,17 +1368,22 @@ function runVerifyDaemon() {
     // --- packager (P1-10) -------------------------------------------------
     let packager_ok = false;
     try {
-      const r = spawnSync(process.execPath, [join(cwd, "scripts/package-linux.mjs"), "--dry-run"], {
-        cwd: cwd,
-        encoding: "utf8",
-      });
+      const r = spawnSync(
+        process.execPath,
+        [join(cwd, "scripts/package-linux.mjs"), "--dry-run"],
+        {
+          cwd: cwd,
+          encoding: "utf8",
+        },
+      );
       const summary = JSON.parse(r.stdout);
       packager_ok = r.status === 0 && summary.ok === true;
     } catch {
       packager_ok = false;
     }
 
-    const ok = disabled_by_default_ok &&
+    const ok =
+      disabled_by_default_ok &&
       http_routes_ok &&
       wallet_cli_ok &&
       e2e_scaffold_ok &&
@@ -1213,43 +1434,75 @@ function runVerifyContracts() {
     try {
       const b1 = depositBinding(
         "0x0000000000000000000000000000000000000000000000000000000000000001",
-        0n
+        0n,
       );
-      const b2 = depositBinding("0x1111111111111111111111111111111111111111111111111111111111111111", 1000000n);
+      const b2 = depositBinding(
+        "0x1111111111111111111111111111111111111111111111111111111111111111",
+        1000000n,
+      );
       const b3 = depositBinding(
         "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        12345678901234567890n
+        12345678901234567890n,
       );
       binding_ok =
-        b1 === "0xada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d"
-        && b2 === "0x9b768da0910cd9d678f93c1eb418dc9aa34d36b764aa640d1c73a8ffafd2a73d"
-        && b3 === "0x762297eb23a3887d86100effe24c0f75971609caabcf761c4338be7606ee8e0a";
+        b1 ===
+          "0xada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d" &&
+        b2 ===
+          "0x9b768da0910cd9d678f93c1eb418dc9aa34d36b764aa640d1c73a8ffafd2a73d" &&
+        b3 ===
+          "0x762297eb23a3887d86100effe24c0f75971609caabcf761c4338be7606ee8e0a";
     } catch {
       binding_ok = false;
     }
 
     // selector_ok: the depositFromNote selector must match `cast sig` ground truth.
-    const selector_ok = DEPOSIT_FROM_NOTE_SELECTOR === "0x10a87540";
+    const selector_ok = DEPOSIT_FROM_NOTE_SELECTOR === "0x769a57f7";
 
     // roundtrip_ok: encode -> convert to transact -> decode preserves the embedded
     // nullifiers/commitments; and an invalid selector/calldata must be rejected.
     let roundtrip_ok;
     try {
-      const nullifiers = ["0x0000000000000000000000000000000000000000000000000000000000000001"];
-      const commitments = ["0x0000000000000000000000000000000000000000000000000000000000000002"];
-      const proof = [[1n, 2n], [[1n, 2n], [3n, 4n]], [5n, 6n]];
+      const nullifiers = [
+        "0x0000000000000000000000000000000000000000000000000000000000000001",
+      ];
+      const commitments = [
+        "0x0000000000000000000000000000000000000000000000000000000000000002",
+      ];
+      const proof = [
+        [1n, 2n],
+        [
+          [1n, 2n],
+          [3n, 4n],
+        ],
+        [5n, 6n],
+      ];
       const transaction = [
         proof,
         "0x0000000000000000000000000000000000000000000000000000000000000006",
         nullifiers,
         commitments,
-        [1, 1, 0, 31337, "0x0000000000000000000000000000000000000000", "0x0000000000000000000000000000000000000000000000000000000000000000", [], "0x0000000000000000000000000000000000000000000000000000000000000003", []],
-        ["0x0000000000000000000000000000000000000000000000000000000000000005", [1, "0x0000000000000000000000000000000000000000", 0], 200n],
+        [
+          1,
+          1,
+          0,
+          31337,
+          "0x0000000000000000000000000000000000000000",
+          "0x0000000000000000000000000000000000000000000000000000000000000000",
+          [],
+          "0x0000000000000000000000000000000000000000000000000000000000000003",
+          [],
+        ],
+        [
+          "0x0000000000000000000000000000000000000000000000000000000000000005",
+          [1, "0x0000000000000000000000000000000000000000", 0],
+          200n,
+        ],
       ];
       const dfn = encodeDepositFromNote(
         "0x0000000000000000000000000000000000000000000000000000000000000001",
         0n,
-        transaction
+        1n,
+        transaction,
       );
       const transact = depositFromNoteToTransact(dfn);
 
@@ -1260,14 +1513,15 @@ function runVerifyContracts() {
       } catch {
         threwOnBad = true;
       }
-      roundtrip_ok = typeof transact === "string" && transact.length > 8 && threwOnBad;
+      roundtrip_ok =
+        typeof transact === "string" && transact.length > 8 && threwOnBad;
     } catch {
       roundtrip_ok = false;
     }
 
     const ok = binding_ok && selector_ok && roundtrip_ok;
     process.stdout.write(
-      `${JSON.stringify({ ok, binding_ok, selector_ok, roundtrip_ok })}\n`
+      `${JSON.stringify({ ok, binding_ok, selector_ok, roundtrip_ok })}\n`,
     );
     process.exit(ok ? 0 : 1);
   })();
@@ -1279,7 +1533,6 @@ function runVerifyCustody() {
     ensureCustodyBuilt(cwd);
     const {
       LocalEnclaveCustody,
-      WebWalletCustody,
       AbortedError,
       CustodyAuthError,
       CustodyWipedError,
@@ -1287,7 +1540,9 @@ function runVerifyCustody() {
     } = await import("../packages/custody/dist/index.js");
 
     // In-memory AES-256-GCM enclave port (real, hermetic).
-    const { createCipheriv, createDecipheriv, randomBytes } = await import("node:crypto");
+    const { createCipheriv, createDecipheriv, randomBytes } = await import(
+      "node:crypto"
+    );
     const aesKey = new Uint8Array(randomBytes(32));
     const port = {
       async wrap(plaintext) {
@@ -1319,14 +1574,19 @@ function runVerifyCustody() {
     // key, EVM address, and a working batch signer, but never the spend key.
     let isolation_ok;
     try {
-      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), port, 100n);
+      const provider = await LocalEnclaveCustody.create(
+        new Uint8Array(32).fill(7),
+        port,
+        100n,
+      );
       const pub = await provider.getSpendingPublicKey();
       const addr = await provider.getEvmAddress();
       const signer = provider.createSpendSigner();
       const results = await signer.signBatch([
         { to: "0x0000000000000000000000000000000000000001", data: "0x04" },
       ]);
-      isolation_ok = pub.length > 0 && addr.length === 42 && results.length === 1;
+      isolation_ok =
+        pub.length > 0 && addr.length === 42 && results.length === 1;
     } catch {
       isolation_ok = false;
     }
@@ -1335,11 +1595,19 @@ function runVerifyCustody() {
     let auth_ok;
     try {
       const failingPort = {
-        async wrap(_p) { throw new Error("kek-auth-failed"); },
-        async unwrap(_b) { throw new Error("kek-auth-failed"); },
+        async wrap(_p) {
+          throw new Error("kek-auth-failed");
+        },
+        async unwrap(_b) {
+          throw new Error("kek-auth-failed");
+        },
         async destroyKey(_h) {},
       };
-      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), failingPort, 100n);
+      const provider = await LocalEnclaveCustody.create(
+        new Uint8Array(32).fill(7),
+        failingPort,
+        100n,
+      );
       try {
         await provider.getViewingKey();
         auth_ok = false;
@@ -1354,7 +1622,11 @@ function runVerifyCustody() {
     // throws CustodyWipedError.
     let wipe_ok;
     try {
-      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), port, 100n);
+      const provider = await LocalEnclaveCustody.create(
+        new Uint8Array(32).fill(7),
+        port,
+        100n,
+      );
       await provider.wipe();
       try {
         await provider.getViewingKey();
@@ -1370,7 +1642,11 @@ function runVerifyCustody() {
     // AbortedError and zero signatures.
     let batch_ok;
     try {
-      const provider = await LocalEnclaveCustody.create(new Uint8Array(32).fill(7), port, 100n);
+      const provider = await LocalEnclaveCustody.create(
+        new Uint8Array(32).fill(7),
+        port,
+        100n,
+      );
       const signer = provider.createSpendSigner();
       const reqs = [
         { to: "0x0000000000000000000000000000000000000001", data: "0x04" },
@@ -1411,17 +1687,25 @@ function runVerifyCustody() {
       };
       const redacted = redactCustodyTelemetry(payload);
       const secretKeys = [
-        "rootSecret", "mnemonics", "shares", "viewingKey", "evmAddress",
-        "notePlaintext", "walletId", "spendKey", "kekHandle",
+        "rootSecret",
+        "mnemonics",
+        "shares",
+        "viewingKey",
+        "evmAddress",
+        "notePlaintext",
+        "walletId",
+        "spendKey",
+        "kekHandle",
       ];
-      telemetry_ok = secretKeys.every((k) => redacted[k] === "***") && redacted.nonce === 42;
+      telemetry_ok =
+        secretKeys.every((k) => redacted[k] === "***") && redacted.nonce === 42;
     } catch {
       telemetry_ok = false;
     }
 
     const ok = isolation_ok && auth_ok && wipe_ok && batch_ok && telemetry_ok;
     process.stdout.write(
-      `${JSON.stringify({ ok, isolation_ok, auth_ok, wipe_ok, batch_ok, telemetry_ok })}\n`
+      `${JSON.stringify({ ok, isolation_ok, auth_ok, wipe_ok, batch_ok, telemetry_ok })}\n`,
     );
     process.exit(ok ? 0 : 1);
   })();
@@ -1432,15 +1716,13 @@ function runVerifyEnclave() {
     const cwd = process.cwd();
     ensureEnclaveBuilt(cwd);
     const {
-      InMemoryDriver,
       makeInMemoryDriver,
       EnclaveKeyWrapAdapter,
       verifyGrapheneAttestation,
     } = await import("../packages/enclave-module/dist/index.js");
-    const {
-      CustodyAuthError,
-      CustodyWipedError,
-    } = await import("../packages/custody/dist/index.js");
+    const { CustodyAuthError } = await import(
+      "../packages/custody/dist/index.js"
+    );
 
     const requiredNative = [
       "packages/enclave-module/expo-module.config.json",
@@ -1467,7 +1749,9 @@ function runVerifyEnclave() {
       const wrapped = await driver.wrap(secret);
       const unwrapped = await driver.unwrap(wrapped);
       let unwarsed = false;
-      unwarsed = unwrapped.length === secret.length && Array.from(unwrapped).every((b, i) => b === secret[i]);
+      unwarsed =
+        unwrapped.length === secret.length &&
+        Array.from(unwrapped).every((b, i) => b === secret[i]);
       wrap_ok = unwarsed;
     } catch {
       wrap_ok = false;
@@ -1478,8 +1762,12 @@ function runVerifyEnclave() {
     let auth_fail_closed_ok;
     try {
       const failingDriver = {
-        wrap: async (_p) => { throw new Error("kek-auth-failed"); },
-        unwrap: async (_b) => { throw new Error("kek-auth-failed"); },
+        wrap: async (_p) => {
+          throw new Error("kek-auth-failed");
+        },
+        unwrap: async (_b) => {
+          throw new Error("kek-auth-failed");
+        },
         destroyKey: async () => {},
         getAttestation: async () => ({
           keyId: "graphene-m2",
@@ -1524,9 +1812,10 @@ function runVerifyEnclave() {
       attestation_ok = false;
     }
 
-    const ok = native_files_ok && wrap_ok && auth_fail_closed_ok && attestation_ok;
+    const ok =
+      native_files_ok && wrap_ok && auth_fail_closed_ok && attestation_ok;
     process.stdout.write(
-      `${JSON.stringify({ ok, native_files_ok, wrap_ok, auth_fail_closed_ok, attestation_ok })}\n`
+      `${JSON.stringify({ ok, native_files_ok, wrap_ok, auth_fail_closed_ok, attestation_ok })}\n`,
     );
     process.exit(ok ? 0 : 1);
   })();
@@ -1556,8 +1845,14 @@ function runVerifyNativeEnclave() {
     // stub (the deleted fake AESGCM placeholder enum), and balance parens.
     let ios_enclave_ok;
     try {
-      const seKeyWrap = readFileSync(join(cwd, "packages/enclave-module/ios/SEKeyWrap.swift"), "utf8");
-      const appAttest = readFileSync(join(cwd, "packages/enclave-module/ios/AppAttestPeer.swift"), "utf8");
+      const seKeyWrap = readFileSync(
+        join(cwd, "packages/enclave-module/ios/SEKeyWrap.swift"),
+        "utf8",
+      );
+      const appAttest = readFileSync(
+        join(cwd, "packages/enclave-module/ios/AppAttestPeer.swift"),
+        "utf8",
+      );
       const hasRealCrypto =
         seKeyWrap.includes("import CryptoKit") &&
         seKeyWrap.includes("import Security") &&
@@ -1582,12 +1877,18 @@ function runVerifyNativeEnclave() {
     let android_enclave_ok;
     try {
       const strongBox = readFileSync(
-        join(cwd, "packages/enclave-module/android/src/main/java/com/armada/enclave/StrongBoxKeyWrap.kt"),
-        "utf8"
+        join(
+          cwd,
+          "packages/enclave-module/android/src/main/java/com/armada/enclave/StrongBoxKeyWrap.kt",
+        ),
+        "utf8",
       );
       const graphene = readFileSync(
-        join(cwd, "packages/enclave-module/android/src/main/java/com/armada/enclave/GrapheneAttestation.kt"),
-        "utf8"
+        join(
+          cwd,
+          "packages/enclave-module/android/src/main/java/com/armada/enclave/GrapheneAttestation.kt",
+        ),
+        "utf8",
       );
       const hasRealJca =
         strongBox.includes('Cipher.getInstance("AES/GCM/NoPadding")') &&
@@ -1595,8 +1896,11 @@ function runVerifyNativeEnclave() {
         strongBox.includes("SecretKeySpec(") &&
         strongBox.includes("SecureRandom") &&
         strongBox.includes("MessageDigest");
-      const noCompanionStub = !strongBox.includes("companion object") && !graphene.includes("companion object");
-      const noJunitStub = !strongBox.includes("org.junit") && !graphene.includes("org.junit");
+      const noCompanionStub =
+        !strongBox.includes("companion object") &&
+        !graphene.includes("companion object");
+      const noJunitStub =
+        !strongBox.includes("org.junit") && !graphene.includes("org.junit");
       android_enclave_ok =
         hasRealJca &&
         noCompanionStub &&
@@ -1612,7 +1916,9 @@ function runVerifyNativeEnclave() {
     // `link:true` entry, with zero new external packages.
     let lockfile_workspaces_ok;
     try {
-      const lock = JSON.parse(readFileSync(join(cwd, "package-lock.json"), "utf8"));
+      const lock = JSON.parse(
+        readFileSync(join(cwd, "package-lock.json"), "utf8"),
+      );
       const expected = [];
       for (const root of ["packages", "apps"]) {
         for (const name of readdirSync(join(cwd, root))) {
@@ -1639,8 +1945,13 @@ function runVerifyNativeEnclave() {
       ensureEnclaveBuilt(cwd);
       const r = spawnSync(
         process.execPath,
-        ["--import", "tsx", "--test", join(cwd, "packages/enclave-module/test/enclave.test.ts")],
-        { cwd, encoding: "utf8" }
+        [
+          "--import",
+          "tsx",
+          "--test",
+          join(cwd, "packages/enclave-module/test/enclave.test.ts"),
+        ],
+        { cwd, encoding: "utf8" },
       );
       enclave_ts_ok = r.status === 0;
       if (!enclave_ts_ok) {
@@ -1651,9 +1962,13 @@ function runVerifyNativeEnclave() {
       enclave_ts_ok = false;
     }
 
-    const ok = ios_enclave_ok && android_enclave_ok && lockfile_workspaces_ok && enclave_ts_ok;
+    const ok =
+      ios_enclave_ok &&
+      android_enclave_ok &&
+      lockfile_workspaces_ok &&
+      enclave_ts_ok;
     process.stdout.write(
-      `${JSON.stringify({ ok, ios_enclave_ok, android_enclave_ok, lockfile_workspaces_ok, enclave_ts_ok })}\n`
+      `${JSON.stringify({ ok, ios_enclave_ok, android_enclave_ok, lockfile_workspaces_ok, enclave_ts_ok })}\n`,
     );
     process.exit(ok ? 0 : 1);
   })();
@@ -1684,7 +1999,8 @@ function runVerifyRustCore() {
   try {
     const cfg = readFileSync(configPath, "utf8");
     elf_config_ok =
-      cfg.includes("aarch64-linux-android") && cfg.includes("max-page-size=16384");
+      cfg.includes("aarch64-linux-android") &&
+      cfg.includes("max-page-size=16384");
   } catch {
     elf_config_ok = false;
   }
@@ -1693,7 +2009,8 @@ function runVerifyRustCore() {
   let zeroize_ok;
   try {
     const r = runCargoTest("zeroize::");
-    zeroize_ok = r.ok && r.stdout.includes("zeroize::tests::drop_zeroes_buffer ... ok");
+    zeroize_ok =
+      r.ok && r.stdout.includes("zeroize::tests::drop_zeroes_buffer ... ok");
   } catch {
     zeroize_ok = false;
   }
@@ -1713,7 +2030,7 @@ function runVerifyRustCore() {
 
   const ok = cargo_test_ok && elf_config_ok && zeroize_ok && manifest_ok;
   process.stdout.write(
-    `${JSON.stringify({ ok, cargo_test_ok, elf_config_ok, zeroize_ok, manifest_ok })}\n`
+    `${JSON.stringify({ ok, cargo_test_ok, elf_config_ok, zeroize_ok, manifest_ok })}\n`,
   );
   process.exit(ok ? 0 : 1);
 }
@@ -1751,37 +2068,52 @@ function runVerifyMpcCore() {
 
   let intent_ok, policy_ok, wal_ok, attestation_ok, quorum_ok, channel_ok;
   try {
-    intent_ok = check(
-      "intent::tests::",
-      ["intent::tests::verify_reports_verified", "intent::tests::verify_abort_on_1_bit_mismatch"]
-    );
-    policy_ok = check(
-      "policy::tests::",
-      ["policy::tests::evaluate_reports_approved", "policy::tests::evaluate_rejects_cap", "policy::tests::evaluate_rejects_quorum"]
-    );
-    wal_ok = check(
-      "nonce_wal::tests::",
-      ["nonce_wal::tests::open_reports_verdict_on_reopen", "nonce_wal::tests::release_zeroizes_nonce", "nonce_wal::tests::advance_round_monotonic"]
-    );
-    attestation_ok = check(
-      "attestation::tests::",
-      ["attestation::tests::verify_reports_success", "attestation::tests::verify_rejects_unpinned_avb_key"]
-    );
-    quorum_ok = check(
-      "mpc::tests::",
-      ["mpc::tests::aggregate_reports_digest", "mpc::tests::quorum_change_preserves_keys_and_increments_epoch"]
-    );
-    channel_ok = check(
-      "channel::tests::",
-      ["channel::tests::open_reports_channel", "channel::tests::open_rejects_unattested_peer"]
-    );
+    intent_ok = check("intent::tests::", [
+      "intent::tests::verify_reports_verified",
+      "intent::tests::verify_abort_on_1_bit_mismatch",
+    ]);
+    policy_ok = check("policy::tests::", [
+      "policy::tests::evaluate_reports_approved",
+      "policy::tests::evaluate_rejects_cap",
+      "policy::tests::evaluate_rejects_quorum",
+    ]);
+    wal_ok = check("nonce_wal::tests::", [
+      "nonce_wal::tests::open_reports_verdict_on_reopen",
+      "nonce_wal::tests::release_zeroizes_nonce",
+      "nonce_wal::tests::advance_round_monotonic",
+    ]);
+    attestation_ok = check("attestation::tests::", [
+      "attestation::tests::verify_reports_success",
+      "attestation::tests::verify_rejects_unpinned_avb_key",
+    ]);
+    quorum_ok = check("mpc::tests::", [
+      "mpc::tests::aggregate_reports_digest",
+      "mpc::tests::quorum_change_preserves_keys_and_increments_epoch",
+    ]);
+    channel_ok = check("channel::tests::", [
+      "channel::tests::open_reports_channel",
+      "channel::tests::open_rejects_unattested_peer",
+    ]);
   } catch {
-    intent_ok = policy_ok = wal_ok = attestation_ok = quorum_ok = channel_ok = false;
+    intent_ok =
+      policy_ok =
+      wal_ok =
+      attestation_ok =
+      quorum_ok =
+      channel_ok =
+        false;
   }
 
-  const ok = cargo_ok && intent_ok && policy_ok && wal_ok && attestation_ok && quorum_ok && channel_ok;
+  const ok =
+    cargo_ok &&
+    intent_ok &&
+    policy_ok &&
+    wal_ok &&
+    attestation_ok &&
+    quorum_ok &&
+    channel_ok;
   process.stdout.write(
-    `${JSON.stringify({ ok, intent_ok, policy_ok, wal_ok, attestation_ok, quorum_ok, channel_ok })}\n`
+    `${JSON.stringify({ ok, intent_ok, policy_ok, wal_ok, attestation_ok, quorum_ok, channel_ok })}\n`,
   );
   process.exit(ok ? 0 : 1);
 }
@@ -1821,43 +2153,59 @@ function runVerifyMetalexKeys() {
   let backup_roundtrip_ok;
 
   try {
-    persona_kdf_disjoint_ok = check(cryptoManifestPath, "metalex::kdf::tests::", [
-      "metalex::kdf::tests::derive_persona_key_is_disjoint_from_engagement_key_and_wallet_id",
-      "metalex::kdf::tests::derive_persona_key_is_deterministic_and_domain_separated",
-    ]);
+    persona_kdf_disjoint_ok = check(
+      cryptoManifestPath,
+      "metalex::kdf::tests::",
+      [
+        "metalex::kdf::tests::derive_persona_key_is_disjoint_from_engagement_key_and_wallet_id",
+        "metalex::kdf::tests::derive_persona_key_is_deterministic_and_domain_separated",
+      ],
+    );
   } catch {
     persona_kdf_disjoint_ok = false;
   }
 
   try {
-    k256_signer_ecrecover_ok = check(cryptoManifestPath, "metalex::signer::tests::", [
-      "metalex::signer::tests::address_matches_cast_known_answer_vector_for_private_key_one",
-      "metalex::signer::tests::sign_raw_digest_matches_cast_known_answer_vector",
-      "metalex::signer::tests::sign_eip191_personal_matches_cast_known_answer_vector",
-      "metalex::signer::tests::sign_eip712_digest_matches_cast_known_answer_vector",
-      "metalex::signer::tests::ecrecover_round_trips_every_signing_mode",
-    ]);
+    k256_signer_ecrecover_ok = check(
+      cryptoManifestPath,
+      "metalex::signer::tests::",
+      [
+        "metalex::signer::tests::address_matches_cast_known_answer_vector_for_private_key_one",
+        "metalex::signer::tests::sign_raw_digest_matches_cast_known_answer_vector",
+        "metalex::signer::tests::sign_eip191_personal_matches_cast_known_answer_vector",
+        "metalex::signer::tests::sign_eip712_digest_matches_cast_known_answer_vector",
+        "metalex::signer::tests::ecrecover_round_trips_every_signing_mode",
+      ],
+    );
   } catch {
     k256_signer_ecrecover_ok = false;
   }
 
   try {
-    sqlite_restart_persistence_ok = check(daemonManifestPath, "metalex_engagement_persists_across_a_fresh_process_view", [
-      "store::tests::metalex_engagement_persists_across_a_fresh_process_view",
-    ]);
+    sqlite_restart_persistence_ok = check(
+      daemonManifestPath,
+      "metalex_engagement_persists_across_a_fresh_process_view",
+      ["store::tests::metalex_engagement_persists_across_a_fresh_process_view"],
+    );
   } catch {
     sqlite_restart_persistence_ok = false;
   }
 
   try {
-    backup_roundtrip_ok = check(daemonManifestPath, "metalex_backup_round_trips_through_wipe_and_restore", [
-      "store::tests::metalex_backup_round_trips_through_wipe_and_restore",
-    ]);
+    backup_roundtrip_ok = check(
+      daemonManifestPath,
+      "metalex_backup_round_trips_through_wipe_and_restore",
+      ["store::tests::metalex_backup_round_trips_through_wipe_and_restore"],
+    );
   } catch {
     backup_roundtrip_ok = false;
   }
 
-  const ok = persona_kdf_disjoint_ok && k256_signer_ecrecover_ok && sqlite_restart_persistence_ok && backup_roundtrip_ok;
+  const ok =
+    persona_kdf_disjoint_ok &&
+    k256_signer_ecrecover_ok &&
+    sqlite_restart_persistence_ok &&
+    backup_roundtrip_ok;
   process.stdout.write(
     `${JSON.stringify({
       ok,
@@ -1865,7 +2213,7 @@ function runVerifyMetalexKeys() {
       k256_signer_ecrecover_ok,
       sqlite_restart_persistence_ok,
       backup_roundtrip_ok,
-    })}\n`
+    })}\n`,
   );
   process.exit(ok ? 0 : 1);
 }
@@ -1904,25 +2252,32 @@ function runVerifyMetalexDigests() {
   }
 
   function castAbiEncode(sig, ...args) {
-    const r = spawnSync("cast", ["abi-encode", sig, ...args], { encoding: "utf8" });
-    if (r.status !== 0) throw new Error(`cast abi-encode "${sig}" failed: ${r.stderr}`);
+    const r = spawnSync("cast", ["abi-encode", sig, ...args], {
+      encoding: "utf8",
+    });
+    if (r.status !== 0)
+      throw new Error(`cast abi-encode "${sig}" failed: ${r.stderr}`);
     return r.stdout.trim();
   }
 
   function castKeccakHex(hexStr) {
     const r = spawnSync("cast", ["keccak", hexStr], { encoding: "utf8" });
-    if (r.status !== 0) throw new Error(`cast keccak "${hexStr}" failed: ${r.stderr}`);
+    if (r.status !== 0)
+      throw new Error(`cast keccak "${hexStr}" failed: ${r.stderr}`);
     return r.stdout.trim();
   }
 
   const CYBER_AGREEMENT_REGISTRY = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
   const EIP712_DOMAIN_TYPE =
     "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)";
-  const SAFE_DOMAIN_TYPE = "EIP712Domain(uint256 chainId,address verifyingContract)";
+  const SAFE_DOMAIN_TYPE =
+    "EIP712Domain(uint256 chainId,address verifyingContract)";
   const SIGNATURE_DATA_TYPE =
     "SignatureData(bytes32 contractId,address signer,string legalContractUri,string[] globalFields,string[] partyFields,string[] globalValues,string[] partyValues)";
-  const VOID_SIGNATURE_DATA_TYPE = "VoidSignatureData(bytes32 contractId,address party)";
-  const PERMIT_TYPE = "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)";
+  const VOID_SIGNATURE_DATA_TYPE =
+    "VoidSignatureData(bytes32 contractId,address party)";
+  const PERMIT_TYPE =
+    "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)";
   const SHIELD_INTENT_TYPE =
     "ShieldIntent(address owner,address pool,bytes32 commitment,uint256 amount,uint256 nonce,uint256 deadline)";
   const SAFE_TX_TYPE =
@@ -1940,10 +2295,18 @@ function runVerifyMetalexDigests() {
     const nameHash = castKeccakUtf8("CyberAgreementRegistry");
     const versionHash = castKeccakUtf8("1");
     const domainSeparator = castKeccakHex(
-      castAbiEncode("f(bytes32,bytes32,bytes32,uint256,address)", domainTypehash, nameHash, versionHash, "1", CYBER_AGREEMENT_REGISTRY)
+      castAbiEncode(
+        "f(bytes32,bytes32,bytes32,uint256,address)",
+        domainTypehash,
+        nameHash,
+        versionHash,
+        "1",
+        CYBER_AGREEMENT_REGISTRY,
+      ),
     );
     castDomainSeparatorMatches =
-      domainSeparator.toLowerCase() === "0x2449d9cb31bee23a0bc07db884e744da4fdb3d6614e0811a30fb96d3b874a4f4";
+      domainSeparator.toLowerCase() ===
+      "0x2449d9cb31bee23a0bc07db884e744da4fdb3d6614e0811a30fb96d3b874a4f4";
 
     castSignatureDataTypehashMatches =
       castKeccakUtf8(SIGNATURE_DATA_TYPE).toLowerCase() ===
@@ -1954,17 +2317,20 @@ function runVerifyMetalexDigests() {
       "0x1043cbec5fb235e9476e2138b618a5ea2ce04efc2a9811170f42c81b0d72f95d";
 
     castPermitTypehashMatches =
-      castKeccakUtf8(PERMIT_TYPE).toLowerCase() === "0x6e71edae12b1b97f4d1f60370fef10105fa2faae0126114a169c64845d6126c9";
+      castKeccakUtf8(PERMIT_TYPE).toLowerCase() ===
+      "0x6e71edae12b1b97f4d1f60370fef10105fa2faae0126114a169c64845d6126c9";
 
     castShieldIntentTypehashMatches =
       castKeccakUtf8(SHIELD_INTENT_TYPE).toLowerCase() ===
       "0x82fa8937c9926ef549e0276e944e275f9e29b105a9c00da2c05ffa57bb3dc26c";
 
     castSafeDomainTypehashMatches =
-      castKeccakUtf8(SAFE_DOMAIN_TYPE).toLowerCase() === "0x47e79534a245952e8b16893a336b85a3d9ea9fa8c573f3d803afb92a79469218";
+      castKeccakUtf8(SAFE_DOMAIN_TYPE).toLowerCase() ===
+      "0x47e79534a245952e8b16893a336b85a3d9ea9fa8c573f3d803afb92a79469218";
 
     castSafeTxTypehashMatches =
-      castKeccakUtf8(SAFE_TX_TYPE).toLowerCase() === "0xbb8310d486368db6bd6f849402fdd73ad53d316b5a4b2644ad6efe0f941286d8";
+      castKeccakUtf8(SAFE_TX_TYPE).toLowerCase() ===
+      "0xbb8310d486368db6bd6f849402fdd73ad53d316b5a4b2644ad6efe0f941286d8";
   } catch {
     castDomainSeparatorMatches = false;
     castSignatureDataTypehashMatches = false;
@@ -2065,11 +2431,10 @@ function runVerifyMetalexDigests() {
       void_digest_ok,
       permit_and_shield_intent_ok,
       cast_parity_ok,
-    })}\n`
+    })}\n`,
   );
   process.exit(ok ? 0 : 1);
 }
-
 
 // Stage 0 (S0-1) core-model gates: static (Lean import separation, Rust
 // purity boundary, zero-sorry, emitter drift), mutation (Stratum 5
@@ -2088,9 +2453,7 @@ const CORE_MODEL_BANNED_TOKENS = [
 ];
 
 function stripRustComments(text) {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\/\/[^\n]*/g, "");
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
 function runLeanBuild() {
@@ -2157,7 +2520,9 @@ function checkBoundaryOk() {
   let zeroBannedTokens = true;
   try {
     const libText = readFileSync(libPath, "utf8");
-    hasNoStd = /#!\[cfg_attr\(not\(test\),\s*no_std\)\]|#!\[no_std\]/.test(libText);
+    hasNoStd = /#!\[cfg_attr\(not\(test\),\s*no_std\)\]|#!\[no_std\]/.test(
+      libText,
+    );
     hasForbidUnsafe = /#!\[forbid\(unsafe_code\)\]/.test(libText);
     const srcDir = join(process.cwd(), CORE_MODEL_CRATE_DIR, "src");
     for (const f of readdirSync(srcDir)) {
@@ -2229,8 +2594,12 @@ function checkTourOk(leanBuild) {
   const stdout = r.stdout ?? "";
   return (
     r.status === 0 &&
-    stdout.includes("minimal_tour_touches_every_client_mode_and_event_constructor ... ok") &&
-    stdout.includes("property_full_tour_conserves_value_on_both_watchtower_branches ... ok")
+    stdout.includes(
+      "minimal_tour_touches_every_client_mode_and_event_constructor ... ok",
+    ) &&
+    stdout.includes(
+      "property_full_tour_conserves_value_on_both_watchtower_branches ... ok",
+    )
   );
 }
 
@@ -2250,7 +2619,9 @@ function checkMetalexConformanceOk(leanBuild) {
   const stdout = r.stdout ?? "";
   return (
     r.status === 0 &&
-    stdout.includes("lean_and_rust_metalex_cores_agree_on_every_generated_trace ... ok")
+    stdout.includes(
+      "lean_and_rust_metalex_cores_agree_on_every_generated_trace ... ok",
+    )
   );
 }
 
@@ -2316,7 +2687,8 @@ function runVerifyRegistry() {
 // below observes a real subprocess's real response.
 
 const STAGE0_DAEMON_BIN = "target/debug/armada-daemon";
-const STAGE0_NODE_IMPORT_PATTERN = /(?:from\s+|import\s*\(\s*|require\(\s*)["']node:/;
+const STAGE0_NODE_IMPORT_PATTERN =
+  /(?:from\s+|import\s*\(\s*|require\(\s*)["']node:/;
 
 // Stage 1 (S1-1) added real crates.io dependencies to this workspace
 // (`rusqlite`, `aes-gcm`, `alloy-primitives`, ...), vendored offline inside
@@ -2348,7 +2720,9 @@ function sqliteLinkEnv() {
   if (probe.status === 0) return {};
   const libDir = findSqliteLibDir();
   if (!libDir) return {};
-  const ld = process.env.LD_LIBRARY_PATH ? `${libDir}:${process.env.LD_LIBRARY_PATH}` : libDir;
+  const ld = process.env.LD_LIBRARY_PATH
+    ? `${libDir}:${process.env.LD_LIBRARY_PATH}`
+    : libDir;
   return { SQLITE3_LIB_DIR: libDir, LD_LIBRARY_PATH: ld };
 }
 
@@ -2376,7 +2750,9 @@ function checkWebNoNodeImports(cwd) {
   if (!existsSync(srcDir)) return false;
   const files = listFilesRecursive(srcDir, ".ts");
   if (files.length === 0) return false;
-  return files.every((file) => !STAGE0_NODE_IMPORT_PATTERN.test(readFileSync(file, "utf8")));
+  return files.every(
+    (file) => !STAGE0_NODE_IMPORT_PATTERN.test(readFileSync(file, "utf8")),
+  );
 }
 
 function buildStage0Daemon(cwd) {
@@ -2385,7 +2761,11 @@ function buildStage0Daemon(cwd) {
   // longer resolve them `--offline`; see `cargoRuntimeEnv` above for how
   // the resulting `rusqlite`/`libsqlite3` link is still made hermetic
   // inside the Nix gate (`PKG_CONFIG_PATH`) and portable outside it.
-  const r = spawnSync("cargo", ["build"], { cwd, encoding: "utf8", env: cargoRuntimeEnv() });
+  const r = spawnSync("cargo", ["build"], {
+    cwd,
+    encoding: "utf8",
+    env: cargoRuntimeEnv(),
+  });
   return r.status === 0 && existsSync(join(cwd, STAGE0_DAEMON_BIN));
 }
 
@@ -2497,9 +2877,14 @@ function runVerifyStage0E2e() {
         relayer_disabled_ok = feesRes.status === 404;
 
         // 1. Shield USDC.
-        const shield = await api.postAction(daemon1.baseUrl, { type: "Shield", amount: 100_000_000 });
+        const shield = await api.postAction(daemon1.baseUrl, {
+          type: "Shield",
+          amount: 100_000_000,
+        });
         const shieldOk =
-          shield.accepted && shield.mode.type === "Shielded" && shield.mode.balance === 100_000_000;
+          shield.accepted &&
+          shield.mode.type === "Shielded" &&
+          shield.mode.balance === 100_000_000;
 
         // 2. Open HubCustodian yield channel ch=1 for the full balance.
         const open = await api.postAction(daemon1.baseUrl, {
@@ -2515,7 +2900,10 @@ function runVerifyStage0E2e() {
           open.effect.type === "SubmitDepositFromNote";
 
         // 3. Accrue interest.
-        const accrue = await api.postAction(daemon1.baseUrl, { type: "AccrueYield", delta: 5_000_000 });
+        const accrue = await api.postAction(daemon1.baseUrl, {
+          type: "AccrueYield",
+          delta: 5_000_000,
+        });
         const accrueOk =
           accrue.accepted &&
           accrue.mode.type === "ChannelOpen" &&
@@ -2537,12 +2925,20 @@ function runVerifyStage0E2e() {
         // 5. Settle via SHIELD: a challenged channel settles through
         // `Settling` first (one `SettleShield` per `core_model::step`
         // transition — see `crates/daemon/tests/integration.rs`).
-        const settle1 = await api.postAction(daemon1.baseUrl, { type: "SettleShield" });
+        const settle1 = await api.postAction(daemon1.baseUrl, {
+          type: "SettleShield",
+        });
         const settle1Ok =
-          settle1.accepted && settle1.mode.type === "Settling" && settle1.mode.total === 105_000_000;
-        const settle2 = await api.postAction(daemon1.baseUrl, { type: "SettleShield" });
+          settle1.accepted &&
+          settle1.mode.type === "Settling" &&
+          settle1.mode.total === 105_000_000;
+        const settle2 = await api.postAction(daemon1.baseUrl, {
+          type: "SettleShield",
+        });
         const settle2Ok =
-          settle2.accepted && settle2.mode.type === "Shielded" && settle2.mode.balance === 105_000_000;
+          settle2.accepted &&
+          settle2.mode.type === "Shielded" &&
+          settle2.mode.balance === 105_000_000;
 
         // 6. Kill and restart `armada-daemon` on the same SQLite DB file,
         // confirming the settled balance survives the restart (AC-007).
@@ -2550,10 +2946,15 @@ function runVerifyStage0E2e() {
         daemon1 = null;
         daemon2 = await spawnStage0Daemon(cwd, dbPath, false);
         const health = await api.getHealth(daemon2.baseUrl);
-        restart_persistence_ok = health.mode.type === "Shielded" && health.mode.balance === 105_000_000;
+        restart_persistence_ok =
+          health.mode.type === "Shielded" &&
+          health.mode.balance === 105_000_000;
 
         // 7. Unshield to EOA, over the restarted daemon.
-        const unshield = await api.postAction(daemon2.baseUrl, { type: "Unshield", amount: 105_000_000 });
+        const unshield = await api.postAction(daemon2.baseUrl, {
+          type: "Unshield",
+          amount: 105_000_000,
+        });
         const unshieldOk =
           unshield.accepted &&
           unshield.mode.type === "Unshielded" &&
@@ -2561,21 +2962,38 @@ function runVerifyStage0E2e() {
           unshield.effect.amount === 105_000_000;
 
         e2e_shield_yield_unshield_ok =
-          shieldOk && openOk && accrueOk && challengeOk && settle1Ok && settle2Ok && unshieldOk;
+          shieldOk &&
+          openOk &&
+          accrueOk &&
+          challengeOk &&
+          settle1Ok &&
+          settle2Ok &&
+          unshieldOk;
 
         // Negative checks, over the same restarted (now `Unshielded`) daemon:
         // a zero-amount shield and an over-balance unshield both reject.
-        const zeroShield = await api.postAction(daemon2.baseUrl, { type: "Shield", amount: 0 });
+        const zeroShield = await api.postAction(daemon2.baseUrl, {
+          type: "Shield",
+          amount: 0,
+        });
         const zeroShieldOk =
           !zeroShield.accepted &&
           zeroShield.effect.type === "Reject" &&
           zeroShield.effect.reason === "ZeroAmount";
 
-        const reshield = await api.postAction(daemon2.baseUrl, { type: "Shield", amount: 10 });
+        const reshield = await api.postAction(daemon2.baseUrl, {
+          type: "Shield",
+          amount: 10,
+        });
         const reshieldOk =
-          reshield.accepted && reshield.mode.type === "Shielded" && reshield.mode.balance === 10;
+          reshield.accepted &&
+          reshield.mode.type === "Shielded" &&
+          reshield.mode.balance === 10;
 
-        const overUnshield = await api.postAction(daemon2.baseUrl, { type: "Unshield", amount: 11 });
+        const overUnshield = await api.postAction(daemon2.baseUrl, {
+          type: "Unshield",
+          amount: 11,
+        });
         const overUnshieldOk =
           !overUnshield.accepted &&
           overUnshield.effect.type === "Reject" &&
@@ -2636,12 +3054,28 @@ function nodeDecryptBackupEnvelope(envelope, passphrase) {
   header.writeUInt32BE(envelope.iterations, 1);
   Buffer.from(envelope.salt_hex, "hex").copy(header, 5);
 
-  const key = pbkdf2Sync(passphrase, Buffer.from(envelope.salt_hex, "hex"), envelope.iterations, 32, "sha256");
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.nonce_hex, "hex"));
+  const key = pbkdf2Sync(
+    passphrase,
+    Buffer.from(envelope.salt_hex, "hex"),
+    envelope.iterations,
+    32,
+    "sha256",
+  );
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    key,
+    Buffer.from(envelope.nonce_hex, "hex"),
+  );
   decipher.setAuthTag(Buffer.from(envelope.tag_hex, "hex"));
   decipher.setAAD(header);
-  const plaintext = Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext_hex, "hex")), decipher.final()]);
-  return { rootSecretHex: plaintext.subarray(0, 32).toString("hex"), creationBlock: plaintext.readBigUInt64BE(32) };
+  const plaintext = Buffer.concat([
+    decipher.update(Buffer.from(envelope.ciphertext_hex, "hex")),
+    decipher.final(),
+  ]);
+  return {
+    rootSecretHex: plaintext.subarray(0, 32).toString("hex"),
+    creationBlock: plaintext.readBigUInt64BE(32),
+  };
 }
 
 async function postJson(baseUrl, path, body) {
@@ -2678,22 +3112,35 @@ async function checkAesGcmBackup(baseUrl) {
   let interopOk = false;
   try {
     const decrypted = nodeDecryptBackupEnvelope(envelope, passphrase);
-    interopOk = decrypted.rootSecretHex === rootSecretHex && decrypted.creationBlock === BigInt(creationBlock);
+    interopOk =
+      decrypted.rootSecretHex === rootSecretHex &&
+      decrypted.creationBlock === BigInt(creationBlock);
   } catch {
     interopOk = false;
   }
 
-  const restored = await postJson(baseUrl, "/backup/restore", { ...envelope, passphrase });
+  const restored = await postJson(baseUrl, "/backup/restore", {
+    ...envelope,
+    passphrase,
+  });
   const restoreOk =
     restored.status === 200 &&
     restored.json?.root_secret_hex === rootSecretHex &&
     restored.json?.creation_block === creationBlock;
 
-  const tamperedTag = (envelope.tag_hex[0] === "0" ? "1" : "0") + envelope.tag_hex.slice(1);
-  const tampered = await postJson(baseUrl, "/backup/restore", { ...envelope, tag_hex: tamperedTag, passphrase });
+  const tamperedTag =
+    (envelope.tag_hex[0] === "0" ? "1" : "0") + envelope.tag_hex.slice(1);
+  const tampered = await postJson(baseUrl, "/backup/restore", {
+    ...envelope,
+    tag_hex: tamperedTag,
+    passphrase,
+  });
   const tamperRejectedOk = tampered.status === 422;
 
-  const wrongPass = await postJson(baseUrl, "/backup/restore", { ...envelope, passphrase: "wrong passphrase" });
+  const wrongPass = await postJson(baseUrl, "/backup/restore", {
+    ...envelope,
+    passphrase: "wrong passphrase",
+  });
   const wrongPassRejectedOk = wrongPass.status === 422;
 
   return interopOk && restoreOk && tamperRejectedOk && wrongPassRejectedOk;
@@ -2722,12 +3169,20 @@ const STAGE1_DEPOSIT_BINDING_VECTORS = [
 ];
 
 async function checkDepositBindingCastVectors(baseUrl) {
-  for (const [channelIdHex, expectedHeld, expectedHash] of STAGE1_DEPOSIT_BINDING_VECTORS) {
+  for (const [
+    channelIdHex,
+    expectedHeld,
+    expectedHash,
+  ] of STAGE1_DEPOSIT_BINDING_VECTORS) {
     const response = await postJson(baseUrl, "/contracts/deposit-binding", {
       channel_id_hex: channelIdHex,
       expected_held: expectedHeld,
     });
-    if (response.status !== 200 || response.json?.deposit_binding_hex !== expectedHash) return false;
+    if (
+      response.status !== 200 ||
+      response.json?.deposit_binding_hex !== expectedHash
+    )
+      return false;
   }
   return true;
 }
@@ -2737,14 +3192,16 @@ async function checkDepositBindingCastVectors(baseUrl) {
 // `422` (AC-020), and a malformed `channel_id_hex` is `400`.
 async function checkDaemonCryptoRoutes(baseUrl) {
   const malformedStatuses = await Promise.all(
-    ["/backup/export", "/backup/restore", "/contracts/deposit-binding"].map(async (path) => {
-      const res = await fetch(`${baseUrl}${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "not json",
-      });
-      return res.status;
-    }),
+    ["/backup/export", "/backup/restore", "/contracts/deposit-binding"].map(
+      async (path) => {
+        const res = await fetch(`${baseUrl}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "not json",
+        });
+        return res.status;
+      },
+    ),
   );
   const malformedOk = malformedStatuses.every((status) => status === 400);
 
@@ -2759,10 +3216,14 @@ async function checkDaemonCryptoRoutes(baseUrl) {
   });
   const unknownSuiteOk = unknownSuite.status === 422;
 
-  const malformedChannel = await postJson(baseUrl, "/contracts/deposit-binding", {
-    channel_id_hex: "not-hex",
-    expected_held: "0",
-  });
+  const malformedChannel = await postJson(
+    baseUrl,
+    "/contracts/deposit-binding",
+    {
+      channel_id_hex: "not-hex",
+      expected_held: "0",
+    },
+  );
   const malformedChannelOk = malformedChannel.status === 400;
 
   return malformedOk && unknownSuiteOk && malformedChannelOk;
@@ -2779,7 +3240,10 @@ async function checkRusqliteRestartPersistence(cwd, workDir) {
   let daemon2 = null;
   try {
     daemon1 = await spawnStage0Daemon(cwd, dbPath, false);
-    const shield = await postJson(daemon1.baseUrl, "/action", { type: "Shield", amount: 77 });
+    const shield = await postJson(daemon1.baseUrl, "/action", {
+      type: "Shield",
+      amount: 77,
+    });
     if (shield.status !== 200) return false;
 
     await stopStage0Daemon(daemon1.child);
@@ -2802,7 +3266,10 @@ function runVerifyStage1Rust() {
     const env = cargoRuntimeEnv();
 
     function cargoTest(manifestPath) {
-      const r = spawnSync("cargo", ["test", "--manifest-path", manifestPath], { encoding: "utf8", env });
+      const r = spawnSync("cargo", ["test", "--manifest-path", manifestPath], {
+        encoding: "utf8",
+        env,
+      });
       return r.status === 0;
     }
 
@@ -2810,8 +3277,12 @@ function runVerifyStage1Rust() {
     // round-trip/tamper-rejection + `depositBinding` cast vectors
     // (`crates/armada-crypto`), and `rusqlite` init/append/WAL/FK-cascade
     // unit tests plus the new routes' unit tests (`crates/daemon`).
-    const crypto_cargo_test_ok = cargoTest(join(cwd, "crates/armada-crypto/Cargo.toml"));
-    const daemon_cargo_test_ok = cargoTest(join(cwd, "crates/daemon/Cargo.toml"));
+    const crypto_cargo_test_ok = cargoTest(
+      join(cwd, "crates/armada-crypto/Cargo.toml"),
+    );
+    const daemon_cargo_test_ok = cargoTest(
+      join(cwd, "crates/daemon/Cargo.toml"),
+    );
 
     // Deliverable (3): the real `armada-daemon` binary builds with its new
     // `rusqlite`/`armada-crypto` dependencies linked in.
@@ -2827,10 +3298,18 @@ function runVerifyStage1Rust() {
       try {
         let daemon = null;
         try {
-          daemon = await spawnStage0Daemon(cwd, join(workDir, "routes.sqlite3"), false);
+          daemon = await spawnStage0Daemon(
+            cwd,
+            join(workDir, "routes.sqlite3"),
+            false,
+          );
           aes_gcm_backup_ok = await checkAesGcmBackup(daemon.baseUrl);
-          deposit_binding_cast_ok = await checkDepositBindingCastVectors(daemon.baseUrl);
-          daemon_crypto_routes_ok = await checkDaemonCryptoRoutes(daemon.baseUrl);
+          deposit_binding_cast_ok = await checkDepositBindingCastVectors(
+            daemon.baseUrl,
+          );
+          daemon_crypto_routes_ok = await checkDaemonCryptoRoutes(
+            daemon.baseUrl,
+          );
         } finally {
           if (daemon) await stopStage0Daemon(daemon.child);
         }
@@ -2882,10 +3361,14 @@ function runVerifyInterfaceQuicksync() {
     const cwd = process.cwd();
 
     const daemon_cargo_test_ok =
-      spawnSync("cargo", ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml")], {
-        encoding: "utf8",
-        env: cargoRuntimeEnv(),
-      }).status === 0;
+      spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml")],
+        {
+          encoding: "utf8",
+          env: cargoRuntimeEnv(),
+        },
+      ).status === 0;
     const daemon_built_ok = buildStage0Daemon(cwd);
 
     let quick_sync_schema_ok = false;
@@ -2903,7 +3386,10 @@ function runVerifyInterfaceQuicksync() {
       try {
         const { mkdirSync, writeFileSync } = await import("node:fs");
         mkdirSync(staticDir, { recursive: true });
-        writeFileSync(join(staticDir, "index.html"), "<html>armada shell</html>");
+        writeFileSync(
+          join(staticDir, "index.html"),
+          "<html>armada shell</html>",
+        );
         writeFileSync(join(staticDir, "app.js"), "console.log('armada');\n");
 
         daemon = await spawnStage0DaemonArgs(cwd, [
@@ -2927,19 +3413,54 @@ function runVerifyInterfaceQuicksync() {
           parent_hash: "0xg",
           block_number: 1,
           events: [
-            { contract: "ArmadaPool", event_name: "Shield", chain_id: 31337, log_index: 0, data: { commitment: "0x01" } },
-            { contract: "ArmadaPool", event_name: "Transact", chain_id: 31337, log_index: 1, data: { merkleRoot: "0x02" } },
-            { contract: "ArmadaPool", event_name: "Nullifier", chain_id: 31337, log_index: 2, data: { nullifier: "0x03" } },
-            { contract: "ArmadaPool", event_name: "Unshield", chain_id: 31337, log_index: 3, data: { to: "0x04" } },
+            {
+              contract: "ArmadaPool",
+              event_name: "Shield",
+              chain_id: 31337,
+              log_index: 0,
+              data: { commitment: "0x01" },
+            },
+            {
+              contract: "ArmadaPool",
+              event_name: "Transact",
+              chain_id: 31337,
+              log_index: 1,
+              data: { merkleRoot: "0x02" },
+            },
+            {
+              contract: "ArmadaPool",
+              event_name: "Nullifier",
+              chain_id: 31337,
+              log_index: 2,
+              data: { nullifier: "0x03" },
+            },
+            {
+              contract: "ArmadaPool",
+              event_name: "Unshield",
+              chain_id: 31337,
+              log_index: 3,
+              data: { to: "0x04" },
+            },
             // A different chainId — must never leak into 31337's response.
-            { contract: "ArmadaPool", event_name: "Shield", chain_id: 999, log_index: 0, data: { commitment: "0xff" } },
+            {
+              contract: "ArmadaPool",
+              event_name: "Shield",
+              chain_id: 999,
+              log_index: 0,
+              data: { commitment: "0xff" },
+            },
           ],
         });
 
-        const qsRes = await fetch(`${baseUrl}/v2/quick-sync/31337?fromBlock=0&toBlock=10`);
+        const qsRes = await fetch(
+          `${baseUrl}/v2/quick-sync/31337?fromBlock=0&toBlock=10`,
+        );
         const qsBody = await qsRes.json();
         observedSchemaVersion = qsBody?.schemaVersion ?? 0;
-        quick_sync_schema_ok = qsRes.status === 200 && qsBody.schemaVersion === 1 && qsBody.syncedThroughBlock === 1;
+        quick_sync_schema_ok =
+          qsRes.status === 200 &&
+          qsBody.schemaVersion === 1 &&
+          qsBody.syncedThroughBlock === 1;
         quick_sync_filters_ok =
           Array.isArray(qsBody.shields) &&
           qsBody.shields.length === 1 &&
@@ -2954,13 +3475,18 @@ function runVerifyInterfaceQuicksync() {
           qsBody.unshields.length === 1 &&
           qsBody.unshields[0].to === "0x04";
 
-        const preflight = await fetch(`${baseUrl}/v2/quick-sync/31337`, { method: "OPTIONS" });
+        const preflight = await fetch(`${baseUrl}/v2/quick-sync/31337`, {
+          method: "OPTIONS",
+        });
         cors_preflight_ok =
           preflight.status === 204 &&
           preflight.headers.get("access-control-allow-origin") === "*" &&
-          (preflight.headers.get("access-control-allow-headers") || "").includes("Authorization");
+          (
+            preflight.headers.get("access-control-allow-headers") || ""
+          ).includes("Authorization");
 
-        concurrent_requests_ok = await checkConcurrentRequestsDoNotBlock(baseUrl);
+        concurrent_requests_ok =
+          await checkConcurrentRequestsDoNotBlock(baseUrl);
 
         const appRes = await fetch(`${baseUrl}/app.js`);
         const spaRes = await fetch(`${baseUrl}/wallet/settings`);
@@ -2977,8 +3503,12 @@ function runVerifyInterfaceQuicksync() {
         // instead — the traversal guard needs the literal, un-normalized
         // request line a raw socket sends, same as the daemon actually
         // parses in `src/http.rs::read_request`.
-        const traversalStatus = await rawHttpStatus(baseUrl, "GET /../Cargo.toml HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
-        static_dir_traversal_ok = traversalStatus === 403 || traversalStatus === 404;
+        const traversalStatus = await rawHttpStatus(
+          baseUrl,
+          "GET /../Cargo.toml HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        static_dir_traversal_ok =
+          traversalStatus === 403 || traversalStatus === 404;
       } catch {
         // Leave whichever flags are still `false` — a judge never fails
         // open, so a mid-sequence failure reports the honest partial
@@ -3038,7 +3568,13 @@ function runVerifyInterfaceRelayer() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "interface_relayer"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "interface_relayer",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -3084,7 +3620,8 @@ function runVerifyInterfaceRelayer() {
 
         const badChain = await fetch(baseUrl + "/fees?chainId=999");
         const badChainBody = await badChain.json();
-        const fees_chain_mismatch_ok = badChain.status === 400 && badChainBody.code === "INVALID_CHAIN";
+        const fees_chain_mismatch_ok =
+          badChain.status === 400 && badChainBody.code === "INVALID_CHAIN";
 
         // POST /relay, camelCase, declaredValue OMITTED -> 200 (CRITICAL:
         // armada-interface never sends it) — a REAL broadcast against
@@ -3098,7 +3635,9 @@ function runVerifyInterfaceRelayer() {
           idempotencyKey: "verify-omit-1",
         });
         const omitted_declared_value_ok =
-          omittedRelay.status === 200 && !!omittedRelay.json?.txHash && omittedRelay.json?.status === "pending";
+          omittedRelay.status === 200 &&
+          !!omittedRelay.json?.txHash &&
+          omittedRelay.json?.status === "pending";
 
         // idempotencyKey replay: the exact same request again -> 200
         // with the SAME txHash, no second submit.
@@ -3109,7 +3648,9 @@ function runVerifyInterfaceRelayer() {
           feesCacheId: feesForOmit.cacheId,
           idempotencyKey: "verify-omit-1",
         });
-        const idempotency_ok = replay.status === 200 && replay.json?.txHash === omittedRelay.json?.txHash;
+        const idempotency_ok =
+          replay.status === 200 &&
+          replay.json?.txHash === omittedRelay.json?.txHash;
 
         // Explicit low declaredValue -> 402 FEE_TOO_LOW (new code),
         // FEE_INSUFFICIENT (legacy error string) preserved alongside it.
@@ -3123,7 +3664,9 @@ function runVerifyInterfaceRelayer() {
           declaredValue: "1",
         });
         const fee_too_low_ok =
-          lowFee.status === 402 && lowFee.json?.code === "FEE_TOO_LOW" && lowFee.json?.error === "FEE_INSUFFICIENT";
+          lowFee.status === 402 &&
+          lowFee.json?.code === "FEE_TOO_LOW" &&
+          lowFee.json?.error === "FEE_INSUFFICIENT";
 
         // Invalid target -> 400 INVALID_TARGET.
         const feesForTarget = await (await fetch(baseUrl + "/fees")).json();
@@ -3133,7 +3676,8 @@ function runVerifyInterfaceRelayer() {
           data: TRANSACT_SELECTOR,
           feesCacheId: feesForTarget.cacheId,
         });
-        const invalid_target_ok = badTarget.status === 400 && badTarget.json?.code === "INVALID_TARGET";
+        const invalid_target_ok =
+          badTarget.status === 400 && badTarget.json?.code === "INVALID_TARGET";
 
         // snake_case /relay (legacy armada-client shape) + duplicate
         // calldata under a DIFFERENT idempotencyKey -> 409 DUPLICATE_TX.
@@ -3165,13 +3709,18 @@ function runVerifyInterfaceRelayer() {
         let statusBody = null;
         const statusDeadline = Date.now() + 10_000;
         while (Date.now() < statusDeadline) {
-          const statusRes = await fetch(`${baseUrl}/status/${snakeFirst.json?.txHash}`);
+          const statusRes = await fetch(
+            `${baseUrl}/status/${snakeFirst.json?.txHash}`,
+          );
           statusBody = await statusRes.json();
-          if (statusRes.status === 200 && statusBody.status === "confirmed") break;
+          if (statusRes.status === 200 && statusBody.status === "confirmed")
+            break;
           await new Promise((r) => setTimeout(r, 50));
         }
         const status_ok =
-          statusBody?.status === "confirmed" && typeof statusBody?.blockNumber === "number" && statusBody.blockNumber > 0;
+          statusBody?.status === "confirmed" &&
+          typeof statusBody?.blockNumber === "number" &&
+          statusBody.blockNumber > 0;
 
         const unknownStatus = await fetch(`${baseUrl}/status/0xdoesnotexist`);
         const unknown_status_ok = unknownStatus.status === 404;
@@ -3209,7 +3758,9 @@ function runVerifyInterfaceRelayer() {
     }
 
     const passed = daemon_built_ok && cargo_test_ok && wire_contract_ok;
-    process.stdout.write(`${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, wire_contract_ok })}\n`);
+    process.stdout.write(
+      `${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, wire_contract_ok })}\n`,
+    );
     process.exit(passed ? 0 : 1);
   })();
 }
@@ -3247,14 +3798,11 @@ function runVerifyInterfaceRelayerMultichain() {
 
     let wire_contract_ok = false;
     if (daemon_built_ok) {
-      const workDir = mkdtempSync(join(tmpdir(), "interface-relayer-multichain-"));
+      const workDir = mkdtempSync(
+        join(tmpdir(), "interface-relayer-multichain-"),
+      );
       const POOL = "0x0000000000000000000000000000000000000001";
-      const TRANSACT_SELECTOR = "0x407ae1b2";
-      const SHIELD_SELECTOR = "0xcd6a3d7f";
       const GASLESS_SHIELD_SELECTOR = "0x6e53fbcb";
-      const LEND_AND_SHIELD_SELECTOR = "0x11dd9dcf";
-      const REDEEM_AND_SHIELD_SELECTOR = "0x4ad454fa";
-      const GASLESS_CROSS_CHAIN_SHIELD_SELECTOR = "0xd34e1968";
       // Pebble arc-7da requirement 4: a bare selector no longer
       // auto-passes step 5 regardless of `declaredValue` — real
       // ABI-encoded calldata matching each selector's own shape.
@@ -3265,13 +3813,12 @@ function runVerifyInterfaceRelayerMultichain() {
       const FEE_SHIELD_RANDOM = "1a".repeat(16);
       const TRANSACT_SUFFICIENT_FEE =
         "0x407ae1b2000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001388";
-      function withSelector(data, newSelector) {
-        return "0x" + newSelector.replace(/^0x/, "") + data.slice(10);
-      }
+
       const GASLESS_WRAPPER = "0x0000000000000000000000000000000000000031";
       const CLIENT_CHAIN_ID = 31338;
       const CLIENT_POOL = "0x0000000000000000000000000000000000000041";
-      const CLIENT_GASLESS_WRAPPER = "0x0000000000000000000000000000000000000042";
+      const CLIENT_GASLESS_WRAPPER =
+        "0x0000000000000000000000000000000000000042";
 
       // Two REAL, independent `anvil` processes — pebble arc-a84: one
       // standing in for the hub chain (31337) and one for the configured
@@ -3315,8 +3862,12 @@ function runVerifyInterfaceRelayerMultichain() {
           feesHub.fees?.shieldXchain !== "0";
 
         // GET /fees?chainId=<client> — accepted, chainId reflected back.
-        const feesClient = await (await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)).json();
-        const fees_client_ok = feesClient.chainId === CLIENT_CHAIN_ID && feesClient.chain_id === CLIENT_CHAIN_ID;
+        const feesClient = await (
+          await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)
+        ).json();
+        const fees_client_ok =
+          feesClient.chainId === CLIENT_CHAIN_ID &&
+          feesClient.chain_id === CLIENT_CHAIN_ID;
 
         // Hub gaslessShield via the configured GaslessShieldWrapper.
         const feesForGasless = await (await fetch(baseUrl + "/fees")).json();
@@ -3328,7 +3879,8 @@ function runVerifyInterfaceRelayerMultichain() {
           idempotencyKey: "mc-gasless-1",
           feeShieldRandom: FEE_SHIELD_RANDOM,
         });
-        const gasless_shield_ok = gaslessResp.status === 200 && !!gaslessResp.json?.txHash;
+        const gasless_shield_ok =
+          gaslessResp.status === 200 && !!gaslessResp.json?.txHash;
 
         // Strict target-to-selector pairing: gaslessShield's selector is
         // INVALID_DATA on the pool, even though the pool is itself a
@@ -3340,12 +3892,16 @@ function runVerifyInterfaceRelayerMultichain() {
           data: GASLESS_SHIELD_SELECTOR,
           feesCacheId: feesForMismatch.cacheId,
         });
-        const selector_mismatch_ok = mismatchResp.status === 400 && mismatchResp.json?.code === "INVALID_DATA";
+        const selector_mismatch_ok =
+          mismatchResp.status === 400 &&
+          mismatchResp.json?.code === "INVALID_DATA";
 
         // Multi-chain client relay: transact against the client chain's
         // pool, broadcasting against the real CLIENT anvil, never the
         // hub's.
-        const feesForClientRelay = await (await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)).json();
+        const feesForClientRelay = await (
+          await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)
+        ).json();
         const clientRelayResp = await postJson(baseUrl, "/relay", {
           chainId: CLIENT_CHAIN_ID,
           to: CLIENT_POOL,
@@ -3354,12 +3910,15 @@ function runVerifyInterfaceRelayerMultichain() {
           declaredValue: "5000",
           idempotencyKey: "mc-client-relay-1",
         });
-        const client_relay_ok = clientRelayResp.status === 200 && !!clientRelayResp.json?.txHash;
+        const client_relay_ok =
+          clientRelayResp.status === 200 && !!clientRelayResp.json?.txHash;
         const clientTxHash = clientRelayResp.json?.txHash;
 
         // Client chain's own gaslessCrossChainShield selector, only legal
         // on the client GaslessShieldWrapperClient target.
-        const feesForClientCross = await (await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)).json();
+        const feesForClientCross = await (
+          await fetch(`${baseUrl}/fees?chainId=${CLIENT_CHAIN_ID}`)
+        ).json();
         const clientCrossResp = await postJson(baseUrl, "/relay", {
           chainId: CLIENT_CHAIN_ID,
           to: CLIENT_GASLESS_WRAPPER,
@@ -3368,12 +3927,15 @@ function runVerifyInterfaceRelayerMultichain() {
           idempotencyKey: "mc-client-cross-1",
           feeShieldRandom: FEE_SHIELD_RANDOM,
         });
-        const client_cross_chain_shield_ok = clientCrossResp.status === 200 && !!clientCrossResp.json?.txHash;
+        const client_cross_chain_shield_ok =
+          clientCrossResp.status === 200 && !!clientCrossResp.json?.txHash;
 
         // GET /status/:txHash?chainId=<client> — resolves against the
         // CLIENT anvil's own REAL receipt (real auto-mining, never a
         // manually-injected one), never the hub's.
-        const clientStatusRes = await fetch(`${baseUrl}/status/${clientTxHash}?chainId=${CLIENT_CHAIN_ID}`);
+        const clientStatusRes = await fetch(
+          `${baseUrl}/status/${clientTxHash}?chainId=${CLIENT_CHAIN_ID}`,
+        );
         const clientStatusBody = await clientStatusRes.json();
         const client_status_with_chain_ok =
           clientStatusRes.status === 200 &&
@@ -3384,9 +3946,12 @@ function runVerifyInterfaceRelayerMultichain() {
         // GET /status/:txHash without ?chainId= still resolves to the
         // RECORDED chain for this tx (the client chain), never silently
         // defaulting to the hub.
-        const clientStatusNoChainRes = await fetch(`${baseUrl}/status/${clientTxHash}`);
+        const clientStatusNoChainRes = await fetch(
+          `${baseUrl}/status/${clientTxHash}`,
+        );
         const clientStatusNoChainBody = await clientStatusNoChainRes.json();
-        const client_status_without_chain_ok = clientStatusNoChainBody.status === "confirmed";
+        const client_status_without_chain_ok =
+          clientStatusNoChainBody.status === "confirmed";
 
         // An unconfigured chain id is a hard 400, never silently routed
         // anywhere.
@@ -3405,12 +3970,14 @@ function runVerifyInterfaceRelayerMultichain() {
         // well-formed but unobserved hash defaults to 200 pending.
         const badHashRes = await fetch(baseUrl + "/cctp-status/not-a-hash");
         const badHashBody = await badHashRes.json();
-        const cctp_bad_hash_ok = badHashRes.status === 400 && badHashBody.code === "INVALID_DATA";
+        const cctp_bad_hash_ok =
+          badHashRes.status === 400 && badHashBody.code === "INVALID_DATA";
 
         const pendingHash = `0x${"ab".repeat(32)}`;
         const pendingRes = await fetch(`${baseUrl}/cctp-status/${pendingHash}`);
         const pendingBody = await pendingRes.json();
-        const cctp_pending_ok = pendingRes.status === 200 && pendingBody.status === "pending";
+        const cctp_pending_ok =
+          pendingRes.status === 200 && pendingBody.status === "pending";
 
         wire_contract_ok =
           fees_hub_ok &&
@@ -3437,7 +4004,9 @@ function runVerifyInterfaceRelayerMultichain() {
     }
 
     const passed = daemon_built_ok && cargo_test_ok && wire_contract_ok;
-    process.stdout.write(`${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, wire_contract_ok })}\n`);
+    process.stdout.write(
+      `${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, wire_contract_ok })}\n`,
+    );
     process.exit(passed ? 0 : 1);
   })();
 }
@@ -3485,7 +4054,13 @@ function runVerifyMetalexRelay() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--lib", "relay::tests::metalex"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--lib",
+          "relay::tests::metalex",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -3508,12 +4083,18 @@ function runVerifyMetalexRelay() {
           "--db",
           join(workDir, "metalex-disabled.sqlite3"),
         ]);
-        const disabledResp = await postJson(disabledDaemon.baseUrl, "/relay/metalex", {
-          chainId: 31337,
-          to: DEFAULT_METALEX_TARGET,
-          data: LEXSCROW_EXECUTE_SELECTOR,
-        });
-        disabled_by_default_ok = disabledResp.status === 404 && disabledResp.json?.error === "relayer_disabled";
+        const disabledResp = await postJson(
+          disabledDaemon.baseUrl,
+          "/relay/metalex",
+          {
+            chainId: 31337,
+            to: DEFAULT_METALEX_TARGET,
+            data: LEXSCROW_EXECUTE_SELECTOR,
+          },
+        );
+        disabled_by_default_ok =
+          disabledResp.status === 404 &&
+          disabledResp.json?.error === "relayer_disabled";
       } catch {
         // A judge never fails open: a mid-sequence failure leaves this
         // honest `false` default.
@@ -3537,13 +4118,21 @@ function runVerifyMetalexRelay() {
           let result = null;
           if (body.method === "eth_accounts") result = [SENDER];
           else if (body.method === "eth_blockNumber") result = "0x2a";
-          else if (body.method === "eth_sendTransaction") result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
+          else if (body.method === "eth_sendTransaction")
+            result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
           else if (body.method === "eth_getTransactionReceipt") {
             const txHash = (body.params?.[0] ?? "").toLowerCase();
             result = receipts.get(txHash) ?? null;
           }
-          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
-          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          const payload = JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result,
+          });
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+          });
           res.end(payload);
         });
       });
@@ -3591,15 +4180,18 @@ function runVerifyMetalexRelay() {
           data: "0xdeadbeef",
         });
         const unknown_selector_ok =
-          unknownSelectorResp.status === 400 && unknownSelectorResp.json?.code === "INVALID_DATA";
+          unknownSelectorResp.status === 400 &&
+          unknownSelectorResp.json?.code === "INVALID_DATA";
         const unlistedTargetResp = await postJson(baseUrl, "/relay/metalex", {
           chainId: 31337,
           to: "0x0000000000000000000000000000000000000099",
           data: LEXSCROW_EXECUTE_SELECTOR,
         });
         const unlisted_target_ok =
-          unlistedTargetResp.status === 400 && unlistedTargetResp.json?.code === "INVALID_TARGET";
-        disallowed_selector_rejected_ok = unknown_selector_ok && unlisted_target_ok;
+          unlistedTargetResp.status === 400 &&
+          unlistedTargetResp.json?.code === "INVALID_TARGET";
+        disallowed_selector_rejected_ok =
+          unknown_selector_ok && unlisted_target_ok;
 
         // Existing `--gasless-wrapper` support on the standard `/relay`
         // route still works unchanged (requirement 4's own regression
@@ -3613,18 +4205,25 @@ function runVerifyMetalexRelay() {
           idempotencyKey: "metalex-gasless-1",
           feeShieldRandom: FEE_SHIELD_RANDOM,
         });
-        gasless_wrapper_preserved_ok = gaslessResp.status === 200 && !!gaslessResp.json?.txHash;
+        gasless_wrapper_preserved_ok =
+          gaslessResp.status === 200 && !!gaslessResp.json?.txHash;
 
         // Real broadcast proof: `lastTxHash` came from the MOCK RPC's own
         // incrementing counter (never the offline zero-padded-counter
         // fallback `submit` uses when no `--evm-rpc-url` is configured),
         // and `GET /status/:txHash` resolves it through a real
         // `eth_getTransactionReceipt` poll once the mock "mines" it.
-        const real_hash_shape_ok = !!lastTxHash && !/^0x0{63}1$/.test(lastTxHash) && txCounter > 1;
-        if (lastTxHash) receipts.set(lastTxHash.toLowerCase(), { status: "0x1", blockNumber: "0x2a" });
+        const real_hash_shape_ok =
+          !!lastTxHash && !/^0x0{63}1$/.test(lastTxHash) && txCounter > 1;
+        if (lastTxHash)
+          receipts.set(lastTxHash.toLowerCase(), {
+            status: "0x1",
+            blockNumber: "0x2a",
+          });
         const statusResp = await fetch(`${baseUrl}/status/${lastTxHash}`);
         const statusBody = await statusResp.json();
-        const status_confirmed_ok = statusResp.status === 200 && statusBody.status === "confirmed";
+        const status_confirmed_ok =
+          statusResp.status === 200 && statusBody.status === "confirmed";
         evm_broadcast_ok = real_hash_shape_ok && status_confirmed_ok;
       } catch {
         // A judge never fails open: a mid-sequence failure leaves every
@@ -3682,11 +4281,15 @@ function runVerifyMetalexCybersign() {
       // Live path: drive the real runner against the real fixturenet and
       // relay its own verdict straight through — this oracle never
       // re-derives a second, independent judgment of a live chain result.
-      const r = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-cybersign.mjs")], {
-        cwd,
-        encoding: "utf8",
-        env: process.env,
-      });
+      const r = spawnSync(
+        process.execPath,
+        [join(cwd, "scripts/metalex-fixturenet-cybersign.mjs")],
+        {
+          cwd,
+          encoding: "utf8",
+          env: process.env,
+        },
+      );
       process.stdout.write(`${r.stdout ?? ""}`);
       process.stderr.write(`${r.stderr ?? ""}`);
       process.exit(r.status ?? 1);
@@ -3700,11 +4303,15 @@ function runVerifyMetalexCybersign() {
     // regardless of whatever this process's own env carries.
     const withoutManifestEnv = { ...process.env };
     delete withoutManifestEnv.FIXTURENET_MANIFEST;
-    const withoutManifest = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-cybersign.mjs")], {
-      cwd,
-      encoding: "utf8",
-      env: withoutManifestEnv,
-    });
+    const withoutManifest = spawnSync(
+      process.execPath,
+      [join(cwd, "scripts/metalex-fixturenet-cybersign.mjs")],
+      {
+        cwd,
+        encoding: "utf8",
+        env: withoutManifestEnv,
+      },
+    );
     const fixturenet_manifest_required_ok = withoutManifest.status !== 0;
 
     // 2. `cargo test --test metalex_cybersign` — real TCP JSON-RPC mock
@@ -3717,7 +4324,13 @@ function runVerifyMetalexCybersign() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "metalex_cybersign"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "metalex_cybersign",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -3753,15 +4366,23 @@ function runVerifyMetalexCybersign() {
           let result = null;
           if (body.method === "eth_accounts") result = [SENDER];
           else if (body.method === "eth_blockNumber") result = "0x2a";
-          else if (body.method === "eth_call") result = agreementsReturn("0".repeat(40));
+          else if (body.method === "eth_call")
+            result = agreementsReturn("0".repeat(40));
           else if (body.method === "eth_getBalance") result = "0x0";
           else if (body.method === "eth_getLogs") result = [];
           else if (body.method === "eth_sendTransaction") {
             lastSentData = body.params?.[0]?.data ?? null;
             result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
           } else if (body.method === "eth_getTransactionReceipt") result = null;
-          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
-          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          const payload = JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result,
+          });
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+          });
           res.end(payload);
         });
       });
@@ -3813,7 +4434,12 @@ function runVerifyMetalexCybersign() {
         const balanceRes = await fetch(rpcUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [cleanAddress1, "latest"] }),
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_getBalance",
+            params: [cleanAddress1, "latest"],
+          }),
         });
         const balanceJson = await balanceRes.json();
         http_clean_eth_ok = BigInt(balanceJson.result ?? "0x0") === 0n;
@@ -3821,27 +4447,37 @@ function runVerifyMetalexCybersign() {
         const logsRes = await fetch(rpcUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getLogs", params: [{}] }),
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_getLogs",
+            params: [{}],
+          }),
         });
         const logsJson = await logsRes.json();
-        http_zero_transfers_ok = Array.isArray(logsJson.result) && logsJson.result.length === 0;
+        http_zero_transfers_ok =
+          Array.isArray(logsJson.result) && logsJson.result.length === 0;
 
         const contractIdHex = `0x${"cd".repeat(32)}`;
         const legalContractUri = "ipfs://agreement";
-        const signResp = await postJson(baseUrl, "/metalex/cybersign/sign-and-relay", {
-          root_secret_hex: rootSecretHex,
-          persona_tag: "wallet",
-          index: 1,
-          chain_id: CHAIN_ID,
-          contract_id_hex: contractIdHex,
-          legal_contract_uri: legalContractUri,
-          global_fields: [],
-          party_fields: [],
-          global_values: [],
-          party_values: [],
-          fill_unallocated: false,
-          secret: "",
-        });
+        const signResp = await postJson(
+          baseUrl,
+          "/metalex/cybersign/sign-and-relay",
+          {
+            root_secret_hex: rootSecretHex,
+            persona_tag: "wallet",
+            index: 1,
+            chain_id: CHAIN_ID,
+            contract_id_hex: contractIdHex,
+            legal_contract_uri: legalContractUri,
+            global_fields: [],
+            party_fields: [],
+            global_values: [],
+            party_values: [],
+            fill_unallocated: false,
+            secret: "",
+          },
+        );
 
         // Independently decode the REAL calldata the daemon broadcast (as
         // observed by the mock RPC peer itself) and ecrecover its
@@ -3849,18 +4485,33 @@ function runVerifyMetalexCybersign() {
         // alone.
         let ecrecoverOk = false;
         if (lastSentData && lastSentData.startsWith("0xb080df3a")) {
-          const { AbiCoder, Interface, recoverAddress } = await import("ethers");
-          const iface = new Interface(["function signContractFor(address,bytes32,string[],bytes,bool,string)"]);
-          const decoded = iface.decodeFunctionData("signContractFor", lastSentData);
+          const { AbiCoder, Interface, recoverAddress } = await import(
+            "ethers"
+          );
+          const iface = new Interface([
+            "function signContractFor(address,bytes32,string[],bytes,bool,string)",
+          ]);
+          const decoded = iface.decodeFunctionData(
+            "signContractFor",
+            lastSentData,
+          );
           const signature = decoded[3];
           const domainTypeHash = keccak256(
-            toUtf8Bytes("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+            toUtf8Bytes(
+              "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
+            ),
           );
           const coder = AbiCoder.defaultAbiCoder();
           const domainSeparator = keccak256(
             coder.encode(
               ["bytes32", "bytes32", "bytes32", "uint256", "address"],
-              [domainTypeHash, keccak256(toUtf8Bytes("CyberAgreementRegistry")), keccak256(toUtf8Bytes("1")), CHAIN_ID, REGISTRY],
+              [
+                domainTypeHash,
+                keccak256(toUtf8Bytes("CyberAgreementRegistry")),
+                keccak256(toUtf8Bytes("1")),
+                CHAIN_ID,
+                REGISTRY,
+              ],
             ),
           );
           const structTypeHash = keccak256(
@@ -3869,10 +4520,24 @@ function runVerifyMetalexCybersign() {
             ),
           );
           const hashStringArray = (items) =>
-            keccak256(coder.encode(items.map(() => "bytes32"), items.map((s) => keccak256(toUtf8Bytes(s)))));
+            keccak256(
+              coder.encode(
+                items.map(() => "bytes32"),
+                items.map((s) => keccak256(toUtf8Bytes(s))),
+              ),
+            );
           const structHash = keccak256(
             coder.encode(
-              ["bytes32", "bytes32", "address", "bytes32", "bytes32", "bytes32", "bytes32", "bytes32"],
+              [
+                "bytes32",
+                "bytes32",
+                "address",
+                "bytes32",
+                "bytes32",
+                "bytes32",
+                "bytes32",
+                "bytes32",
+              ],
               [
                 structTypeHash,
                 contractIdHex,
@@ -3885,11 +4550,16 @@ function runVerifyMetalexCybersign() {
               ],
             ),
           );
-          const digest = keccak256(`0x1901${domainSeparator.slice(2)}${structHash.slice(2)}`);
+          const digest = keccak256(
+            `0x1901${domainSeparator.slice(2)}${structHash.slice(2)}`,
+          );
           const recovered = recoverAddress(digest, signature);
           ecrecoverOk = recovered.toLowerCase() === cleanAddress1.toLowerCase();
         }
-        http_onchain_sig_ok = signResp.status === 200 && signResp.json?.on_chain_signature_verified === true && ecrecoverOk;
+        http_onchain_sig_ok =
+          signResp.status === 200 &&
+          signResp.json?.on_chain_signature_verified === true &&
+          ecrecoverOk;
       } catch {
         // A judge never fails open: a mid-sequence failure leaves every
         // flag above at its honest `false` default.
@@ -3943,11 +4613,15 @@ function runVerifyMetalexFunding() {
       // Live path: drive the real runner against the real fixturenet and
       // relay its own verdict straight through — this oracle never
       // re-derives a second, independent judgment of a live chain result.
-      const r = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-funding.mjs")], {
-        cwd,
-        encoding: "utf8",
-        env: process.env,
-      });
+      const r = spawnSync(
+        process.execPath,
+        [join(cwd, "scripts/metalex-fixturenet-funding.mjs")],
+        {
+          cwd,
+          encoding: "utf8",
+          env: process.env,
+        },
+      );
       process.stdout.write(`${r.stdout ?? ""}`);
       process.stderr.write(`${r.stderr ?? ""}`);
       process.exit(r.status ?? 1);
@@ -3961,17 +4635,26 @@ function runVerifyMetalexFunding() {
     // regardless of whatever this process's own env carries.
     const withoutManifestEnv = { ...process.env };
     delete withoutManifestEnv.FIXTURENET_MANIFEST;
-    const withoutManifest = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-funding.mjs")], {
-      cwd,
-      encoding: "utf8",
-      env: withoutManifestEnv,
-    });
+    const withoutManifest = spawnSync(
+      process.execPath,
+      [join(cwd, "scripts/metalex-fixturenet-funding.mjs")],
+      {
+        cwd,
+        encoding: "utf8",
+        env: withoutManifestEnv,
+      },
+    );
     const fixturenet_manifest_required_ok = withoutManifest.status !== 0;
 
     // The deleted `DefaultPort`/`makeTransactionStruct` placeholder stub —
     // atomic deletion, never left behind alongside the live replacement.
-    const walletSource = readFileSync(join(cwd, "packages/wallet/src/wallet.ts"), "utf8");
-    const stubs_deleted_ok = !/\bfunction\s+makeTransactionStruct\b/.test(walletSource);
+    const walletSource = readFileSync(
+      join(cwd, "packages/wallet/src/wallet.ts"),
+      "utf8",
+    );
+    const stubs_deleted_ok = !/\bfunction\s+makeTransactionStruct\b/.test(
+      walletSource,
+    );
 
     // `cargo test --test metalex_funding` — real TCP JSON-RPC mock
     // (`tests/mock_rpc`), zero anvil contract deployment. Confirms
@@ -3984,7 +4667,13 @@ function runVerifyMetalexFunding() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "metalex_funding"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "metalex_funding",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -4001,26 +4690,41 @@ function runVerifyMetalexFunding() {
       ensureContractsBuilt(cwd);
       ensureWalletBuilt(cwd);
       const { openWallet } = await import("../packages/wallet/dist/index.js");
-      const { shieldIntentDigest, GASLESS_SHIELD_SELECTOR } = await import("../packages/contracts/dist/index.js");
+      const { shieldIntentDigest, GASLESS_SHIELD_SELECTOR } = await import(
+        "../packages/contracts/dist/index.js"
+      );
       const { parseConfig } = await import("../packages/config/dist/index.js");
       const { projectManifest } = await import("./config-from-manifest.mjs");
       const { Wallet } = await import("ethers");
 
-      const manifestPath = join(cwd, "scripts/fixtures/fixturenet.manifest.json");
+      const manifestPath = join(
+        cwd,
+        "scripts/fixtures/fixturenet.manifest.json",
+      );
       const manifest = JSON.parse(readFileSync(manifestPath));
       const dir = mkdtempSync(join(tmpdir(), "metalex-funding-wallet-"));
-      const config = parseConfig(projectManifest(manifest, { host: true }), dir);
+      const config = parseConfig(
+        projectManifest(manifest, { host: true }),
+        dir,
+      );
       const rootSecret = new Uint8Array(64);
-      const w = await openWallet(config, rootSecret, "metalex-return", { dataDir: dir });
+      const w = await openWallet(config, rootSecret, "metalex-return", {
+        dataDir: dir,
+      });
 
       const cleanAddress = `0x${"77".repeat(20)}`;
       const amount = 123456n;
-      const unshieldResult = await w.unshieldToCleanAddress({ amount, cleanAddress });
+      const unshieldResult = await w.unshieldToCleanAddress({
+        amount,
+        cleanAddress,
+      });
       const tx = unshieldResult.transaction;
       unshield_to_clean_address_ok =
-        tx.boundParams.adaptContract.toLowerCase() === cleanAddress.toLowerCase() &&
+        tx.boundParams.adaptContract.toLowerCase() ===
+          cleanAddress.toLowerCase() &&
         tx.unshieldPreimage.value === amount &&
-        tx.unshieldPreimage.token.tokenAddress.toLowerCase() === config.armada.usdc.toLowerCase();
+        tx.unshieldPreimage.token.tokenAddress.toLowerCase() ===
+          config.armada.usdc.toLowerCase();
 
       const signer = new Wallet(`0x${"11".repeat(32)}`);
       const chainId = 1;
@@ -4075,7 +4779,8 @@ function runVerifyMetalexFunding() {
       const POOL = "0x0000000000000000000000000000000000000001";
       const USDC = "0x0000000000000000000000000000000000000002";
       const CHAIN_ID = 31337;
-      const TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+      const TRANSFER_TOPIC0 =
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
       let configuredLogs = [];
 
       const paddedTopic = (hex40) => `0x${"0".repeat(24)}${hex40}`;
@@ -4098,8 +4803,15 @@ function runVerifyMetalexFunding() {
           if (body.method === "eth_accounts") result = [SENDER];
           else if (body.method === "eth_blockNumber") result = "0x2a";
           else if (body.method === "eth_getLogs") result = configuredLogs;
-          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
-          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          const payload = JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result,
+          });
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+          });
           res.end(payload);
         });
       });
@@ -4130,7 +4842,10 @@ function runVerifyMetalexFunding() {
         // Daemon A: the ACCEPTED case (real inbound transfer from the
         // configured pool), plus the non-derived-target rejection (which
         // needs no prior engagement at all to be true).
-        daemonA = await spawnStage0DaemonArgs(cwd, daemonArgs("funding-accept.sqlite3"));
+        daemonA = await spawnStage0DaemonArgs(
+          cwd,
+          daemonArgs("funding-accept.sqlite3"),
+        );
         const e1 = await postJson(daemonA.baseUrl, "/metalex/engagements", {
           root_secret_hex: rootSecretHex,
           persona_tag: "wallet",
@@ -4138,29 +4853,45 @@ function runVerifyMetalexFunding() {
           index: 1,
         });
         const cleanAddress1 = e1.json?.address;
-        const clean1Hex40 = (cleanAddress1 ?? "").replace(/^0x/, "").toLowerCase();
+        const clean1Hex40 = (cleanAddress1 ?? "")
+          .replace(/^0x/, "")
+          .toLowerCase();
 
         configuredLogs = [transferLog(poolHex40, clean1Hex40)];
-        const fundResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
-          chain_id: CHAIN_ID,
-          target_address: cleanAddress1,
-          source: "privacy_pool",
-        });
-        http_provenance_accepted_ok = fundResp.status === 200 && fundResp.json?.accepted === true;
+        const fundResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/fund-from-pool",
+          {
+            chain_id: CHAIN_ID,
+            target_address: cleanAddress1,
+            source: "privacy_pool",
+          },
+        );
+        http_provenance_accepted_ok =
+          fundResp.status === 200 && fundResp.json?.accepted === true;
 
-        const foreignResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
-          chain_id: CHAIN_ID,
-          target_address: "0x9999999999999999999999999999999999999999",
-          source: "privacy_pool",
-        });
-        http_non_derived_rejected_ok = foreignResp.status === 422 && foreignResp.json?.rejection === "target_not_derived";
+        const foreignResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/fund-from-pool",
+          {
+            chain_id: CHAIN_ID,
+            target_address: "0x9999999999999999999999999999999999999999",
+            source: "privacy_pool",
+          },
+        );
+        http_non_derived_rejected_ok =
+          foreignResp.status === 422 &&
+          foreignResp.json?.rejection === "target_not_derived";
 
         // Daemon B: a FRESH engagement lifecycle (the pure core's
         // `EngagementState` is one single lifecycle per daemon instance,
         // `crates/daemon/src/metalex.rs`'s own documented invariant) for
         // the tainted-source rejection — the SAME scenario Daemon A's
         // engagement is now ineligible for (already `Funded`).
-        daemonB = await spawnStage0DaemonArgs(cwd, daemonArgs("funding-tainted.sqlite3"));
+        daemonB = await spawnStage0DaemonArgs(
+          cwd,
+          daemonArgs("funding-tainted.sqlite3"),
+        );
         const e2 = await postJson(daemonB.baseUrl, "/metalex/engagements", {
           root_secret_hex: rootSecretHex,
           persona_tag: "wallet",
@@ -4168,15 +4899,23 @@ function runVerifyMetalexFunding() {
           index: 1,
         });
         const cleanAddress2 = e2.json?.address;
-        const clean2Hex40 = (cleanAddress2 ?? "").replace(/^0x/, "").toLowerCase();
+        const clean2Hex40 = (cleanAddress2 ?? "")
+          .replace(/^0x/, "")
+          .toLowerCase();
         const taintedHex40 = "5555555555555555555555555555555555555555";
         configuredLogs = [transferLog(taintedHex40, clean2Hex40)];
-        const taintedResp = await postJson(daemonB.baseUrl, "/metalex/fund-from-pool", {
-          chain_id: CHAIN_ID,
-          target_address: cleanAddress2,
-          source: "privacy_pool",
-        });
-        http_provenance_tainted_ok = taintedResp.status === 422 && taintedResp.json?.rejection === "provenance_rejected";
+        const taintedResp = await postJson(
+          daemonB.baseUrl,
+          "/metalex/fund-from-pool",
+          {
+            chain_id: CHAIN_ID,
+            target_address: cleanAddress2,
+            source: "privacy_pool",
+          },
+        );
+        http_provenance_tainted_ok =
+          taintedResp.status === 422 &&
+          taintedResp.json?.rejection === "provenance_rejected";
       } catch {
         // A judge never fails open: a mid-sequence failure leaves every
         // flag above at its honest `false` default.
@@ -4188,8 +4927,12 @@ function runVerifyMetalexFunding() {
       }
     }
 
-    const provenance_assertion_ok = cargo_test_ok && http_provenance_accepted_ok && http_provenance_tainted_ok;
-    const non_derived_target_rejected_ok = cargo_test_ok && http_non_derived_rejected_ok;
+    const provenance_assertion_ok =
+      cargo_test_ok &&
+      http_provenance_accepted_ok &&
+      http_provenance_tainted_ok;
+    const non_derived_target_rejected_ok =
+      cargo_test_ok && http_non_derived_rejected_ok;
 
     const ok =
       fixturenet_manifest_required_ok &&
@@ -4237,11 +4980,15 @@ function runVerifyMetalexCyberraise() {
       // Live path: drive the real runner against the real fixturenet and
       // relay its own verdict straight through — this oracle never
       // re-derives a second, independent judgment of a live chain result.
-      const r = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-cyberraise.mjs")], {
-        cwd,
-        encoding: "utf8",
-        env: process.env,
-      });
+      const r = spawnSync(
+        process.execPath,
+        [join(cwd, "scripts/metalex-fixturenet-cyberraise.mjs")],
+        {
+          cwd,
+          encoding: "utf8",
+          env: process.env,
+        },
+      );
       process.stdout.write(`${r.stdout ?? ""}`);
       process.stderr.write(`${r.stderr ?? ""}`);
       process.exit(r.status ?? 1);
@@ -4256,11 +5003,15 @@ function runVerifyMetalexCyberraise() {
     // regardless of whatever this process's own env carries.
     const withoutManifestEnv = { ...process.env };
     delete withoutManifestEnv.FIXTURENET_MANIFEST;
-    const withoutManifest = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-cyberraise.mjs")], {
-      cwd,
-      encoding: "utf8",
-      env: withoutManifestEnv,
-    });
+    const withoutManifest = spawnSync(
+      process.execPath,
+      [join(cwd, "scripts/metalex-fixturenet-cyberraise.mjs")],
+      {
+        cwd,
+        encoding: "utf8",
+        env: withoutManifestEnv,
+      },
+    );
     const fixturenet_manifest_required_ok = withoutManifest.status !== 0;
 
     // `cargo test --test metalex_cyberraise` — real TCP JSON-RPC mock
@@ -4276,7 +5027,13 @@ function runVerifyMetalexCyberraise() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "metalex_cyberraise"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "metalex_cyberraise",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -4298,9 +5055,11 @@ function runVerifyMetalexCyberraise() {
       const USDC = "0x0000000000000000000000000000000000000002";
       const ROUND_MANAGER = "0x0000000000000000000000000000000000000abc";
       const DEAL_MANAGER = "0x0000000000000000000000000000000000000def";
-      const CYBER_AGREEMENT_REGISTRY = "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
+      const CYBER_AGREEMENT_REGISTRY =
+        "0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134";
       const CHAIN_ID = 31337;
-      const TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+      const TRANSFER_TOPIC0 =
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
       let configuredLogs = [];
       let configuredEthCallResult = "0x";
       let txCounter = 1;
@@ -4331,7 +5090,8 @@ function runVerifyMetalexCyberraise() {
           let result = null;
           if (body.method === "eth_accounts") result = [SENDER];
           else if (body.method === "eth_blockNumber") result = "0x2a";
-          else if (body.method === "eth_call") result = `0x${configuredEthCallResult}`;
+          else if (body.method === "eth_call")
+            result = `0x${configuredEthCallResult}`;
           else if (body.method === "eth_getBalance") result = "0x0";
           else if (body.method === "eth_getLogs") result = configuredLogs;
           else if (body.method === "eth_estimateGas") result = "0x5208";
@@ -4340,8 +5100,15 @@ function runVerifyMetalexCyberraise() {
             lastSentTo = body.params?.[0]?.to ?? null;
             result = `0x${(txCounter++).toString(16).padStart(64, "0")}`;
           } else if (body.method === "eth_getTransactionReceipt") result = null;
-          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
-          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          const payload = JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result,
+          });
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+          });
           res.end(payload);
         });
       });
@@ -4383,16 +5150,25 @@ function runVerifyMetalexCyberraise() {
           index: 1,
         });
         const cleanAddress = e1.json?.address;
-        const cleanHex40 = (cleanAddress ?? "").replace(/^0x/, "").toLowerCase();
+        const cleanHex40 = (cleanAddress ?? "")
+          .replace(/^0x/, "")
+          .toLowerCase();
 
         // funded_from_pool_ok: accepted inbound from the configured pool.
-        configuredLogs = [transferLog("0000000000000000000000000000000000000001", cleanHex40)];
-        const fundResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
-          chain_id: CHAIN_ID,
-          target_address: cleanAddress,
-          source: "privacy_pool",
-        });
-        http_funded_accepted_ok = fundResp.status === 200 && fundResp.json?.accepted === true;
+        configuredLogs = [
+          transferLog("0000000000000000000000000000000000000001", cleanHex40),
+        ];
+        const fundResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/fund-from-pool",
+          {
+            chain_id: CHAIN_ID,
+            target_address: cleanAddress,
+            source: "privacy_pool",
+          },
+        );
+        http_funded_accepted_ok =
+          fundResp.status === 200 && fundResp.json?.accepted === true;
 
         // provenance_assertion_ok's tainted half: a SEPARATE, FRESH daemon
         // (`engagement_step` is one single global lifecycle per daemon
@@ -4400,7 +5176,10 @@ function runVerifyMetalexCyberraise() {
         // invariant, mirrored by `runVerifyMetalexFunding`'s own
         // daemonA/daemonB split), since daemonA's engagement is now
         // already `Funded`, ineligible for a second independent claim.
-        daemonB = await spawnStage0DaemonArgs(cwd, daemonArgs(join(workDir, "cyberraise-b.sqlite3")));
+        daemonB = await spawnStage0DaemonArgs(
+          cwd,
+          daemonArgs(join(workDir, "cyberraise-b.sqlite3")),
+        );
         const e2 = await postJson(daemonB.baseUrl, "/metalex/engagements", {
           root_secret_hex: rootSecretHex,
           persona_tag: "wallet",
@@ -4408,36 +5187,61 @@ function runVerifyMetalexCyberraise() {
           index: 1,
         });
         const taintedTarget = e2.json?.address;
-        const taintedHex40 = (taintedTarget ?? "").replace(/^0x/, "").toLowerCase();
-        configuredLogs = [transferLog("5555555555555555555555555555555555555555", taintedHex40)];
-        const taintedResp = await postJson(daemonB.baseUrl, "/metalex/fund-from-pool", {
-          chain_id: CHAIN_ID,
-          target_address: taintedTarget,
-          source: "privacy_pool",
-        });
-        http_tainted_rejected_ok = taintedResp.status === 422 && taintedResp.json?.rejection === "provenance_rejected";
+        const taintedHex40 = (taintedTarget ?? "")
+          .replace(/^0x/, "")
+          .toLowerCase();
+        configuredLogs = [
+          transferLog("5555555555555555555555555555555555555555", taintedHex40),
+        ];
+        const taintedResp = await postJson(
+          daemonB.baseUrl,
+          "/metalex/fund-from-pool",
+          {
+            chain_id: CHAIN_ID,
+            target_address: taintedTarget,
+            source: "privacy_pool",
+          },
+        );
+        http_tainted_rejected_ok =
+          taintedResp.status === 422 &&
+          taintedResp.json?.rejection === "provenance_rejected";
 
         // submit_eoi_or_deal_ok: real submitEOI calldata (ecrecovered
         // independently) once the engagement is `Funded`.
         const roundIdHex = `0x${"11".repeat(32)}`;
-        const submitResp = await postJson(daemonA.baseUrl, "/metalex/cyberraise/submit-eoi", {
-          root_secret_hex: rootSecretHex,
-          persona_tag: "wallet",
-          index: 1,
-          chain_id: CHAIN_ID,
-          round_manager: ROUND_MANAGER,
-          round_id_hex: roundIdHex,
-          amount_hex: "0x2710",
-        });
+        const submitResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/cyberraise/submit-eoi",
+          {
+            root_secret_hex: rootSecretHex,
+            persona_tag: "wallet",
+            index: 1,
+            chain_id: CHAIN_ID,
+            round_manager: ROUND_MANAGER,
+            round_id_hex: roundIdHex,
+            amount_hex: "0x2710",
+          },
+        );
         let submitEcrecoverOk = false;
-        if (submitResp.status === 200 && lastSentData?.startsWith("0x0f582e9e") && lastSentTo?.toLowerCase() === ROUND_MANAGER.toLowerCase()) {
-          const { submitEoiDigest } = await import("../packages/contracts/dist/index.js");
-          const decoded = new Interface(["function submitEOI(address,bytes32,uint256,bytes)"]).decodeFunctionData(
-            "submitEOI",
-            lastSentData,
+        if (
+          submitResp.status === 200 &&
+          lastSentData?.startsWith("0x0f582e9e") &&
+          lastSentTo?.toLowerCase() === ROUND_MANAGER.toLowerCase()
+        ) {
+          const { submitEoiDigest } = await import(
+            "../packages/contracts/dist/index.js"
           );
-          const digest = submitEoiDigest(CHAIN_ID, ROUND_MANAGER, { roundId: roundIdHex, bidder: cleanAddress, amount: 10000n });
-          submitEcrecoverOk = recoverAddress(digest, decoded[3]).toLowerCase() === cleanAddress.toLowerCase();
+          const decoded = new Interface([
+            "function submitEOI(address,bytes32,uint256,bytes)",
+          ]).decodeFunctionData("submitEOI", lastSentData);
+          const digest = submitEoiDigest(CHAIN_ID, ROUND_MANAGER, {
+            roundId: roundIdHex,
+            bidder: cleanAddress,
+            amount: 10000n,
+          });
+          submitEcrecoverOk =
+            recoverAddress(digest, decoded[3]).toLowerCase() ===
+            cleanAddress.toLowerCase();
         }
 
         // sign-deal-and-pay: refused while unfinalized, accepted once the
@@ -4445,41 +5249,64 @@ function runVerifyMetalexCyberraise() {
         // address — real payDeal calldata, ecrecovered independently.
         configuredEthCallResult = agreementsReturn("0".repeat(40));
         const dealIdHex = `0x${"cd".repeat(32)}`;
-        const unfinalizedResp = await postJson(daemonA.baseUrl, "/metalex/cyberraise/sign-deal-and-pay", {
-          root_secret_hex: rootSecretHex,
-          persona_tag: "wallet",
-          index: 1,
-          chain_id: CHAIN_ID,
-          cyber_agreement_registry: CYBER_AGREEMENT_REGISTRY,
-          deal_manager: DEAL_MANAGER,
-          deal_id_hex: dealIdHex,
-          amount_hex: "0x2710",
-        });
-        const unfinalizedRejectedOk = unfinalizedResp.status === 409 && unfinalizedResp.json?.code === "FINALIZER_MISMATCH";
+        const unfinalizedResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/cyberraise/sign-deal-and-pay",
+          {
+            root_secret_hex: rootSecretHex,
+            persona_tag: "wallet",
+            index: 1,
+            chain_id: CHAIN_ID,
+            cyber_agreement_registry: CYBER_AGREEMENT_REGISTRY,
+            deal_manager: DEAL_MANAGER,
+            deal_id_hex: dealIdHex,
+            amount_hex: "0x2710",
+          },
+        );
+        const unfinalizedRejectedOk =
+          unfinalizedResp.status === 409 &&
+          unfinalizedResp.json?.code === "FINALIZER_MISMATCH";
 
         configuredEthCallResult = agreementsReturn(cleanHex40);
-        const dealResp = await postJson(daemonA.baseUrl, "/metalex/cyberraise/sign-deal-and-pay", {
-          root_secret_hex: rootSecretHex,
-          persona_tag: "wallet",
-          index: 1,
-          chain_id: CHAIN_ID,
-          cyber_agreement_registry: CYBER_AGREEMENT_REGISTRY,
-          deal_manager: DEAL_MANAGER,
-          deal_id_hex: dealIdHex,
-          amount_hex: "0x2710",
-        });
+        const dealResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/cyberraise/sign-deal-and-pay",
+          {
+            root_secret_hex: rootSecretHex,
+            persona_tag: "wallet",
+            index: 1,
+            chain_id: CHAIN_ID,
+            cyber_agreement_registry: CYBER_AGREEMENT_REGISTRY,
+            deal_manager: DEAL_MANAGER,
+            deal_id_hex: dealIdHex,
+            amount_hex: "0x2710",
+          },
+        );
         let payDealEcrecoverOk = false;
-        if (dealResp.status === 200 && lastSentData?.startsWith("0x1690eaf2") && lastSentTo?.toLowerCase() === DEAL_MANAGER.toLowerCase()) {
-          const { dealPaymentDigest } = await import("../packages/contracts/dist/index.js");
-          const decoded = new Interface(["function payDeal(address,bytes32,uint256,bytes)"]).decodeFunctionData(
-            "payDeal",
-            lastSentData,
+        if (
+          dealResp.status === 200 &&
+          lastSentData?.startsWith("0x1690eaf2") &&
+          lastSentTo?.toLowerCase() === DEAL_MANAGER.toLowerCase()
+        ) {
+          const { dealPaymentDigest } = await import(
+            "../packages/contracts/dist/index.js"
           );
-          const digest = dealPaymentDigest(CHAIN_ID, DEAL_MANAGER, { dealId: dealIdHex, payer: cleanAddress, amount: 10000n });
-          payDealEcrecoverOk = recoverAddress(digest, decoded[3]).toLowerCase() === cleanAddress.toLowerCase();
+          const decoded = new Interface([
+            "function payDeal(address,bytes32,uint256,bytes)",
+          ]).decodeFunctionData("payDeal", lastSentData);
+          const digest = dealPaymentDigest(CHAIN_ID, DEAL_MANAGER, {
+            dealId: dealIdHex,
+            payer: cleanAddress,
+            amount: 10000n,
+          });
+          payDealEcrecoverOk =
+            recoverAddress(digest, decoded[3]).toLowerCase() ===
+            cleanAddress.toLowerCase();
         }
         http_sign_deal_and_pay_ok =
-          unfinalizedRejectedOk && dealResp.json?.finalizer_verified === true && payDealEcrecoverOk;
+          unfinalizedRejectedOk &&
+          dealResp.json?.finalizer_verified === true &&
+          payDealEcrecoverOk;
         http_submit_eoi_ok = submitResp.status === 200 && submitEcrecoverOk;
 
         // gasless_return_to_0zk_ok: a real outbound Transfer log from the
@@ -4487,13 +5314,20 @@ function runVerifyMetalexCyberraise() {
         // configured pool — the full accepted path (unlike the live
         // fixturenet runner's own documented scope limitation), reachable
         // here because this mock fully controls the observed chain state.
-        configuredLogs = [transferLog(cleanHex40, "0000000000000000000000000000000000000001")];
-        const returnResp = await postJson(daemonA.baseUrl, "/metalex/return-to-pool", {
-          chain_id: CHAIN_ID,
-          source_address: cleanAddress,
-          destination: "0zk1qyqqqqdlxjkjvp2h8jay",
-        });
-        http_return_to_0zk_ok = returnResp.status === 200 && returnResp.json?.accepted === true;
+        configuredLogs = [
+          transferLog(cleanHex40, "0000000000000000000000000000000000000001"),
+        ];
+        const returnResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/return-to-pool",
+          {
+            chain_id: CHAIN_ID,
+            source_address: cleanAddress,
+            destination: "0zk1qyqqqqdlxjkjvp2h8jay",
+          },
+        );
+        http_return_to_0zk_ok =
+          returnResp.status === 200 && returnResp.json?.accepted === true;
 
         // restart_persistence_ok (AC-007): stop the compiled daemon
         // PROCESS and respawn it against the SAME on-disk database — the
@@ -4503,15 +5337,25 @@ function runVerifyMetalexCyberraise() {
         // terminal-state rejection), proving the exact post-restart state.
         await stopStage0Daemon(daemonA.child);
         daemonA = await spawnStage0DaemonArgs(cwd, daemonArgs(dbPathA));
-        const listed = await (await fetch(`${daemonA.baseUrl}/metalex/engagements`)).json();
-        const restartedEngagementsOk = Array.isArray(listed?.engagements) && listed.engagements.length === 1;
-        const refundResp = await postJson(daemonA.baseUrl, "/metalex/fund-from-pool", {
-          chain_id: CHAIN_ID,
-          target_address: cleanAddress,
-          source: "privacy_pool",
-        });
-        const restartedRefundRejectedOk = refundResp.status === 422 && refundResp.json?.rejection === "no_active_engagement";
-        http_restart_persistence_ok = restartedEngagementsOk && restartedRefundRejectedOk;
+        const listed = await (
+          await fetch(`${daemonA.baseUrl}/metalex/engagements`)
+        ).json();
+        const restartedEngagementsOk =
+          Array.isArray(listed?.engagements) && listed.engagements.length === 1;
+        const refundResp = await postJson(
+          daemonA.baseUrl,
+          "/metalex/fund-from-pool",
+          {
+            chain_id: CHAIN_ID,
+            target_address: cleanAddress,
+            source: "privacy_pool",
+          },
+        );
+        const restartedRefundRejectedOk =
+          refundResp.status === 422 &&
+          refundResp.json?.rejection === "no_active_engagement";
+        http_restart_persistence_ok =
+          restartedEngagementsOk && restartedRefundRejectedOk;
       } catch {
         // A judge never fails open: a mid-sequence failure leaves every
         // flag above at its honest `false` default.
@@ -4523,9 +5367,11 @@ function runVerifyMetalexCyberraise() {
       }
     }
 
-    const funded_from_pool_ok = cargo_test_ok && http_funded_accepted_ok && http_tainted_rejected_ok;
+    const funded_from_pool_ok =
+      cargo_test_ok && http_funded_accepted_ok && http_tainted_rejected_ok;
     const provenance_assertion_ok = funded_from_pool_ok;
-    const submit_eoi_or_deal_ok = cargo_test_ok && http_submit_eoi_ok && http_sign_deal_and_pay_ok;
+    const submit_eoi_or_deal_ok =
+      cargo_test_ok && http_submit_eoi_ok && http_sign_deal_and_pay_ok;
     const gasless_return_to_0zk_ok = cargo_test_ok && http_return_to_0zk_ok;
     const restart_persistence_ok = cargo_test_ok && http_restart_persistence_ok;
 
@@ -4586,11 +5432,15 @@ function runVerifyMetalexNitroFunding() {
       // Live path: drive the real runner against the real fixturenet and
       // relay its own verdict straight through — this oracle never
       // re-derives a second, independent judgment of a live chain result.
-      const r = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-nitro-funding.mjs")], {
-        cwd,
-        encoding: "utf8",
-        env: process.env,
-      });
+      const r = spawnSync(
+        process.execPath,
+        [join(cwd, "scripts/metalex-fixturenet-nitro-funding.mjs")],
+        {
+          cwd,
+          encoding: "utf8",
+          env: process.env,
+        },
+      );
       process.stdout.write(`${r.stdout ?? ""}`);
       process.stderr.write(`${r.stderr ?? ""}`);
       process.exit(r.status ?? 1);
@@ -4604,11 +5454,15 @@ function runVerifyMetalexNitroFunding() {
     // regardless of whatever this process's own env carries.
     const withoutManifestEnv = { ...process.env };
     delete withoutManifestEnv.FIXTURENET_MANIFEST;
-    const withoutManifest = spawnSync(process.execPath, [join(cwd, "scripts/metalex-fixturenet-nitro-funding.mjs")], {
-      cwd,
-      encoding: "utf8",
-      env: withoutManifestEnv,
-    });
+    const withoutManifest = spawnSync(
+      process.execPath,
+      [join(cwd, "scripts/metalex-fixturenet-nitro-funding.mjs")],
+      {
+        cwd,
+        encoding: "utf8",
+        env: withoutManifestEnv,
+      },
+    );
     const fixturenet_manifest_required_ok = withoutManifest.status !== 0;
 
     // `cargo test --test metalex_nitro` — real FROST-signed channel
@@ -4619,7 +5473,13 @@ function runVerifyMetalexNitroFunding() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "metalex_nitro"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "metalex_nitro",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -4660,8 +5520,15 @@ function runVerifyMetalexNitroFunding() {
           if (body.method === "eth_accounts") result = [SENDER];
           else if (body.method === "eth_blockNumber") result = "0x2a";
           else if (body.method === "eth_getCode") result = "0x01";
-          const payload = JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result });
-          res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+          const payload = JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result,
+          });
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+          });
           res.end(payload);
         });
       });
@@ -4699,9 +5566,15 @@ function runVerifyMetalexNitroFunding() {
         const noHubResp = await postJson(
           daemonA.baseUrl,
           "/metalex/fund-from-nitro",
-          bogusRequest(cleanAddress1, `0x${"11".repeat(32)}`, `0x${"00".repeat(32)}`),
+          bogusRequest(
+            cleanAddress1,
+            `0x${"11".repeat(32)}`,
+            `0x${"00".repeat(32)}`,
+          ),
         );
-        http_no_hub_custodian_ok = noHubResp.status === 502 && noHubResp.json?.code === "NO_HUB_CUSTODIAN_CONFIGURED";
+        http_no_hub_custodian_ok =
+          noHubResp.status === 502 &&
+          noHubResp.json?.code === "NO_HUB_CUSTODIAN_CONFIGURED";
 
         // Daemon B: `--hub-custodian` configured — `target_not_derived`
         // and `channel_update_wrong_binding` rejections.
@@ -4723,9 +5596,15 @@ function runVerifyMetalexNitroFunding() {
         const foreignResp = await postJson(
           daemonB.baseUrl,
           "/metalex/fund-from-nitro",
-          bogusRequest("0x9999999999999999999999999999999999999999", `0x${"11".repeat(32)}`, `0x${"00".repeat(32)}`),
+          bogusRequest(
+            "0x9999999999999999999999999999999999999999",
+            `0x${"11".repeat(32)}`,
+            `0x${"00".repeat(32)}`,
+          ),
         );
-        http_target_not_derived_ok = foreignResp.status === 422 && foreignResp.json?.rejection === "target_not_derived";
+        http_target_not_derived_ok =
+          foreignResp.status === 422 &&
+          foreignResp.json?.rejection === "target_not_derived";
 
         const e2 = await postJson(daemonB.baseUrl, "/metalex/engagements", {
           root_secret_hex: rootSecretHex,
@@ -4737,10 +5616,15 @@ function runVerifyMetalexNitroFunding() {
         const wrongBindingResp = await postJson(
           daemonB.baseUrl,
           "/metalex/fund-from-nitro",
-          bogusRequest(cleanAddress2, `0x${"22".repeat(32)}`, `0x${"ff".repeat(32)}`),
+          bogusRequest(
+            cleanAddress2,
+            `0x${"22".repeat(32)}`,
+            `0x${"ff".repeat(32)}`,
+          ),
         );
         http_wrong_binding_ok =
-          wrongBindingResp.status === 422 && wrongBindingResp.json?.rejection === "channel_update_wrong_binding";
+          wrongBindingResp.status === 422 &&
+          wrongBindingResp.json?.rejection === "channel_update_wrong_binding";
       } catch {
         // A judge never fails open: a mid-sequence failure leaves every
         // flag above at its honest `false` default.
@@ -4753,7 +5637,8 @@ function runVerifyMetalexNitroFunding() {
     }
 
     const channel_update_signed_ok = cargo_test_ok && http_wrong_binding_ok;
-    const hub_inventory_payout_ok = cargo_test_ok && http_target_not_derived_ok && http_no_hub_custodian_ok;
+    const hub_inventory_payout_ok =
+      cargo_test_ok && http_target_not_derived_ok && http_no_hub_custodian_ok;
     const shield_settlement_ok = cargo_test_ok;
     const provenance_assertion_ok = cargo_test_ok;
 
@@ -4800,14 +5685,16 @@ function runVerifyMetalexNitroFunding() {
 // `calldata_fee_verified_ok`, `per_chain_quotes_ok`, and
 // `zero_offline_stubs_ok`'s CLI-level fail-fast — never a bare proxy for
 // "did cargo test exit 0."
-const RELAYER_CBC_DEPOSIT_FROM_NOTE_SUFFICIENT_FEE = "0x10a8754009090909090909090909090909090909090909090909090909090909090909090000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001388";
-const RELAYER_CBC_DEPOSIT_FROM_NOTE_INSUFFICIENT_FEE = "0x10a8754009090909090909090909090909090909090909090909090909090909090909090000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001";
+const RELAYER_CBC_DEPOSIT_FROM_NOTE_SUFFICIENT_FEE =
+  "0x769a57f709090909090909090909090909090909090909090909090909090909090909090000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000002a2a2a2a000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001388";
+const RELAYER_CBC_DEPOSIT_FROM_NOTE_INSUFFICIENT_FEE =
+  "0x769a57f709090909090909090909090909090909090909090909090909090909090909090000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000002a2a2a2a000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000060a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000026000000000000000000000000000000000000000000000000000000000000002a00d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101010000000000000000000000000000000000000000000000000000000000000001b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001";
 
 // Pebble arc-7da requirement 4: a `transact`-selector stub no longer
 // auto-passes step 5 regardless of `declaredValue` — `typed_allowlist_ok`
 // below needs a REAL (sufficient) `transact(Transaction[])` payload,
 // rebased from `RELAYER_CBC_DEPOSIT_FROM_NOTE_SUFFICIENT_FEE` above
-// (strip its two leading `depositFromNote`-only static words, re-point
+// (strip its three leading `depositFromNote`-only static words, re-point
 // the single array-offset head word — the array region itself is
 // byte-for-byte identical since every offset inside it is relative to
 // its own local base, never to the top of `args`).
@@ -4835,7 +5722,13 @@ function runVerifyRelayerCbc() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "relayer_cbc_anvil"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "relayer_cbc_anvil",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -4851,10 +5744,17 @@ function runVerifyRelayerCbc() {
       const workDir = mkdtempSync(join(tmpdir(), "relayer-cbc-"));
       const failFast = spawnSync(
         join(cwd, STAGE0_DAEMON_BIN),
-        ["--listen", "127.0.0.1:0", "--db", join(workDir, "failfast.sqlite3"), "--enable-relayer"],
+        [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          join(workDir, "failfast.sqlite3"),
+          "--enable-relayer",
+        ],
         { encoding: "utf8", env: cargoRuntimeEnv() },
       );
-      zero_offline_stubs_cli_ok = failFast.status !== 0 && /--evm-rpc-url/.test(failFast.stderr || "");
+      zero_offline_stubs_cli_ok =
+        failFast.status !== 0 && /--evm-rpc-url/.test(failFast.stderr || "");
 
       let anvil = null;
       let daemon = null;
@@ -4880,7 +5780,10 @@ function runVerifyRelayerCbc() {
         // lowercase form (the bug: `.get(0..10)` string-sliced against a
         // lowercase-only allowlist used to reject this).
         const feesHub = await (await fetch(baseUrl + "/fees")).json();
-        const upperData = "0x" + RELAYER_CBC_TRANSACT_SUFFICIENT_FEE.slice(2, 10).toUpperCase() + RELAYER_CBC_TRANSACT_SUFFICIENT_FEE.slice(10);
+        const upperData =
+          "0x" +
+          RELAYER_CBC_TRANSACT_SUFFICIENT_FEE.slice(2, 10).toUpperCase() +
+          RELAYER_CBC_TRANSACT_SUFFICIENT_FEE.slice(10);
         const upper = await postJson(baseUrl, "/relay", {
           chainId: 31337,
           to: "0x0000000000000000000000000000000000000001",
@@ -5038,7 +5941,8 @@ function runVerifyRelayerFeeCbc() {
       daemon_built_ok,
       "gasless_fee_note_fails_closed_on_a_mismatched_commitment",
     );
-    const gasless_poseidon_fee_ok = gasless_succeeds_ok && gasless_fails_closed_ok;
+    const gasless_poseidon_fee_ok =
+      gasless_succeeds_ok && gasless_fails_closed_ok;
 
     // v2_calldata_decode_ok (requirement 3): a well-formed TRANSACT_V2
     // payload bound to the right chain really broadcasts; one bound to
@@ -5048,10 +5952,18 @@ function runVerifyRelayerFeeCbc() {
       daemon_built_ok,
       "transact_v2_succeeds_and_broadcasts_against_a_real_anvil_chain",
     );
-    const v2_fails_closed_ok = runRelayerFeeCbcAnvilTest(cwd, daemon_built_ok, "transact_v2_fails_closed_on_a_mismatched_chain_id");
+    const v2_fails_closed_ok = runRelayerFeeCbcAnvilTest(
+      cwd,
+      daemon_built_ok,
+      "transact_v2_fails_closed_on_a_mismatched_chain_id",
+    );
     const v2_calldata_decode_ok = v2_succeeds_ok && v2_fails_closed_ok;
 
-    const ok = daemon_built_ok && declared_value_bypass_closed_ok && gasless_poseidon_fee_ok && v2_calldata_decode_ok;
+    const ok =
+      daemon_built_ok &&
+      declared_value_bypass_closed_ok &&
+      gasless_poseidon_fee_ok &&
+      v2_calldata_decode_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -5093,7 +6005,13 @@ function runDaemonUnitTestFilter(cwd, daemonBuiltOk, filter) {
   if (!daemonBuiltOk) return false;
   const r = spawnSync(
     "cargo",
-    ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--lib", filter],
+    [
+      "test",
+      "--manifest-path",
+      join(cwd, "crates/daemon/Cargo.toml"),
+      "--lib",
+      filter,
+    ],
     { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
   );
   const m = /test result: ok\. (\d+) passed; 0 failed/.exec(r.stdout || "");
@@ -5131,22 +6049,43 @@ function runVerifyHealthStatusCbc() {
       daemon_built_ok,
       "real_anvil_multichain_poller_and_honest_health",
     );
-    const aggregate_unit_tests_ok = runDaemonUnitTestFilter(cwd, daemon_built_ok, "aggregate_health_status");
-
-    const serverSrc = readFileSync(join(cwd, "crates/daemon/src/server.rs"), "utf8");
-    const health_uses_aggregate_health_status = /let top_level_status = aggregate_health_status\(&all_statuses\);/.test(
-      serverSrc,
+    const aggregate_unit_tests_ok = runDaemonUnitTestFilter(
+      cwd,
+      daemon_built_ok,
+      "aggregate_health_status",
     );
-    const top_level_never_hardcoded = !/\("status",\s*Value::String\("healthy"\.to_string\(\)\)\)/.test(serverSrc);
+
+    const serverSrc = readFileSync(
+      join(cwd, "crates/daemon/src/server.rs"),
+      "utf8",
+    );
+    const health_uses_aggregate_health_status =
+      /let top_level_status = aggregate_health_status\(&all_statuses\);/.test(
+        serverSrc,
+      );
+    const top_level_never_hardcoded =
+      !/\("status",\s*Value::String\("healthy"\.to_string\(\)\)\)/.test(
+        serverSrc,
+      );
 
     const healthy_when_all_healthy_ok =
-      multichain_and_health_anvil_ok && health_uses_aggregate_health_status && top_level_never_hardcoded;
+      multichain_and_health_anvil_ok &&
+      health_uses_aggregate_health_status &&
+      top_level_never_hardcoded;
     const unhealthy_when_chain_degraded_ok =
-      multichain_and_health_anvil_ok && health_uses_aggregate_health_status && top_level_never_hardcoded;
+      multichain_and_health_anvil_ok &&
+      health_uses_aggregate_health_status &&
+      top_level_never_hardcoded;
     const stale_when_chain_stale_ok =
-      aggregate_unit_tests_ok && health_uses_aggregate_health_status && top_level_never_hardcoded;
+      aggregate_unit_tests_ok &&
+      health_uses_aggregate_health_status &&
+      top_level_never_hardcoded;
 
-    const ok = daemon_built_ok && healthy_when_all_healthy_ok && unhealthy_when_chain_degraded_ok && stale_when_chain_stale_ok;
+    const ok =
+      daemon_built_ok &&
+      healthy_when_all_healthy_ok &&
+      unhealthy_when_chain_degraded_ok &&
+      stale_when_chain_stale_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -5181,32 +6120,61 @@ function runVerifyPollerCbc() {
       "real_anvil_multichain_poller_and_honest_health",
     );
 
-    const watcherSrc = readFileSync(join(cwd, "crates/daemon/src/watcher.rs"), "utf8");
-    const zero_hand_pasted_topic0_tables = !/pub const (?:SHIELD|TRANSACT|NULLIFIED|UNSHIELD|CHALLENGE_REGISTERED)_TOPIC0\s*:\s*\[u8;\s*32\]/.test(
-      watcherSrc,
+    const watcherSrc = readFileSync(
+      join(cwd, "crates/daemon/src/watcher.rs"),
+      "utf8",
     );
+    const zero_hand_pasted_topic0_tables =
+      !/pub const (?:SHIELD|TRANSACT|NULLIFIED|UNSHIELD|CHALLENGE_REGISTERED)_TOPIC0\s*:\s*\[u8;\s*32\]/.test(
+        watcherSrc,
+      );
     const topic0_computed_via_keccak256 =
-      /fn event_topic0\(signature: &str\) -> B256 \{\s*keccak256\(signature\.as_bytes\(\)\)/.test(watcherSrc);
+      /fn event_topic0\(signature: &str\) -> B256 \{\s*keccak256\(signature\.as_bytes\(\)\)/.test(
+        watcherSrc,
+      );
     const pool_event_fk_cascade =
       /CREATE TABLE IF NOT EXISTS pool_event[\s\S]*?block_hash TEXT NOT NULL REFERENCES block_progress\(block_hash\) ON DELETE CASCADE/.test(
         watcherSrc,
       );
     const one_atomic_transaction_per_chunk =
-      /fn persist_polled_chunk\([\s\S]*?transaction_with_behavior\(TransactionBehavior::Immediate\)/.test(watcherSrc);
+      /fn persist_polled_chunk\([\s\S]*?transaction_with_behavior\(TransactionBehavior::Immediate\)/.test(
+        watcherSrc,
+      );
 
     const libSrc = readFileSync(join(cwd, "crates/daemon/src/lib.rs"), "utf8");
-    const client_chains_polled = /for client_chain in &config\.client_chains \{[\s\S]*?spawn_evm_poller\(/.test(libSrc);
+    const client_chains_polled =
+      /for client_chain in &config\.client_chains \{[\s\S]*?spawn_evm_poller\(/.test(
+        libSrc,
+      );
 
-    const serverSrc = readFileSync(join(cwd, "crates/daemon/src/server.rs"), "utf8");
-    const health_sourced_from_chain_sync = /crate::watcher::chain_sync_height\(&state\.db_path, chain_id\)/.test(serverSrc);
+    const serverSrc = readFileSync(
+      join(cwd, "crates/daemon/src/server.rs"),
+      "utf8",
+    );
+    const health_sourced_from_chain_sync =
+      /crate::watcher::chain_sync_height\(&state\.db_path, chain_id\)/.test(
+        serverSrc,
+      );
 
-    const typed_events_ok = typed_events_anvil_ok && zero_hand_pasted_topic0_tables && topic0_computed_via_keccak256;
+    const typed_events_ok =
+      typed_events_anvil_ok &&
+      zero_hand_pasted_topic0_tables &&
+      topic0_computed_via_keccak256;
     const atomic_reorg_cascade_ok =
-      atomic_reorg_cascade_anvil_ok && pool_event_fk_cascade && one_atomic_transaction_per_chunk;
-    const multichain_poller_ok = multichain_and_health_anvil_ok && client_chains_polled;
-    const honest_health_ok = multichain_and_health_anvil_ok && health_sourced_from_chain_sync;
+      atomic_reorg_cascade_anvil_ok &&
+      pool_event_fk_cascade &&
+      one_atomic_transaction_per_chunk;
+    const multichain_poller_ok =
+      multichain_and_health_anvil_ok && client_chains_polled;
+    const honest_health_ok =
+      multichain_and_health_anvil_ok && health_sourced_from_chain_sync;
 
-    const ok = daemon_built_ok && typed_events_ok && atomic_reorg_cascade_ok && multichain_poller_ok && honest_health_ok;
+    const ok =
+      daemon_built_ok &&
+      typed_events_ok &&
+      atomic_reorg_cascade_ok &&
+      multichain_poller_ok &&
+      honest_health_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -5270,7 +6238,8 @@ function runVerifyWatchtowerCctpCbc() {
       "real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_status",
     );
 
-    const ok = daemon_built_ok && onchain_checkpoint_tx_ok && cctp_delivery_observed_ok;
+    const ok =
+      daemon_built_ok && onchain_checkpoint_tx_ok && cctp_delivery_observed_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -5320,7 +6289,11 @@ function runVerifyCctpV2Cbc() {
       "real_cross_chain_message_sent_and_received_produce_a_real_delivered_cctp_status",
     );
 
-    const ok = daemon_built_ok && cctp_v2_header_ok && cctp_v2_fee_executed_ok && cctp_v2_two_chain_anvil_ok;
+    const ok =
+      daemon_built_ok &&
+      cctp_v2_header_ok &&
+      cctp_v2_fee_executed_ok &&
+      cctp_v2_two_chain_anvil_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -5371,7 +6344,10 @@ function runVerifyWatchtowerSignedCheckpoint() {
     );
 
     const ok =
-      daemon_built_ok && registered_checkpoint_persisted_ok && signed_checkpoint_broadcast_ok && bad_selector_rejected_ok;
+      daemon_built_ok &&
+      registered_checkpoint_persisted_ok &&
+      signed_checkpoint_broadcast_ok &&
+      bad_selector_rejected_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -5394,7 +6370,13 @@ function runVerifyEvmPoller() {
       daemon_built_ok &&
       spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "evm_poller"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "evm_poller",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       ).status === 0;
 
@@ -5404,14 +6386,20 @@ function runVerifyEvmPoller() {
     if (daemon_built_ok) {
       const workDir = mkdtempSync(join(tmpdir(), "evm-poller-live-"));
 
-      const SHIELD_TOPIC0 = "0x3a5b9dc26075a3801a6ddccf95fec485bb7500a91b44cec1add984c21ee6db3b";
-      const TRANSACT_TOPIC0 = "0x56a618cda1e34057b7f849a5792f6c8587a2dbe11c83d0254e72cb3daffda7d1";
-      const NULLIFIED_TOPIC0 = "0x781745c57906dc2f175fec80a9c691744c91c48a34a83672c41c2604774eb11f";
-      const UNSHIELD_TOPIC0 = "0xd93cf895c7d5b2cd7dc7a098b678b3089f37d91f48d9b83a0800a91cbdf05284";
-      const CHALLENGE_TOPIC0 = "0x0aa12461ee6c137332989aa12cec79f4772ab2c1a8732a382aada7e9f3ec9d34";
+      const SHIELD_TOPIC0 =
+        "0x3a5b9dc26075a3801a6ddccf95fec485bb7500a91b44cec1add984c21ee6db3b";
+      const TRANSACT_TOPIC0 =
+        "0x56a618cda1e34057b7f849a5792f6c8587a2dbe11c83d0254e72cb3daffda7d1";
+      const NULLIFIED_TOPIC0 =
+        "0x781745c57906dc2f175fec80a9c691744c91c48a34a83672c41c2604774eb11f";
+      const UNSHIELD_TOPIC0 =
+        "0xd93cf895c7d5b2cd7dc7a098b678b3089f37d91f48d9b83a0800a91cbdf05284";
+      const CHALLENGE_TOPIC0 =
+        "0x0aa12461ee6c137332989aa12cec79f4772ab2c1a8732a382aada7e9f3ec9d34";
 
       const wordU = (n) => BigInt(n).toString(16).padStart(64, "0");
-      const wordAddr = (a) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+      const wordAddr = (a) =>
+        a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
 
       const shieldData =
         "0x" +
@@ -5459,7 +6447,8 @@ function runVerifyEvmPoller() {
           wordU(0), // memo len
         ].join("");
 
-      const nullifiedData = "0x" + [wordU(0), wordU(64), wordU(1), wordU(42)].join("");
+      const nullifiedData =
+        "0x" + [wordU(0), wordU(64), wordU(1), wordU(42)].join("");
 
       const unshieldData =
         "0x" +
@@ -5505,9 +6494,27 @@ function runVerifyEvmPoller() {
         const ADJ = await deployEmitter(anvil.rpcUrl, SENDER);
 
         await emitLog(anvil.rpcUrl, SENDER, POOL, SHIELD_TOPIC0, shieldData);
-        await emitLog(anvil.rpcUrl, SENDER, POOL, TRANSACT_TOPIC0, transactData);
-        await emitLog(anvil.rpcUrl, SENDER, POOL, NULLIFIED_TOPIC0, nullifiedData);
-        await emitLog(anvil.rpcUrl, SENDER, POOL, UNSHIELD_TOPIC0, unshieldData);
+        await emitLog(
+          anvil.rpcUrl,
+          SENDER,
+          POOL,
+          TRANSACT_TOPIC0,
+          transactData,
+        );
+        await emitLog(
+          anvil.rpcUrl,
+          SENDER,
+          POOL,
+          NULLIFIED_TOPIC0,
+          nullifiedData,
+        );
+        await emitLog(
+          anvil.rpcUrl,
+          SENDER,
+          POOL,
+          UNSHIELD_TOPIC0,
+          unshieldData,
+        );
 
         daemon = await spawnStage0DaemonArgs(cwd, [
           "--listen",
@@ -5535,7 +6542,8 @@ function runVerifyEvmPoller() {
           if ((qs.shields?.length ?? 0) === 1) {
             quicksync_live_ok =
               qs.schemaVersion === 1 &&
-              qs.shields[0].hash === "09dfe038a8e24ca7e324730f864faa87bf078140b8eab5425755e9839ef5418f" &&
+              qs.shields[0].hash ===
+                "09dfe038a8e24ca7e324730f864faa87bf078140b8eab5425755e9839ef5418f" &&
               qs.transacts?.length === 1 &&
               qs.nullifiers?.length === 1 &&
               qs.nullifiers[0].nullifier === "42" &&
@@ -5545,19 +6553,40 @@ function runVerifyEvmPoller() {
           await new Promise((r) => setTimeout(r, 25));
         }
 
-        await postJson(daemon.baseUrl, "/action", { type: "Shield", amount: 100 });
-        await postJson(daemon.baseUrl, "/action", { type: "OpenYieldChannel", channel_id: 1, amount: 100 });
-        await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 1 });
-        await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 1 });
+        await postJson(daemon.baseUrl, "/action", {
+          type: "Shield",
+          amount: 100,
+        });
+        await postJson(daemon.baseUrl, "/action", {
+          type: "OpenYieldChannel",
+          channel_id: 1,
+          amount: 100,
+        });
+        await postJson(daemon.baseUrl, "/action", {
+          type: "AccrueYield",
+          delta: 1,
+        });
+        await postJson(daemon.baseUrl, "/action", {
+          type: "AccrueYield",
+          delta: 1,
+        });
 
-        await emitLog(anvil.rpcUrl, SENDER, ADJ, CHALLENGE_TOPIC0, challengeData);
+        await emitLog(
+          anvil.rpcUrl,
+          SENDER,
+          ADJ,
+          CHALLENGE_TOPIC0,
+          challengeData,
+        );
 
         const wtDeadline = Date.now() + 10000;
         while (Date.now() < wtDeadline) {
           const wtRes = await fetch(`${daemon.baseUrl}/watchtower/responses`);
           const wt = await wtRes.json();
           if ((wt.responses?.length ?? 0) === 1) {
-            watchtower_live_ok = wt.responses[0].channel_id === 1 && wt.responses[0].held_turn === 3;
+            watchtower_live_ok =
+              wt.responses[0].channel_id === 1 &&
+              wt.responses[0].held_turn === 3;
             break;
           }
           await new Promise((r) => setTimeout(r, 25));
@@ -5571,7 +6600,11 @@ function runVerifyEvmPoller() {
       }
     }
 
-    const passed = daemon_built_ok && cargo_test_ok && quicksync_live_ok && watchtower_live_ok;
+    const passed =
+      daemon_built_ok &&
+      cargo_test_ok &&
+      quicksync_live_ok &&
+      watchtower_live_ok;
     process.stdout.write(
       `${JSON.stringify({ passed, daemon_built_ok, cargo_test_ok, quicksync_live_ok, watchtower_live_ok })}\n`,
     );
@@ -5588,7 +6621,8 @@ function runVerifyEvmPoller() {
 // spawned `anvil`.
 function extractFunctionSource(src, functionName) {
   const start = src.indexOf(`function ${functionName}(`);
-  if (start === -1) throw new Error(`function ${functionName} not found in scripts/test.mjs`);
+  if (start === -1)
+    throw new Error(`function ${functionName} not found in scripts/test.mjs`);
   const nextFn = src.indexOf("\nfunction ", start + 1);
   if (nextFn === -1) return src.slice(start);
   // Exclude the NEXT function's own leading doc comment (which may
@@ -5602,17 +6636,25 @@ function runVerifyNoRelayerPollerMocks() {
   return (async () => {
     const cwd = process.cwd();
     const selfSrc = readFileSync(join(cwd, "scripts/test.mjs"), "utf8");
-    const multichainSrc = extractFunctionSource(selfSrc, "runVerifyInterfaceRelayerMultichain");
+    const multichainSrc = extractFunctionSource(
+      selfSrc,
+      "runVerifyInterfaceRelayerMultichain",
+    );
     const pollerSrc = extractFunctionSource(selfSrc, "runVerifyEvmPoller");
     const MOCK_PATTERN = /http\.createServer|spawnMockRpc/;
-    const zero_relayer_poller_mock_rpc_ok = !MOCK_PATTERN.test(multichainSrc) && !MOCK_PATTERN.test(pollerSrc);
+    const zero_relayer_poller_mock_rpc_ok =
+      !MOCK_PATTERN.test(multichainSrc) && !MOCK_PATTERN.test(pollerSrc);
 
     function runOracle(flag) {
-      const r = spawnSync(process.execPath, [join(cwd, "scripts/test.mjs"), flag], {
-        cwd,
-        encoding: "utf8",
-        env: process.env,
-      });
+      const r = spawnSync(
+        process.execPath,
+        [join(cwd, "scripts/test.mjs"), flag],
+        {
+          cwd,
+          encoding: "utf8",
+          env: process.env,
+        },
+      );
       const lastLine = (r.stdout || "").trim().split("\n").pop() || "";
       let parsed = null;
       try {
@@ -5623,10 +6665,15 @@ function runVerifyNoRelayerPollerMocks() {
       return r.status === 0 && parsed?.passed === true;
     }
 
-    const multichain_anvil_ok = runOracle("--verify-interface-relayer-multichain");
+    const multichain_anvil_ok = runOracle(
+      "--verify-interface-relayer-multichain",
+    );
     const evm_poller_anvil_ok = runOracle("--verify-evm-poller");
 
-    const ok = multichain_anvil_ok && evm_poller_anvil_ok && zero_relayer_poller_mock_rpc_ok;
+    const ok =
+      multichain_anvil_ok &&
+      evm_poller_anvil_ok &&
+      zero_relayer_poller_mock_rpc_ok;
     process.stdout.write(
       `${JSON.stringify({ ok, multichain_anvil_ok, evm_poller_anvil_ok, zero_relayer_poller_mock_rpc_ok })}\n`,
     );
@@ -5673,7 +6720,11 @@ async function checkConcurrentRequestsDoNotBlock(baseUrl) {
   const elapsedMs = Date.now() - start;
 
   const slowResponse = await slow;
-  return fast.startsWith("HTTP/1.1 200") && slowResponse.startsWith("HTTP/1.1 200") && elapsedMs < 300;
+  return (
+    fast.startsWith("HTTP/1.1 200") &&
+    slowResponse.startsWith("HTTP/1.1 200") &&
+    elapsedMs < 300
+  );
 }
 
 // Sends one literal, un-normalized raw HTTP/1.1 request line over a fresh
@@ -5683,7 +6734,10 @@ async function rawHttpStatus(baseUrl, requestLine) {
   const net = await import("node:net");
   const url = new URL(baseUrl);
   const response = await new Promise((resolve, reject) => {
-    const sock = net.connect({ host: url.hostname, port: Number(url.port) }, () => sock.write(requestLine));
+    const sock = net.connect(
+      { host: url.hostname, port: Number(url.port) },
+      () => sock.write(requestLine),
+    );
     let buf = "";
     sock.on("data", (chunk) => {
       buf += chunk.toString("utf8");
@@ -5720,7 +6774,13 @@ function runVerifyStage1Unified() {
     if (leanBuild.ok && leanConformanceBuild.status === 0) {
       const r = spawnSync(
         "cargo",
-        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "conformance"],
+        [
+          "test",
+          "--manifest-path",
+          join(cwd, "crates/daemon/Cargo.toml"),
+          "--test",
+          "conformance",
+        ],
         { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
       );
       lean_rust_conformance_ok = r.status === 0;
@@ -5736,11 +6796,15 @@ function runVerifyStage1Unified() {
     const daemon_built_ok = buildStage0Daemon(cwd);
     let daemon_cargo_test_ok = false;
     if (daemon_built_ok) {
-      const r = spawnSync("cargo", ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml")], {
-        cwd,
-        encoding: "utf8",
-        env: cargoRuntimeEnv(),
-      });
+      const r = spawnSync(
+        "cargo",
+        ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml")],
+        {
+          cwd,
+          encoding: "utf8",
+          env: cargoRuntimeEnv(),
+        },
+      );
       daemon_cargo_test_ok = r.status === 0;
     }
 
@@ -5761,12 +6825,23 @@ function runVerifyStage1Unified() {
       try {
         // AC-009: the relayer stays disabled by default, over a throwaway
         // daemon never reused for the enabled checks below.
-        disabledDaemon = await spawnStage0Daemon(cwd, join(workDir, "disabled.sqlite3"), false);
+        disabledDaemon = await spawnStage0Daemon(
+          cwd,
+          join(workDir, "disabled.sqlite3"),
+          false,
+        );
         const feesDisabled = await fetch(disabledDaemon.baseUrl + "/fees");
-        const relayDisabled = await fetch(disabledDaemon.baseUrl + "/relay", { method: "POST", body: "{}" });
-        const statusDisabled = await fetch(disabledDaemon.baseUrl + "/status/0x00");
+        const relayDisabled = await fetch(disabledDaemon.baseUrl + "/relay", {
+          method: "POST",
+          body: "{}",
+        });
+        const statusDisabled = await fetch(
+          disabledDaemon.baseUrl + "/status/0x00",
+        );
         const relayer_disabled_ok =
-          feesDisabled.status === 404 && relayDisabled.status === 404 && statusDisabled.status === 404;
+          feesDisabled.status === 404 &&
+          relayDisabled.status === 404 &&
+          statusDisabled.status === 404;
         await stopStage0Daemon(disabledDaemon.child);
         disabledDaemon = null;
 
@@ -5792,10 +6867,18 @@ function runVerifyStage1Unified() {
           block_number: 0,
           events: [],
         });
-        const genesisOk = genesis.status === 200 && genesis.json?.accepted === true;
+        const genesisOk =
+          genesis.status === 200 && genesis.json?.accepted === true;
 
-        await postJson(baseUrl, "/action", { type: "Shield", amount: 100_000_000 });
-        await postJson(baseUrl, "/action", { type: "OpenYieldChannel", channel_id: 1, amount: 100_000_000 });
+        await postJson(baseUrl, "/action", {
+          type: "Shield",
+          amount: 100_000_000,
+        });
+        await postJson(baseUrl, "/action", {
+          type: "OpenYieldChannel",
+          channel_id: 1,
+          amount: 100_000_000,
+        });
         await postJson(baseUrl, "/action", { type: "AccrueYield", delta: 1 }); // turn_num: 1 -> 2
 
         const block1 = await postJson(baseUrl, "/watcher/ingest-block", {
@@ -5803,7 +6886,12 @@ function runVerifyStage1Unified() {
           parent_hash: "0xg",
           block_number: 1,
           events: [
-            { contract: "ArmadaNitroAdjudicator", event_name: "ChallengeRegistered", channel_id: 1, challenge_turn: 1 },
+            {
+              contract: "ArmadaNitroAdjudicator",
+              event_name: "ChallengeRegistered",
+              channel_id: 1,
+              challenge_turn: 1,
+            },
           ],
         });
         const checkpoint = block1.json?.watchtower_responses?.[0];
@@ -5814,8 +6902,11 @@ function runVerifyStage1Unified() {
           checkpoint?.channel_id === 1 &&
           checkpoint?.held_turn === 2;
 
-        const responsesBefore = await (await fetch(baseUrl + "/watchtower/responses")).json();
-        const beforeHasResponse = (responsesBefore.responses ?? []).length === 1;
+        const responsesBefore = await (
+          await fetch(baseUrl + "/watchtower/responses")
+        ).json();
+        const beforeHasResponse =
+          (responsesBefore.responses ?? []).length === 1;
 
         // Fork: a competing block at the SAME height off the SAME parent,
         // carrying no events -> `reorg: true`, and block1's orphaned
@@ -5827,18 +6918,28 @@ function runVerifyStage1Unified() {
           block_number: 1,
           events: [],
         });
-        const reorgReported = block1Alt.status === 200 && block1Alt.json?.reorg === true;
+        const reorgReported =
+          block1Alt.status === 200 && block1Alt.json?.reorg === true;
 
-        const responsesAfter = await (await fetch(baseUrl + "/watchtower/responses")).json();
-        const afterHasNoResponse = (responsesAfter.responses ?? []).length === 0;
+        const responsesAfter = await (
+          await fetch(baseUrl + "/watchtower/responses")
+        ).json();
+        const afterHasNoResponse =
+          (responsesAfter.responses ?? []).length === 0;
 
-        const logs = await (await fetch(baseUrl + "/v1/logs?fromBlock=1&toBlock=1")).json();
+        const logs = await (
+          await fetch(baseUrl + "/v1/logs?fromBlock=1&toBlock=1")
+        ).json();
         const logsShowOnlyAltBlock =
           Array.isArray(logs.events) &&
           logs.events.every((e) => e.block_hash === "0xb1-alt") &&
           logs.next_block === 2;
 
-        watcher_reorg_ok = reorgReported && beforeHasResponse && afterHasNoResponse && logsShowOnlyAltBlock;
+        watcher_reorg_ok =
+          reorgReported &&
+          beforeHasResponse &&
+          afterHasNoResponse &&
+          logsShowOnlyAltBlock;
 
         // -- Relayer: the 9-step pipeline, live, exact order, each check
         // isolating exactly one failing step (every earlier step passes).
@@ -5859,7 +6960,9 @@ function runVerifyStage1Unified() {
           cache_id: cacheId,
           declared_value: "5000",
         });
-        const invalidTargetOk = wrongTarget.status === 400 && wrongTarget.json?.error === "INVALID_TARGET";
+        const invalidTargetOk =
+          wrongTarget.status === 400 &&
+          wrongTarget.json?.error === "INVALID_TARGET";
 
         const expiredFee = await postJson(baseUrl, "/relay", {
           chain_id: 31337,
@@ -5868,7 +6971,8 @@ function runVerifyStage1Unified() {
           cache_id: "fee-unknown",
           declared_value: "5000",
         });
-        const feeExpiredOk = expiredFee.status === 402 && expiredFee.json?.error === "FEE_EXPIRED";
+        const feeExpiredOk =
+          expiredFee.status === 402 && expiredFee.json?.error === "FEE_EXPIRED";
 
         const badSelector = await postJson(baseUrl, "/relay", {
           chain_id: 31337,
@@ -5877,7 +6981,9 @@ function runVerifyStage1Unified() {
           cache_id: cacheId,
           declared_value: "5000",
         });
-        const invalidDataOk = badSelector.status === 400 && badSelector.json?.error === "INVALID_DATA";
+        const invalidDataOk =
+          badSelector.status === 400 &&
+          badSelector.json?.error === "INVALID_DATA";
 
         const lowFee = await postJson(baseUrl, "/relay", {
           chain_id: 31337,
@@ -5886,7 +6992,8 @@ function runVerifyStage1Unified() {
           cache_id: cacheId,
           declared_value: "1",
         });
-        const feeInsufficientOk = lowFee.status === 402 && lowFee.json?.error === "FEE_INSUFFICIENT";
+        const feeInsufficientOk =
+          lowFee.status === 402 && lowFee.json?.error === "FEE_INSUFFICIENT";
 
         const submit = await postJson(baseUrl, "/relay", {
           chain_id: 31337,
@@ -5896,7 +7003,9 @@ function runVerifyStage1Unified() {
           declared_value: "5000",
         });
         const submitOk =
-          submit.status === 200 && submit.json?.status === "pending" && typeof submit.json?.tx_hash === "string";
+          submit.status === 200 &&
+          submit.json?.status === "pending" &&
+          typeof submit.json?.tx_hash === "string";
 
         // Pebble arc-994: production `status` fails closed with no live
         // chain wired — this is now a REAL `eth_getTransactionReceipt`
@@ -5907,7 +7016,9 @@ function runVerifyStage1Unified() {
         const statusDeadline = Date.now() + 10_000;
         let statusConfirmedOk = false;
         while (Date.now() < statusDeadline) {
-          const statusRes = await fetch(`${baseUrl}/status/${submit.json?.tx_hash}`);
+          const statusRes = await fetch(
+            `${baseUrl}/status/${submit.json?.tx_hash}`,
+          );
           statusJson = await statusRes.json();
           if (statusRes.status === 200 && statusJson.status === "confirmed") {
             statusConfirmedOk = true;
@@ -5915,7 +7026,10 @@ function runVerifyStage1Unified() {
           }
           await new Promise((r) => setTimeout(r, 50));
         }
-        const statusOk = statusConfirmedOk && typeof statusJson?.blockNumber === "number" && statusJson.blockNumber > 0;
+        const statusOk =
+          statusConfirmedOk &&
+          typeof statusJson?.blockNumber === "number" &&
+          statusJson.blockNumber > 0;
 
         const duplicate = await postJson(baseUrl, "/relay", {
           chain_id: 31337,
@@ -5953,10 +7067,14 @@ function runVerifyStage1Unified() {
           ...envelope,
           passphrase: "correct horse battery staple",
         });
-        const backupOk = restored.root_secret_hex === rootSecretHex && restored.creation_block === 9;
+        const backupOk =
+          restored.root_secret_hex === rootSecretHex &&
+          restored.creation_block === 9;
 
         const webLogs = await api.getLogs(baseUrl, { fromBlock: 0 });
-        const webLogsOk = Array.isArray(webLogs.events) && typeof webLogs.next_block === "number";
+        const webLogsOk =
+          Array.isArray(webLogs.events) &&
+          typeof webLogs.next_block === "number";
 
         const webWatchtower = await api.getWatchtowerResponses(baseUrl);
         const webWatchtowerOk = Array.isArray(webWatchtower.responses);
@@ -6020,26 +7138,46 @@ async function checkMessageTransportRoundTrip(baseUrl) {
   const topic = "stage2-transport-roundtrip";
   const payloadHex = Buffer.from("hello-waku-stage2").toString("hex");
 
-  const sendRes = await postJson(baseUrl, "/transport/send", { topic, payload_hex: payloadHex });
-  if (sendRes.status !== 200 || sendRes.json?.ok !== true || sendRes.json?.seq !== 0) return false;
+  const sendRes = await postJson(baseUrl, "/transport/send", {
+    topic,
+    payload_hex: payloadHex,
+  });
+  if (
+    sendRes.status !== 200 ||
+    sendRes.json?.ok !== true ||
+    sendRes.json?.seq !== 0
+  )
+    return false;
 
   const getRes = await fetch(`${baseUrl}/transport/messages?topic=${topic}`);
   if (getRes.status !== 200) return false;
   const body = await getRes.json();
   const messages = body.messages ?? [];
-  if (messages.length !== 1 || messages[0].seq !== 0 || messages[0].payload_hex !== payloadHex) return false;
+  if (
+    messages.length !== 1 ||
+    messages[0].seq !== 0 ||
+    messages[0].payload_hex !== payloadHex
+  )
+    return false;
 
   // A second message under the same topic advances the sequence number —
   // confirms the router's real per-topic append-only log, not a
   // single-shot echo.
   const secondHex = Buffer.from("second-message").toString("hex");
-  const secondSend = await postJson(baseUrl, "/transport/send", { topic, payload_hex: secondHex });
+  const secondSend = await postJson(baseUrl, "/transport/send", {
+    topic,
+    payload_hex: secondHex,
+  });
   if (secondSend.status !== 200 || secondSend.json?.seq !== 1) return false;
 
   const getRes2 = await fetch(`${baseUrl}/transport/messages?topic=${topic}`);
   const body2 = await getRes2.json();
   const messages2 = body2.messages ?? [];
-  return messages2.length === 2 && messages2[1].seq === 1 && messages2[1].payload_hex === secondHex;
+  return (
+    messages2.length === 2 &&
+    messages2[1].seq === 1 &&
+    messages2[1].payload_hex === secondHex
+  );
 }
 
 const STAGE2_EIP1271_PATHS = [
@@ -6065,13 +7203,18 @@ function runVerifyStage2Channels() {
     // run by its own manifest path exactly like `--verify-rust-core`/
     // `--verify-mpc-core` already do, so its own `.cargo/config.toml`
     // keeps resolving from its own directory).
-    const workspaceTest = spawnSync("cargo", ["test", "--workspace"], { cwd, encoding: "utf8", env });
+    const workspaceTest = spawnSync("cargo", ["test", "--workspace"], {
+      cwd,
+      encoding: "utf8",
+      env,
+    });
     const rustCoreTest = spawnSync(
       "cargo",
       ["test", "--manifest-path", join(cwd, "packages/rust-core/Cargo.toml")],
       { encoding: "utf8", env },
     );
-    const rust_core_unified_ok = workspaceTest.status === 0 && rustCoreTest.status === 0;
+    const rust_core_unified_ok =
+      workspaceTest.status === 0 && rustCoreTest.status === 0;
 
     // (c) live daemon `/transport/send` + `/transport/messages`
     // round-trip.
@@ -6081,8 +7224,14 @@ function runVerifyStage2Channels() {
       const workDir = mkdtempSync(join(tmpdir(), "stage2-channels-"));
       let daemon = null;
       try {
-        daemon = await spawnStage0Daemon(cwd, join(workDir, "stage2.sqlite3"), false);
-        message_transport_ok = await checkMessageTransportRoundTrip(daemon.baseUrl);
+        daemon = await spawnStage0Daemon(
+          cwd,
+          join(workDir, "stage2.sqlite3"),
+          false,
+        );
+        message_transport_ok = await checkMessageTransportRoundTrip(
+          daemon.baseUrl,
+        );
       } catch {
         // A judge never fails open — leave `false`.
       } finally {
@@ -6098,16 +7247,28 @@ function runVerifyStage2Channels() {
     // read off the one real `cargo test --test adjudicator_matrix` run.
     const adjudicatorMatrix = spawnSync(
       "cargo",
-      ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "adjudicator_matrix"],
+      [
+        "test",
+        "--manifest-path",
+        join(cwd, "crates/daemon/Cargo.toml"),
+        "--test",
+        "adjudicator_matrix",
+      ],
       { cwd, encoding: "utf8", env },
     );
     const adjudicatorOutput = adjudicatorMatrix.stdout ?? "";
-    const passedMatch = adjudicatorOutput.match(/test result: ok\. (\d+) passed/);
+    const passedMatch = adjudicatorOutput.match(
+      /test result: ok\. (\d+) passed/,
+    );
     const adjudicator_20_paths_ok =
-      adjudicatorMatrix.status === 0 && passedMatch !== null && Number(passedMatch[1]) >= 20;
+      adjudicatorMatrix.status === 0 &&
+      passedMatch !== null &&
+      Number(passedMatch[1]) >= 20;
     const hub_custodian_eip1271_ok =
       adjudicatorMatrix.status === 0 &&
-      STAGE2_EIP1271_PATHS.every((name) => adjudicatorOutput.includes(`${name} ... ok`));
+      STAGE2_EIP1271_PATHS.every((name) =>
+        adjudicatorOutput.includes(`${name} ... ok`),
+      );
 
     const ok =
       hand_rolled_crypto_deleted &&
@@ -6136,9 +7297,13 @@ function runVerifyStage2Channels() {
 // `node scripts/test.mjs verify-mobile` prints that oracle's flat JSON
 // verbatim and exits with its exit code.
 function runVerifyMobile() {
-  const r = spawnSync(process.execPath, [join(process.cwd(), "scripts/verify-mobile.mjs")], {
-    stdio: "inherit",
-  });
+  const r = spawnSync(
+    process.execPath,
+    [join(process.cwd(), "scripts/verify-mobile.mjs")],
+    {
+      stdio: "inherit",
+    },
+  );
   process.exit(r.status === null ? 1 : r.status);
 }
 
@@ -6162,9 +7327,15 @@ function tscBinPath(cwd) {
 function runPipedTscBuild(cwd, projectPath) {
   const tsc = tscBinPath(cwd);
   if (!existsSync(tsc)) return false;
-  const r = spawnSync(tsc, ["-b", projectPath], { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  const r = spawnSync(tsc, ["-b", projectPath], {
+    cwd,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+  });
   if (r.status !== 0) {
-    process.stderr.write(`[verify-ios-app-wiring] tsc -b ${projectPath} failed:\n${r.stdout}${r.stderr}\n`);
+    process.stderr.write(
+      `[verify-ios-app-wiring] tsc -b ${projectPath} failed:\n${r.stdout}${r.stderr}\n`,
+    );
   }
   return r.status === 0;
 }
@@ -6174,9 +7345,15 @@ function runPipedTscTestFile(cwd, testFile) {
   const tsx = join(cwd, "node_modules/.bin/tsx");
   const abs = join(cwd, testFile);
   if (!existsSync(tsx) || !existsSync(abs)) return false;
-  const r = spawnSync(tsx, ["--test", abs], { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  const r = spawnSync(tsx, ["--test", abs], {
+    cwd,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+  });
   if (r.status !== 0) {
-    process.stderr.write(`[verify-ios-app-wiring] tests in ${testFile} failed:\n${r.stdout}${r.stderr}\n`);
+    process.stderr.write(
+      `[verify-ios-app-wiring] tests in ${testFile} failed:\n${r.stdout}${r.stderr}\n`,
+    );
   }
   return r.status === 0;
 }
@@ -6186,16 +7363,23 @@ function checkMpcHermesSafe(cwd) {
   const srcPath = join(cwd, "packages/custody/src/mpc-quorum.ts");
   if (!existsSync(srcPath)) return false;
   const source = readFileSync(srcPath, "utf8");
-  const zeroNodeImports = !/(?:from\s+|require\()\s*["']node:[a-z0-9/_-]+["']/i.test(source);
+  const zeroNodeImports =
+    !/(?:from\s+|require\()\s*["']node:[a-z0-9/_-]+["']/i.test(source);
   const zeroBuffer = !/\bBuffer\b/.test(source);
   const built = runPipedTscBuild(cwd, "packages/custody");
-  const tested = runPipedTscTestFile(cwd, "packages/custody/test/mpc-quorum.test.ts");
+  const tested = runPipedTscTestFile(
+    cwd,
+    "packages/custody/test/mpc-quorum.test.ts",
+  );
   return zeroNodeImports && zeroBuffer && built && tested;
 }
 
 /** Validates `expo-module.config.json`'s Expo 54 schema: `platforms` names `apple`/`android`/`web`, `apple.modules` names `ENAVEnclaveModule`, `android.modules` names the Kotlin module, and the invalid legacy `p` key is gone. */
 function checkExpoModuleConfigSchema(cwd) {
-  const configPath = join(cwd, "packages/enclave-module/expo-module.config.json");
+  const configPath = join(
+    cwd,
+    "packages/enclave-module/expo-module.config.json",
+  );
   if (!existsSync(configPath)) return false;
   let config;
   try {
@@ -6204,17 +7388,24 @@ function checkExpoModuleConfigSchema(cwd) {
     return false;
   }
   const platformsOk =
-    Array.isArray(config.platforms) && ["apple", "android", "web"].every((p) => config.platforms.includes(p));
-  const appleOk = Array.isArray(config.apple?.modules) && config.apple.modules.includes("ENAVEnclaveModule");
+    Array.isArray(config.platforms) &&
+    ["apple", "android", "web"].every((p) => config.platforms.includes(p));
+  const appleOk =
+    Array.isArray(config.apple?.modules) &&
+    config.apple.modules.includes("ENAVEnclaveModule");
   const androidOk =
-    Array.isArray(config.android?.modules) && config.android.modules.includes("com.armada.enclave.EnclaveModule");
+    Array.isArray(config.android?.modules) &&
+    config.android.modules.includes("com.armada.enclave.EnclaveModule");
   const noLegacyKeyOk = !("p" in config);
   return platformsOk && appleOk && androidOk && noLegacyKeyOk;
 }
 
 /** Structural check: `ArmadaEnclaveModule.podspec` names every field the pebble requires (name, iOS 15.1, Swift 5.9, static framework, `ExpoModulesCore` dependency, source files glob, `DEFINES_MODULE`). */
 function checkEnclavePodspec(cwd) {
-  const podspecPath = join(cwd, "packages/enclave-module/ios/ArmadaEnclaveModule.podspec");
+  const podspecPath = join(
+    cwd,
+    "packages/enclave-module/ios/ArmadaEnclaveModule.podspec",
+  );
   if (!existsSync(podspecPath)) return false;
   const text = readFileSync(podspecPath, "utf8");
   return (
@@ -6230,10 +7421,24 @@ function checkEnclavePodspec(cwd) {
 
 /** Structural check: `EnclaveModule.swift` defines `ENAVEnclaveModule: Module` named `ArmadaEnclave`, wrapping `SecureEnclaveKeyWrap`'s wrap/unwrap/destroyKey and `AppAttestPeer`'s getAttestation — and leaves both standalone-compilable files themselves untouched (this oracle only reads them). */
 function checkEnclaveSwiftModule(cwd) {
-  const swiftPath = join(cwd, "packages/enclave-module/ios/EnclaveModule.swift");
-  const seKeyWrapPath = join(cwd, "packages/enclave-module/ios/SEKeyWrap.swift");
-  const appAttestPath = join(cwd, "packages/enclave-module/ios/AppAttestPeer.swift");
-  if (!existsSync(swiftPath) || !existsSync(seKeyWrapPath) || !existsSync(appAttestPath)) return false;
+  const swiftPath = join(
+    cwd,
+    "packages/enclave-module/ios/EnclaveModule.swift",
+  );
+  const seKeyWrapPath = join(
+    cwd,
+    "packages/enclave-module/ios/SEKeyWrap.swift",
+  );
+  const appAttestPath = join(
+    cwd,
+    "packages/enclave-module/ios/AppAttestPeer.swift",
+  );
+  if (
+    !existsSync(swiftPath) ||
+    !existsSync(seKeyWrapPath) ||
+    !existsSync(appAttestPath)
+  )
+    return false;
   const text = readFileSync(swiftPath, "utf8");
   return (
     /import ExpoModulesCore/.test(text) &&
@@ -6264,7 +7469,10 @@ async function checkEnclaveAppPlugin(cwd) {
       join(cwd, "apps/institutional"),
       "@armada-client/enclave-module",
     );
-    return typeof consumerResolved.plugin === "function" && typeof institutionalResolved.plugin === "function";
+    return (
+      typeof consumerResolved.plugin === "function" &&
+      typeof institutionalResolved.plugin === "function"
+    );
   } catch {
     return false;
   }
@@ -6326,7 +7534,9 @@ const INSTITUTIONAL_MAESTRO_LABELS = [
 /** `@expo/config/build/paths/paths.js`'s real `resolveEntryPoint` resolves `projectDir` to its `index.js`. */
 async function checkResolvesToIndexJs(cwd, projectDir) {
   try {
-    const { resolveEntryPoint } = await import("@expo/config/build/paths/paths.js");
+    const { resolveEntryPoint } = await import(
+      "@expo/config/build/paths/paths.js"
+    );
     const resolved = resolveEntryPoint(join(cwd, projectDir));
     return resolved === join(cwd, projectDir, "index.js");
   } catch {
@@ -6338,8 +7548,13 @@ async function checkResolvesToIndexJs(cwd, projectDir) {
 async function checkGetConfigResolves(cwd, projectDir, bundleId) {
   try {
     const { getConfig } = await import("@expo/config");
-    const { exp } = getConfig(join(cwd, projectDir), { skipSDKVersionRequirement: true });
-    return exp.ios?.bundleIdentifier === bundleId && exp.android?.package === bundleId;
+    const { exp } = getConfig(join(cwd, projectDir), {
+      skipSDKVersionRequirement: true,
+    });
+    return (
+      exp.ios?.bundleIdentifier === bundleId &&
+      exp.android?.package === bundleId
+    );
   } catch {
     return false;
   }
@@ -6348,20 +7563,36 @@ async function checkGetConfigResolves(cwd, projectDir, bundleId) {
 async function checkConsumerExpo(cwd) {
   const built = runPipedTscBuild(cwd, "apps/consumer");
   const entryOk = await checkResolvesToIndexJs(cwd, "apps/consumer");
-  const configOk = await checkGetConfigResolves(cwd, "apps/consumer", "com.armadaclient.consumer");
+  const configOk = await checkGetConfigResolves(
+    cwd,
+    "apps/consumer",
+    "com.armadaclient.consumer",
+  );
   const appTsxPath = join(cwd, "apps/consumer/src/App.tsx");
   const labelsOk =
-    existsSync(appTsxPath) && sourceCoversLabels(readFileSync(appTsxPath, "utf8"), CONSUMER_MAESTRO_LABELS);
+    existsSync(appTsxPath) &&
+    sourceCoversLabels(
+      readFileSync(appTsxPath, "utf8"),
+      CONSUMER_MAESTRO_LABELS,
+    );
   return built && entryOk && configOk && labelsOk;
 }
 
 async function checkInstitutionalExpo(cwd) {
   const built = runPipedTscBuild(cwd, "apps/institutional");
   const entryOk = await checkResolvesToIndexJs(cwd, "apps/institutional");
-  const configOk = await checkGetConfigResolves(cwd, "apps/institutional", "com.armadaclient.institutional");
+  const configOk = await checkGetConfigResolves(
+    cwd,
+    "apps/institutional",
+    "com.armadaclient.institutional",
+  );
   const appTsxPath = join(cwd, "apps/institutional/src/App.tsx");
   const labelsOk =
-    existsSync(appTsxPath) && sourceCoversLabels(readFileSync(appTsxPath, "utf8"), INSTITUTIONAL_MAESTRO_LABELS);
+    existsSync(appTsxPath) &&
+    sourceCoversLabels(
+      readFileSync(appTsxPath, "utf8"),
+      INSTITUTIONAL_MAESTRO_LABELS,
+    );
   return built && entryOk && configOk && labelsOk;
 }
 
@@ -6372,7 +7603,11 @@ function runVerifyIosAppWiring() {
     const enclave_module_ios_ok = await checkEnclaveModuleIos(cwd);
     const consumer_expo_ok = await checkConsumerExpo(cwd);
     const institutional_expo_ok = await checkInstitutionalExpo(cwd);
-    const ok = mpc_hermes_safe_ok && enclave_module_ios_ok && consumer_expo_ok && institutional_expo_ok;
+    const ok =
+      mpc_hermes_safe_ok &&
+      enclave_module_ios_ok &&
+      consumer_expo_ok &&
+      institutional_expo_ok;
     process.stdout.write(
       `${JSON.stringify({
         ok,
@@ -6428,8 +7663,11 @@ function checkConsumerDummyStubDeleted(cwd) {
   const appTsxPath = join(cwd, "apps/consumer/src/App.tsx");
   if (!existsSync(appTsxPath)) return false;
   const text = readFileSync(appTsxPath, "utf8");
-  const noPlaceholderAddress = !text.includes("0x0000000000000000000000000000000000000001");
-  const noEmptyData = !text.includes('data: "0x"') && !text.includes("data: '0x'");
+  const noPlaceholderAddress = !text.includes(
+    "0x0000000000000000000000000000000000000001",
+  );
+  const noEmptyData =
+    !text.includes('data: "0x"') && !text.includes("data: '0x'");
   const usesBuilder = /\bbuildConsumerSpendRequest\b/.test(text);
   return noPlaceholderAddress && noEmptyData && usesBuilder;
 }
@@ -6455,7 +7693,10 @@ function castKeccakUtf8(str) {
  */
 async function checkHubCustodianAbiParity(cwd) {
   ensureContractsBuilt(cwd);
-  const hubCustodianDist = join(cwd, "packages/contracts/dist/hub-custodian.js");
+  const hubCustodianDist = join(
+    cwd,
+    "packages/contracts/dist/hub-custodian.js",
+  );
   if (!existsSync(hubCustodianDist)) return false;
   let mod;
   try {
@@ -6473,7 +7714,10 @@ async function checkHubCustodianAbiParity(cwd) {
     decodeHubCustodianExecute,
   } = mod;
 
-  const artifactPath = join(cwd, "packages/contracts/abi/HubCustodian.artifact.json");
+  const artifactPath = join(
+    cwd,
+    "packages/contracts/abi/HubCustodian.artifact.json",
+  );
   if (!existsSync(artifactPath)) return false;
   const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
   const ids = artifact.methodIdentifiers ?? {};
@@ -6481,9 +7725,12 @@ async function checkHubCustodianAbiParity(cwd) {
   let artifactOk, castOk, roundtripOk;
   try {
     artifactOk =
-      HUB_CUSTODIAN_EXECUTE_SELECTOR === `0x${ids["execute(address,uint256,bytes,(uint256,uint256,uint256))"]}` &&
-      HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR === `0x${ids["rotateGroupKey(uint256,uint256)"]}` &&
-      HUB_CUSTODIAN_OPERATION_HASH_SELECTOR === `0x${ids["operationHash(uint256,address,uint256,bytes)"]}` &&
+      HUB_CUSTODIAN_EXECUTE_SELECTOR ===
+        `0x${ids["execute(address,uint256,bytes,(uint256,uint256,uint256))"]}` &&
+      HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR ===
+        `0x${ids["rotateGroupKey(uint256,uint256)"]}` &&
+      HUB_CUSTODIAN_OPERATION_HASH_SELECTOR ===
+        `0x${ids["operationHash(uint256,address,uint256,bytes)"]}` &&
       EIP1271_MAGIC_VALUE === `0x${ids["isValidSignature(bytes32,bytes)"]}`;
   } catch {
     artifactOk = false;
@@ -6491,13 +7738,19 @@ async function checkHubCustodianAbiParity(cwd) {
 
   try {
     castOk =
-      HUB_CUSTODIAN_EXECUTE_SELECTOR === castSigSelector("execute(address,uint256,bytes,(uint256,uint256,uint256))") &&
-      HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR === castSigSelector("rotateGroupKey(uint256,uint256)") &&
-      HUB_CUSTODIAN_OPERATION_HASH_SELECTOR === castSigSelector("operationHash(uint256,address,uint256,bytes)") &&
-      EIP1271_MAGIC_VALUE === castSigSelector("isValidSignature(bytes32,bytes)") &&
+      HUB_CUSTODIAN_EXECUTE_SELECTOR ===
+        castSigSelector(
+          "execute(address,uint256,bytes,(uint256,uint256,uint256))",
+        ) &&
+      HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR ===
+        castSigSelector("rotateGroupKey(uint256,uint256)") &&
+      HUB_CUSTODIAN_OPERATION_HASH_SELECTOR ===
+        castSigSelector("operationHash(uint256,address,uint256,bytes)") &&
+      EIP1271_MAGIC_VALUE ===
+        castSigSelector("isValidSignature(bytes32,bytes)") &&
       HUB_CUSTODIAN_OPERATION_TYPEHASH ===
         castKeccakUtf8(
-          "HubCustodian.Operation(uint256 chainId,address custodian,uint256 nonce,address target,uint256 value,bytes32 dataHash)"
+          "HubCustodian.Operation(uint256 chainId,address custodian,uint256 nonce,address target,uint256 value,bytes32 dataHash)",
         );
   } catch {
     castOk = false;
@@ -6527,8 +7780,10 @@ async function checkHubCustodianAbiParity(cwd) {
 // secp256k1 generator point — a valid on-curve public key, all
 // `HubCustodian`'s constructor requires for this parity deployment (never
 // a real FROST group key).
-const HUB_CUSTODIAN_SECP256K1_GX = 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
-const HUB_CUSTODIAN_SECP256K1_GY = 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
+const HUB_CUSTODIAN_SECP256K1_GX =
+  0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n;
+const HUB_CUSTODIAN_SECP256K1_GY =
+  0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n;
 
 /**
  * `anvil_operation_hash_parity_ok`: deploys the real `HubCustodian.sol`
@@ -6545,7 +7800,11 @@ async function checkAnvilOperationHashParity(cwd) {
   } catch {
     return false;
   }
-  const { hubCustodianBytecode, hubCustodianOperationHash, HUB_CUSTODIAN_OPERATION_TYPEHASH } = mod;
+  const {
+    hubCustodianBytecode,
+    hubCustodianOperationHash,
+    HUB_CUSTODIAN_OPERATION_TYPEHASH,
+  } = mod;
   const { JsonRpcProvider, Contract, Interface } = await import("ethers");
 
   let anvil = null;
@@ -6553,12 +7812,16 @@ async function checkAnvilOperationHashParity(cwd) {
     anvil = await spawnAnvil();
     const provider = new JsonRpcProvider(anvil.rpcUrl);
     const signer = await provider.getSigner(0);
-    const constructorArgs = Interface.from(["constructor(uint256,uint256,uint256)"]).encodeDeploy([
+    const constructorArgs = Interface.from([
+      "constructor(uint256,uint256,uint256)",
+    ]).encodeDeploy([
       HUB_CUSTODIAN_SECP256K1_GX,
       HUB_CUSTODIAN_SECP256K1_GY,
       3600n,
     ]);
-    const deployTx = await signer.sendTransaction({ data: hubCustodianBytecode + constructorArgs.slice(2) });
+    const deployTx = await signer.sendTransaction({
+      data: hubCustodianBytecode + constructorArgs.slice(2),
+    });
     const receipt = await deployTx.wait();
     const custodianAddress = receipt?.contractAddress;
     if (!custodianAddress) return false;
@@ -6569,23 +7832,40 @@ async function checkAnvilOperationHashParity(cwd) {
         "function operationHash(uint256 nonce, address target, uint256 value, bytes data) view returns (bytes32)",
         "function OPERATION_TYPEHASH() view returns (bytes32)",
       ],
-      provider
+      provider,
     );
     const nonce = 0n;
     const target = "0x4444444444444444444444444444444444444444";
     const value = 123n;
     const data = "0xabcdef";
 
-    const onChainOperationHash = await onChain.operationHash(nonce, target, value, data);
-    const onChainTypehash = await onChain.OPERATION_TYPEHASH();
-    const castOperationHash = castCall(anvil.rpcUrl, custodianAddress, "operationHash(uint256,address,uint256,bytes)(bytes32)", [
-      String(nonce),
+    const onChainOperationHash = await onChain.operationHash(
+      nonce,
       target,
-      String(value),
+      value,
       data,
-    ]);
-    const castTypehash = castCall(anvil.rpcUrl, custodianAddress, "OPERATION_TYPEHASH()(bytes32)", []);
-    const tsOperationHash = hubCustodianOperationHash(31337n, custodianAddress, nonce, target, value, data);
+    );
+    const onChainTypehash = await onChain.OPERATION_TYPEHASH();
+    const castOperationHash = castCall(
+      anvil.rpcUrl,
+      custodianAddress,
+      "operationHash(uint256,address,uint256,bytes)(bytes32)",
+      [String(nonce), target, String(value), data],
+    );
+    const castTypehash = castCall(
+      anvil.rpcUrl,
+      custodianAddress,
+      "OPERATION_TYPEHASH()(bytes32)",
+      [],
+    );
+    const tsOperationHash = hubCustodianOperationHash(
+      31337n,
+      custodianAddress,
+      nonce,
+      target,
+      value,
+      data,
+    );
 
     return (
       onChainOperationHash === tsOperationHash &&
@@ -6619,7 +7899,9 @@ async function checkConsumerSpendBuilder(cwd) {
   let consumerMod, hubCustodianMod;
   try {
     consumerMod = await import("../apps/consumer/dist/index.js");
-    hubCustodianMod = await import("../packages/contracts/dist/hub-custodian.js");
+    hubCustodianMod = await import(
+      "../packages/contracts/dist/hub-custodian.js"
+    );
   } catch {
     return false;
   }
@@ -6643,12 +7925,23 @@ async function checkConsumerSpendBuilder(cwd) {
     chainId: 31337n,
   };
   try {
-    const shieldReq = buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { ownerAddress, contracts });
-    const yieldReq = buildConsumerSpendRequest({ kind: "yielding", amount: 1_000_000n }, { ownerAddress, contracts });
-    const unshieldReq = buildConsumerSpendRequest({ kind: "unshielding", amount: 1_000_000n }, { ownerAddress, contracts });
+    const shieldReq = buildConsumerSpendRequest(
+      { kind: "shielding", amount: 1_000_000n },
+      { ownerAddress, contracts },
+    );
+    const yieldReq = buildConsumerSpendRequest(
+      { kind: "yielding", amount: 1_000_000n },
+      { ownerAddress, contracts },
+    );
+    const unshieldReq = buildConsumerSpendRequest(
+      { kind: "unshielding", amount: 1_000_000n },
+      { ownerAddress, contracts },
+    );
 
     const addressesDistinct =
-      shieldReq.to !== yieldReq.to && yieldReq.to !== unshieldReq.to && shieldReq.to !== unshieldReq.to;
+      shieldReq.to !== yieldReq.to &&
+      yieldReq.to !== unshieldReq.to &&
+      shieldReq.to !== unshieldReq.to;
     const yieldOk =
       yieldReq.to.toLowerCase() === contracts.hubCustodian.toLowerCase() &&
       yieldReq.data.startsWith(HUB_CUSTODIAN_OPERATION_HASH_SELECTOR);
@@ -6674,8 +7967,10 @@ function runVerifyHubCustodianContracts() {
       return existsSync(join(cwd, "packages/contracts/dist/hub-custodian.js"));
     })();
 
-    const hub_custodian_abi_parity_ok = contracts_built_ok && (await checkHubCustodianAbiParity(cwd));
-    const anvil_operation_hash_parity_ok = contracts_built_ok && (await checkAnvilOperationHashParity(cwd));
+    const hub_custodian_abi_parity_ok =
+      contracts_built_ok && (await checkHubCustodianAbiParity(cwd));
+    const anvil_operation_hash_parity_ok =
+      contracts_built_ok && (await checkAnvilOperationHashParity(cwd));
     const consumer_spend_builder_ok = await checkConsumerSpendBuilder(cwd);
     const consumer_dummy_stub_deleted_ok = checkConsumerDummyStubDeleted(cwd);
     const hermes_safe_ok = checkHubCustodianHermesSafe(cwd);
@@ -6741,7 +8036,10 @@ async function checkMissingContractsRejected(cwd) {
 
   const ownerAddress = "0x6666666666666666666666666666666666666666";
   try {
-    buildConsumerSpendRequest({ kind: "shielding", amount: 1_000_000n }, { ownerAddress });
+    buildConsumerSpendRequest(
+      { kind: "shielding", amount: 1_000_000n },
+      { ownerAddress },
+    );
     return false;
   } catch {
     return true;
@@ -6751,9 +8049,12 @@ async function checkMissingContractsRejected(cwd) {
 function runVerifyConsumerConfig() {
   return (async () => {
     const cwd = process.cwd();
-    const no_default_consumer_contracts_ok = checkNoDefaultConsumerContracts(cwd);
-    const missing_contracts_rejected_ok = await checkMissingContractsRejected(cwd);
-    const ok = no_default_consumer_contracts_ok && missing_contracts_rejected_ok;
+    const no_default_consumer_contracts_ok =
+      checkNoDefaultConsumerContracts(cwd);
+    const missing_contracts_rejected_ok =
+      await checkMissingContractsRejected(cwd);
+    const ok =
+      no_default_consumer_contracts_ok && missing_contracts_rejected_ok;
     process.stdout.write(
       `${JSON.stringify({
         ok,
@@ -6791,7 +8092,9 @@ function resolveAnvilPath() {
       }
     }
   }
-  throw new Error("could not resolve 'anvil' on $PATH or under /nix/store/*-foundry-*/bin/anvil");
+  throw new Error(
+    "could not resolve 'anvil' on $PATH or under /nix/store/*-foundry-*/bin/anvil",
+  );
 }
 
 // `extraArgs` lets a caller append e.g. `--chain-id 31338` for a
@@ -6801,14 +8104,20 @@ function resolveAnvilPath() {
 function spawnAnvil(extraArgs = []) {
   return new Promise((resolve, reject) => {
     const anvilPath = resolveAnvilPath();
-    const child = spawn(anvilPath, ["--port", "0", ...extraArgs], { stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(anvilPath, ["--port", "0", ...extraArgs], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let buf = "";
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       child.kill("SIGKILL");
-      reject(new Error("anvil did not print 'Listening on 127.0.0.1:<port>' within 15s"));
+      reject(
+        new Error(
+          "anvil did not print 'Listening on 127.0.0.1:<port>' within 15s",
+        ),
+      );
     }, 15000);
     child.stdout.on("data", (chunk) => {
       if (settled) return;
@@ -6876,7 +8185,9 @@ async function anvilSendAndWait(rpcUrl, from, to, dataHex) {
   const txHash = await rpcCall(rpcUrl, "eth_sendTransaction", [tx]);
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
-    const receipt = await rpcCall(rpcUrl, "eth_getTransactionReceipt", [txHash]);
+    const receipt = await rpcCall(rpcUrl, "eth_getTransactionReceipt", [
+      txHash,
+    ]);
     if (receipt) return receipt;
     await new Promise((r) => setTimeout(r, 25));
   }
@@ -6899,28 +8210,50 @@ async function anvilSendAndWait(rpcUrl, from, to, dataHex) {
 // CODECOPY PUSH1 0 RETURN` prologue `logger_init_bytecode` uses.
 function emitterInitBytecode() {
   const runtime = Buffer.from([
-    0x60, 0x20, // PUSH1 32
+    0x60,
+    0x20, // PUSH1 32
     0x36, // CALLDATASIZE
     0x03, // SUB
     0x80, // DUP1
-    0x60, 0x20, // PUSH1 32
-    0x60, 0x00, // PUSH1 0
+    0x60,
+    0x20, // PUSH1 32
+    0x60,
+    0x00, // PUSH1 0
     0x37, // CALLDATACOPY
-    0x60, 0x00, // PUSH1 0
+    0x60,
+    0x00, // PUSH1 0
     0x35, // CALLDATALOAD
     0x90, // SWAP1
-    0x60, 0x00, // PUSH1 0
+    0x60,
+    0x00, // PUSH1 0
     0xa1, // LOG1
     0x00, // STOP
   ]);
   const runtimeLen = runtime.length;
   const initLen = 11;
-  const init = Buffer.from([0x60, runtimeLen, 0x80, 0x60, initLen, 0x60, 0x00, 0x39, 0x60, 0x00, 0xf3]);
+  const init = Buffer.from([
+    0x60,
+    runtimeLen,
+    0x80,
+    0x60,
+    initLen,
+    0x60,
+    0x00,
+    0x39,
+    0x60,
+    0x00,
+    0xf3,
+  ]);
   return Buffer.concat([init, runtime]);
 }
 
 async function deployEmitter(rpcUrl, deployer) {
-  const receipt = await anvilSendAndWait(rpcUrl, deployer, null, `0x${emitterInitBytecode().toString("hex")}`);
+  const receipt = await anvilSendAndWait(
+    rpcUrl,
+    deployer,
+    null,
+    `0x${emitterInitBytecode().toString("hex")}`,
+  );
   if (receipt.status !== "0x1") throw new Error("emitter deployment reverted");
   return receipt.contractAddress;
 }
@@ -6935,7 +8268,11 @@ async function emitLog(rpcUrl, deployer, emitter, topic0, dataHex) {
 }
 
 function castCall(rpcUrl, address, sig, callArgs) {
-  const r = spawnSync("cast", ["call", "--rpc-url", rpcUrl, address, sig, ...callArgs], { encoding: "utf8" });
+  const r = spawnSync(
+    "cast",
+    ["call", "--rpc-url", rpcUrl, address, sig, ...callArgs],
+    { encoding: "utf8" },
+  );
   if (r.status !== 0) throw new Error(`cast call ${sig} failed: ${r.stderr}`);
   // `cast call` prints large `uint256`s as `<decimal> [<scientific-notation>]`
   // (e.g. `13600132105671749058286394349915895025478318661581722738509105378914116912161 [1.36e76]`)
@@ -6956,7 +8293,11 @@ function spawnHubCustodianDaemon(cwd, dbPath, evmRpcUrl, hubCustodian) {
       "--hub-custodian",
       hubCustodian,
     ];
-    const child = spawn(join(cwd, STAGE0_DAEMON_BIN), args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: cargoRuntimeEnv() });
+    const child = spawn(join(cwd, STAGE0_DAEMON_BIN), args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: cargoRuntimeEnv(),
+    });
     let settled = false;
     let buf = "";
     const timer = setTimeout(() => {
@@ -6995,7 +8336,11 @@ function checkFakeCustodianDeleted(cwd) {
   const path = join(cwd, "crates/daemon/src/channels.rs");
   if (!existsSync(path)) return false;
   const text = readFileSync(path, "utf8");
-  const forbidden = [/\bstruct\s+HubCustodianRegistry\b/, /\bstruct\s+CustodianGroupKey\b/, /\bfn\s+verify_hub_custodian_signature\b/];
+  const forbidden = [
+    /\bstruct\s+HubCustodianRegistry\b/,
+    /\bstruct\s+CustodianGroupKey\b/,
+    /\bfn\s+verify_hub_custodian_signature\b/,
+  ];
   return forbidden.every((re) => !re.test(text));
 }
 
@@ -7023,32 +8368,57 @@ function runVerifyHubCustodianEvm() {
 
     const hubCustodianEvmTest = spawnSync(
       "cargo",
-      ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "hub_custodian_evm"],
+      [
+        "test",
+        "--manifest-path",
+        join(cwd, "crates/daemon/Cargo.toml"),
+        "--test",
+        "hub_custodian_evm",
+      ],
       { cwd, encoding: "utf8", env },
     );
     const hubCustodianEvmOutput = hubCustodianEvmTest.stdout ?? "";
     const hubCustodianEvmOk =
-      hubCustodianEvmTest.status === 0 && HUB_CUSTODIAN_EVM_TEST_NAMES.every((name) => hubCustodianEvmOutput.includes(`${name} ... ok`));
+      hubCustodianEvmTest.status === 0 &&
+      HUB_CUSTODIAN_EVM_TEST_NAMES.every((name) =>
+        hubCustodianEvmOutput.includes(`${name} ... ok`),
+      );
 
     const adjudicatorMatrixTest = spawnSync(
       "cargo",
-      ["test", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--test", "adjudicator_matrix"],
+      [
+        "test",
+        "--manifest-path",
+        join(cwd, "crates/daemon/Cargo.toml"),
+        "--test",
+        "adjudicator_matrix",
+      ],
       { cwd, encoding: "utf8", env },
     );
     const adjudicatorOutput = adjudicatorMatrixTest.stdout ?? "";
-    const adjudicatorPassedMatch = adjudicatorOutput.match(/test result: ok\. (\d+) passed/);
+    const adjudicatorPassedMatch = adjudicatorOutput.match(
+      /test result: ok\. (\d+) passed/,
+    );
     const adjudicatorOk =
       adjudicatorMatrixTest.status === 0 &&
       adjudicatorPassedMatch !== null &&
       Number(adjudicatorPassedMatch[1]) >= 20 &&
-      STAGE2_EIP1271_PATHS.every((name) => adjudicatorOutput.includes(`${name} ... ok`));
+      STAGE2_EIP1271_PATHS.every((name) =>
+        adjudicatorOutput.includes(`${name} ... ok`),
+      );
 
     const frost_onchain_execute_ok = hubCustodianEvmOk && adjudicatorOk;
 
     const daemon_built_ok = buildStage0Daemon(cwd);
     const fixtureBuild = spawnSync(
       "cargo",
-      ["build", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml"), "--example", "hub_custodian_fixture"],
+      [
+        "build",
+        "--manifest-path",
+        join(cwd, "crates/daemon/Cargo.toml"),
+        "--example",
+        "hub_custodian_fixture",
+      ],
       { cwd, encoding: "utf8", env },
     );
     const fixture_built_ok = fixtureBuild.status === 0;
@@ -7074,7 +8444,12 @@ function runVerifyHubCustodianEvm() {
         }
         const fixture = JSON.parse(fixtureRun.stdout);
 
-        daemon = await spawnHubCustodianDaemon(cwd, join(workDir, "hub-custodian.sqlite3"), anvil.rpcUrl, fixture.custodian);
+        daemon = await spawnHubCustodianDaemon(
+          cwd,
+          join(workDir, "hub-custodian.sqlite3"),
+          anvil.rpcUrl,
+          fixture.custodian,
+        );
 
         // --- FROST-only enforcement (pebble arc-b15): HubCustodian
         // authorization here is FROST-only — a 65-byte legacy-shaped
@@ -7084,26 +8459,44 @@ function runVerifyHubCustodianEvm() {
         // `hub_custodian_evm.rs::is_valid_signature_accepts_a_real_frost_signature_and_rejects_everything_else`.
         const approvalHash = `0x${"42".repeat(32)}`;
         const wellFormedSig = `0x${"ab".repeat(65)}`;
-        const verifyWellFormed = await postJson(daemon.baseUrl, "/hub-custodian/verify-signature", {
-          hash_hex: approvalHash,
-          signature_hex: wellFormedSig,
-        });
+        const verifyWellFormed = await postJson(
+          daemon.baseUrl,
+          "/hub-custodian/verify-signature",
+          {
+            hash_hex: approvalHash,
+            signature_hex: wellFormedSig,
+          },
+        );
         const verifyWellFormedOk =
           verifyWellFormed.status === 200 &&
           verifyWellFormed.json?.valid === false &&
           verifyWellFormed.json?.magic_hex === "0xffffffff";
-        const castIsValidWellFormed = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, wellFormedSig]);
+        const castIsValidWellFormed = castCall(
+          anvil.rpcUrl,
+          fixture.custodian,
+          "isValidSignature(bytes32,bytes)(bytes4)",
+          [approvalHash, wellFormedSig],
+        );
 
         const malformedSig = "0xdeadbeef";
-        const verifyMalformed = await postJson(daemon.baseUrl, "/hub-custodian/verify-signature", {
-          hash_hex: approvalHash,
-          signature_hex: malformedSig,
-        });
+        const verifyMalformed = await postJson(
+          daemon.baseUrl,
+          "/hub-custodian/verify-signature",
+          {
+            hash_hex: approvalHash,
+            signature_hex: malformedSig,
+          },
+        );
         const verifyMalformedOk =
           verifyMalformed.status === 200 &&
           verifyMalformed.json?.valid === false &&
           verifyMalformed.json?.magic_hex === "0xffffffff";
-        const castIsValidMalformed = castCall(anvil.rpcUrl, fixture.custodian, "isValidSignature(bytes32,bytes)(bytes4)", [approvalHash, malformedSig]);
+        const castIsValidMalformed = castCall(
+          anvil.rpcUrl,
+          fixture.custodian,
+          "isValidSignature(bytes32,bytes)(bytes4)",
+          [approvalHash, malformedSig],
+        );
 
         no_delegate_ever_valid_ok =
           verifyWellFormedOk &&
@@ -7112,21 +8505,43 @@ function runVerifyHubCustodianEvm() {
           castIsValidMalformed === "0xffffffff";
 
         // --- rotateGroupKey via real HTTP, nonce 0 -> 1 ---
-        const rotateExec = await postJson(daemon.baseUrl, "/hub-custodian/execute", {
-          from_hex: fixture.deployer,
-          target_hex: fixture.custodian,
-          value_hex: "0x0",
-          data_hex: fixture.rotate.data_hex,
-          signature_commitment_x_hex: fixture.rotate.commitment_x_hex,
-          signature_commitment_y_hex: fixture.rotate.commitment_y_hex,
-          signature_z_hex: fixture.rotate.z_hex,
-        });
-        const rotateOk = rotateExec.status === 200 && rotateExec.json?.status === true;
+        const rotateExec = await postJson(
+          daemon.baseUrl,
+          "/hub-custodian/execute",
+          {
+            from_hex: fixture.deployer,
+            target_hex: fixture.custodian,
+            value_hex: "0x0",
+            data_hex: fixture.rotate.data_hex,
+            signature_commitment_x_hex: fixture.rotate.commitment_x_hex,
+            signature_commitment_y_hex: fixture.rotate.commitment_y_hex,
+            signature_z_hex: fixture.rotate.z_hex,
+          },
+        );
+        const rotateOk =
+          rotateExec.status === 200 && rotateExec.json?.status === true;
 
-        const statusResponse = await fetch(`${daemon.baseUrl}/hub-custodian/status`).then((r) => r.json());
-        const castGroupKeyX = castCall(anvil.rpcUrl, fixture.custodian, "groupKeyX()(uint256)", []);
-        const castGroupKeyY = castCall(anvil.rpcUrl, fixture.custodian, "groupKeyY()(uint256)", []);
-        const castNonceFinal = castCall(anvil.rpcUrl, fixture.custodian, "nonce()(uint256)", []);
+        const statusResponse = await fetch(
+          `${daemon.baseUrl}/hub-custodian/status`,
+        ).then((r) => r.json());
+        const castGroupKeyX = castCall(
+          anvil.rpcUrl,
+          fixture.custodian,
+          "groupKeyX()(uint256)",
+          [],
+        );
+        const castGroupKeyY = castCall(
+          anvil.rpcUrl,
+          fixture.custodian,
+          "groupKeyY()(uint256)",
+          [],
+        );
+        const castNonceFinal = castCall(
+          anvil.rpcUrl,
+          fixture.custodian,
+          "nonce()(uint256)",
+          [],
+        );
 
         group_key_rotation_ok =
           rotateOk &&
@@ -7182,14 +8597,19 @@ function runVerifyHubCustodianEvm() {
 // with a Node-free final stage.
 
 function findReleaseRoot(extractDir) {
-  const entries = readdirSync(extractDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+  const entries = readdirSync(extractDir, { withFileTypes: true }).filter((e) =>
+    e.isDirectory(),
+  );
   return entries.length === 1 ? join(extractDir, entries[0].name) : null;
 }
 
 function verifyManifestSha256(releaseRoot) {
   const manifestPath = join(releaseRoot, "SHA256SUMS");
   if (!existsSync(manifestPath)) return false;
-  const lines = readFileSync(manifestPath, "utf8").trim().split("\n").filter(Boolean);
+  const lines = readFileSync(manifestPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean);
   if (lines.length === 0) return false;
   return lines.every((line) => {
     const m = line.match(/^([0-9a-f]{64}) {2}(.+)$/);
@@ -7197,7 +8617,9 @@ function verifyManifestSha256(releaseRoot) {
     const [, expectedHash, relPath] = m;
     const filePath = join(releaseRoot, relPath);
     if (!existsSync(filePath)) return false;
-    const actualHash = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+    const actualHash = createHash("sha256")
+      .update(readFileSync(filePath))
+      .digest("hex");
     return actualHash === expectedHash;
   });
 }
@@ -7226,14 +8648,19 @@ function spawnDaemonBinaryAt(binPath, dbPath, enableRelayer) {
   return new Promise((resolve, reject) => {
     const args = ["--listen", "127.0.0.1:0", "--db", dbPath];
     if (enableRelayer) args.push("--enable-relayer");
-    const child = spawn(binPath, args, { stdio: ["ignore", "pipe", "pipe"], env: cargoRuntimeEnv() });
+    const child = spawn(binPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: cargoRuntimeEnv(),
+    });
     let settled = false;
     let buf = "";
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       child.kill("SIGKILL");
-      reject(new Error("extracted armada-daemon did not print BOUND_ADDR within 5s"));
+      reject(
+        new Error("extracted armada-daemon did not print BOUND_ADDR within 5s"),
+      );
     }, 5000);
     child.stdout.on("data", (chunk) => {
       if (settled) return;
@@ -7255,7 +8682,11 @@ function spawnDaemonBinaryAt(binPath, dbPath, enableRelayer) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new Error(`extracted armada-daemon exited before binding (code ${code})`));
+      reject(
+        new Error(
+          `extracted armada-daemon exited before binding (code ${code})`,
+        ),
+      );
     });
   });
 }
@@ -7269,13 +8700,20 @@ async function checkExtractedDaemonE2e(binPath) {
   const workDir = mkdtempSync(join(tmpdir(), "production-pack-e2e-"));
   let daemon = null;
   try {
-    daemon = await spawnDaemonBinaryAt(binPath, join(workDir, "release.sqlite3"), false);
+    daemon = await spawnDaemonBinaryAt(
+      binPath,
+      join(workDir, "release.sqlite3"),
+      false,
+    );
 
     // AC-009: the relayer is disabled by default -> /fees is 404/disabled.
     const feesRes = await fetch(daemon.baseUrl + "/fees");
     if (feesRes.status !== 404) return false;
 
-    const shield = await postJson(daemon.baseUrl, "/action", { type: "Shield", amount: 100_000_000 });
+    const shield = await postJson(daemon.baseUrl, "/action", {
+      type: "Shield",
+      amount: 100_000_000,
+    });
     if (
       shield.status !== 200 ||
       !shield.json?.accepted ||
@@ -7299,7 +8737,10 @@ async function checkExtractedDaemonE2e(binPath) {
     )
       return false;
 
-    const accrue = await postJson(daemon.baseUrl, "/action", { type: "AccrueYield", delta: 5_000_000 });
+    const accrue = await postJson(daemon.baseUrl, "/action", {
+      type: "AccrueYield",
+      delta: 5_000_000,
+    });
     if (
       accrue.status !== 200 ||
       !accrue.json?.accepted ||
@@ -7311,7 +8752,10 @@ async function checkExtractedDaemonE2e(binPath) {
 
     // Stale challenge (turn 1 < held turn 2): disputed with a checkpoint
     // at the held turn (auto-checkpoint).
-    const challenge = await postJson(daemon.baseUrl, "/action", { type: "ChallengeRegistered", challenge_turn: 1 });
+    const challenge = await postJson(daemon.baseUrl, "/action", {
+      type: "ChallengeRegistered",
+      challenge_turn: 1,
+    });
     if (
       challenge.status !== 200 ||
       !challenge.json?.accepted ||
@@ -7321,7 +8765,9 @@ async function checkExtractedDaemonE2e(binPath) {
     )
       return false;
 
-    const settle1 = await postJson(daemon.baseUrl, "/action", { type: "SettleShield" });
+    const settle1 = await postJson(daemon.baseUrl, "/action", {
+      type: "SettleShield",
+    });
     if (
       settle1.status !== 200 ||
       !settle1.json?.accepted ||
@@ -7329,7 +8775,9 @@ async function checkExtractedDaemonE2e(binPath) {
       settle1.json.mode?.total !== 105_000_000
     )
       return false;
-    const settle2 = await postJson(daemon.baseUrl, "/action", { type: "SettleShield" });
+    const settle2 = await postJson(daemon.baseUrl, "/action", {
+      type: "SettleShield",
+    });
     if (
       settle2.status !== 200 ||
       !settle2.json?.accepted ||
@@ -7342,7 +8790,10 @@ async function checkExtractedDaemonE2e(binPath) {
     // wrong-passphrase rejection, over the real extracted binary.
     if (!(await checkAesGcmBackup(daemon.baseUrl))) return false;
 
-    const unshield = await postJson(daemon.baseUrl, "/action", { type: "Unshield", amount: 105_000_000 });
+    const unshield = await postJson(daemon.baseUrl, "/action", {
+      type: "Unshield",
+      amount: 105_000_000,
+    });
     if (
       unshield.status !== 200 ||
       !unshield.json?.accepted ||
@@ -7367,7 +8818,10 @@ async function checkExtractedDaemonE2e(binPath) {
 // describes) names zero `node`/`npm`/`node_modules` token and still CMDs
 // into the compiled binary.
 function checkRustDockerfile(cwd) {
-  const path = join(cwd, "stack/container-build/cerc-armada-client/Dockerfile.rust");
+  const path = join(
+    cwd,
+    "stack/container-build/cerc-armada-client/Dockerfile.rust",
+  );
   if (!existsSync(path)) return false;
   const lines = readFileSync(path, "utf8").split("\n");
   const fromIndices = [];
@@ -7376,11 +8830,17 @@ function checkRustDockerfile(cwd) {
   });
   if (fromIndices.length < 2) return false;
 
-  const lastStageLines = lines.slice(fromIndices[fromIndices.length - 1]).filter((l) => !l.trim().startsWith("#"));
+  const lastStageLines = lines
+    .slice(fromIndices[fromIndices.length - 1])
+    .filter((l) => !l.trim().startsWith("#"));
   const lastStageText = lastStageLines.join("\n");
   const nodeFreeOk =
-    !/\bnode\b/i.test(lastStageText) && !/\bnpm\b/i.test(lastStageText) && !/node_modules/i.test(lastStageText);
-  const cmdOk = /CMD\s*\[\s*"\/usr\/local\/bin\/armada-daemon"/.test(lastStageText);
+    !/\bnode\b/i.test(lastStageText) &&
+    !/\bnpm\b/i.test(lastStageText) &&
+    !/node_modules/i.test(lastStageText);
+  const cmdOk = /CMD\s*\[\s*"\/usr\/local\/bin\/armada-daemon"/.test(
+    lastStageText,
+  );
   return nodeFreeOk && cmdOk;
 }
 
@@ -7410,14 +8870,18 @@ function runVerifyProductionPack() {
           tarballPath = null;
         }
       }
-      tarball_created_ok = tarballPath !== null && existsSync(tarballPath) && tarballPath.endsWith(".tar.gz");
+      tarball_created_ok =
+        tarballPath !== null &&
+        existsSync(tarballPath) &&
+        tarballPath.endsWith(".tar.gz");
 
       if (tarball_created_ok) {
         extractTarGz(tarballPath, extractDir);
         const releaseRoot = findReleaseRoot(extractDir);
         if (releaseRoot) {
           manifest_sha256_ok = verifyManifestSha256(releaseRoot);
-          zero_node_in_release = findZeroNodeViolations(releaseRoot).length === 0;
+          zero_node_in_release =
+            findZeroNodeViolations(releaseRoot).length === 0;
           const binPath = join(releaseRoot, "bin/armada-daemon");
           if (zero_node_in_release && existsSync(binPath)) {
             extracted_daemon_e2e_ok = await checkExtractedDaemonE2e(binPath);
@@ -7432,7 +8896,11 @@ function runVerifyProductionPack() {
     const rust_dockerfile_ok = checkRustDockerfile(cwd);
 
     const ok =
-      tarball_created_ok && manifest_sha256_ok && zero_node_in_release && extracted_daemon_e2e_ok && rust_dockerfile_ok;
+      tarball_created_ok &&
+      manifest_sha256_ok &&
+      zero_node_in_release &&
+      extracted_daemon_e2e_ok &&
+      rust_dockerfile_ok;
 
     process.stdout.write(
       `${JSON.stringify({
@@ -7489,16 +8957,26 @@ function runVerifyNoOfflineStub() {
           ],
           { encoding: "utf8", env: cargoRuntimeEnv() },
         );
-        offline_flag_deleted_ok = rejected.status !== 0 && /unknown flag/.test(rejected.stderr || "");
+        offline_flag_deleted_ok =
+          rejected.status !== 0 && /unknown flag/.test(rejected.stderr || "");
       } finally {
         rmSync(workDir, { recursive: true, force: true });
       }
     }
 
     const relayRsPath = join(cwd, "crates/daemon/src/relay.rs");
-    const relaySrc = existsSync(relayRsPath) ? readFileSync(relayRsPath, "utf8") : "";
-    const bannedTokens = ["tx_counter", "0x{:064x}", "submissions", "allow_offline_relayer"];
-    const production_stub_deleted_ok = relaySrc.length > 0 && bannedTokens.every((token) => !relaySrc.includes(token));
+    const relaySrc = existsSync(relayRsPath)
+      ? readFileSync(relayRsPath, "utf8")
+      : "";
+    const bannedTokens = [
+      "tx_counter",
+      "0x{:064x}",
+      "submissions",
+      "allow_offline_relayer",
+    ];
+    const production_stub_deleted_ok =
+      relaySrc.length > 0 &&
+      bannedTokens.every((token) => !relaySrc.includes(token));
 
     let live_anvil_relayer_ok = false;
     if (daemon_built_ok) {
@@ -7533,7 +9011,9 @@ function runVerifyNoOfflineStub() {
         let blockNumber = null;
         const deadline = Date.now() + 10_000;
         while (Date.now() < deadline) {
-          const statusJson = await (await fetch(`${baseUrl}/status/${txHash}`)).json();
+          const statusJson = await (
+            await fetch(`${baseUrl}/status/${txHash}`)
+          ).json();
           if (statusJson.status === "confirmed") {
             confirmed = true;
             blockNumber = statusJson.blockNumber;
@@ -7558,7 +9038,10 @@ function runVerifyNoOfflineStub() {
       }
     }
 
-    const ok = offline_flag_deleted_ok && production_stub_deleted_ok && live_anvil_relayer_ok;
+    const ok =
+      offline_flag_deleted_ok &&
+      production_stub_deleted_ok &&
+      live_anvil_relayer_ok;
     process.stdout.write(
       `${JSON.stringify({ ok, offline_flag_deleted_ok, production_stub_deleted_ok, live_anvil_relayer_ok })}\n`,
     );
@@ -7586,12 +9069,18 @@ function runVerifyNodePin() {
 
   const nvmrc = readFileSync(join(cwd, ".nvmrc"), "utf8").trim();
   const pkgJson = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
-  const packageLinux = readFileSync(join(cwd, "scripts/package-linux.mjs"), "utf8");
+  const packageLinux = readFileSync(
+    join(cwd, "scripts/package-linux.mjs"),
+    "utf8",
+  );
   const dockerfileRust = readFileSync(
     join(cwd, "stack/container-build/cerc-armada-client/Dockerfile.rust"),
     "utf8",
   );
-  const dockerfile = readFileSync(join(cwd, "stack/container-build/cerc-armada-client/Dockerfile"), "utf8");
+  const dockerfile = readFileSync(
+    join(cwd, "stack/container-build/cerc-armada-client/Dockerfile"),
+    "utf8",
+  );
   const pinsNix = readFileSync(join(cwd, "nix/pins.nix"), "utf8");
 
   const single_node_pin_ok =
@@ -7609,7 +9098,16 @@ function runVerifyNodePin() {
   // toolchain-pin reference to the deleted Node 18 derivation — exclude it
   // from the scan it performs.
   const selfPath = join(cwd, "scripts/test.mjs");
-  const scanRoots = ["flake.nix", "nix", ".nvmrc", "package.json", "scripts", "stack", "README.md", "docs/SPEC.md"];
+  const scanRoots = [
+    "flake.nix",
+    "nix",
+    ".nvmrc",
+    "package.json",
+    "scripts",
+    "stack",
+    "README.md",
+    "docs/SPEC.md",
+  ];
   let zero_node18_refs = true;
   for (const root of scanRoots) {
     for (const file of walkFiles(join(cwd, root))) {
@@ -7893,7 +9391,9 @@ function runVerifyStandingCheck() {
 
   const npm_run_check_ok = r.status === 0;
   const lkb_in_default_ok = /default-sweep-lkb: \{"ok":true,/.test(output);
-  const registry_in_default_ok = /default-sweep-registry: \{"ok":true,/.test(output);
+  const registry_in_default_ok = /default-sweep-registry: \{"ok":true,/.test(
+    output,
+  );
   const daemonCbcTestFiles = [
     "poller_cbc_anvil",
     "relayer_cbc_anvil",
@@ -7916,7 +9416,10 @@ function runVerifyStandingCheck() {
   );
 
   const ok =
-    npm_run_check_ok && lkb_in_default_ok && registry_in_default_ok && daemon_cbc_in_default_ok;
+    npm_run_check_ok &&
+    lkb_in_default_ok &&
+    registry_in_default_ok &&
+    daemon_cbc_in_default_ok;
   process.stdout.write(
     `${JSON.stringify({
       ok,
@@ -8003,7 +9506,9 @@ if (
 
   const irResult = validateIrAndEmitter();
   const registryOk =
-    irResult.irOk && irResult.drift_count === 0 && irResult.count === EXPECTED_COUNT;
+    irResult.irOk &&
+    irResult.drift_count === 0 &&
+    irResult.count === EXPECTED_COUNT;
   console.log(
     `default-sweep-registry: ${JSON.stringify({
       ok: registryOk,
@@ -8039,9 +9544,13 @@ if (
   // suite — including `crates/daemon/tests/*_cbc_anvil.rs`'s live-anvil
   // relayer/poller/watchtower/CCTP CbC tests — under the default sweep.
   const cargoManifest = "Cargo.toml";
-  const r = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], {
-    stdio: "inherit",
-  });
+  const r = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "--test", ...files],
+    {
+      stdio: "inherit",
+    },
+  );
   const nodeStatus = r.status ?? 1;
   let exitCode = nodeStatus;
   if (existsSync(cargoManifest)) {

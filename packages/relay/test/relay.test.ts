@@ -8,7 +8,9 @@ import nodeAssert from "node:assert/strict";
  *    and the error matches `predicate`.
  */
 interface AssertResult {
-  toFail: (predicate: (e: unknown) => boolean | Promise<boolean>) => Promise<void>;
+  toFail: (
+    predicate: (e: unknown) => boolean | Promise<boolean>,
+  ) => Promise<void>;
 }
 function assertFn(v: unknown, message?: string): AssertResult | undefined {
   if (typeof v === "function") {
@@ -24,11 +26,15 @@ function assertFn(v: unknown, message?: string): AssertResult | undefined {
             threw = true;
             err = e;
           }
-          if (!threw) throw new Error("expected function to throw, but it resolved");
+          if (!threw)
+            throw new Error("expected function to throw, but it resolved");
           const ok = predicate(err);
           const matched = ok instanceof Promise ? await ok : ok;
-          if (!matched) throw new Error("function threw, but the error did not match the predicate");
-        })()
+          if (!matched)
+            throw new Error(
+              "function threw, but the error did not match the predicate",
+            );
+        })(),
     };
     return result;
   }
@@ -78,7 +84,7 @@ function makeTxStruct(feeValue: bigint, npk: string): unknown {
       b: { x: [1n, 2n], y: [3n, 4n] },
       c: { x: 5n, y: 6n },
     },
-    merkleRoot: "0x" + "0a".repeat(32) as `0x${string}`,
+    merkleRoot: ("0x" + "0a".repeat(32)) as `0x${string}`,
     nullifiers: ["0x" + "01".repeat(32)],
     commitments: ["0x" + "b1".repeat(32)],
     boundParams: {
@@ -89,14 +95,22 @@ function makeTxStruct(feeValue: bigint, npk: string): unknown {
       adaptContract: "0x" + "0e".repeat(20),
       adaptParams: "0x" + "00".repeat(32),
       commitmentCiphertext: [],
-      ownerField: "0x" + "0c".repeat(32) as `0x${string}`,
+      ownerField: ("0x" + "0c".repeat(32)) as `0x${string}`,
       publicOutputs: [
-        { npk, token: { tokenType: 0, tokenAddress: USDC, tokenSubID: 0n }, value: feeValue },
+        {
+          npk,
+          token: { tokenType: 0, tokenAddress: USDC, tokenSubID: 0n },
+          value: feeValue,
+        },
       ],
     },
     unshieldPreimage: {
       npk,
-      token: { tokenType: 0, tokenAddress: "0x" + "0e".repeat(20) as `0x${string}`, tokenSubID: 0n },
+      token: {
+        tokenType: 0,
+        tokenAddress: ("0x" + "0e".repeat(20)) as `0x${string}`,
+        tokenSubID: 0n,
+      },
       value: 10n,
     },
   };
@@ -105,7 +119,7 @@ function makeTxStruct(feeValue: bigint, npk: string): unknown {
 /** Build a real depositFromNote calldata with the fee encoded in the Transaction. */
 function buildDepositCalldata(feeValue: bigint, npk: string): `0x${string}` {
   const channelId = "0x" + "09".repeat(32);
-  return encodeDepositFromNote(channelId, 1n, makeTxStruct(feeValue, npk));
+  return encodeDepositFromNote(channelId, 1n, 1n, makeTxStruct(feeValue, npk));
 }
 
 // A controllable fake submitter for the pipeline tests.
@@ -117,12 +131,15 @@ class FakeSubmitter implements RelaySubmitter {
   busy = false;
   submitOk = true;
 
-  constructor(estGas: bigint = 21000n, txHash: `0x${string}` = "0x" + "ab".repeat(32)) {
+  constructor(
+    estGas: bigint = 21000n,
+    txHash: `0x${string}` = "0x" + "ab".repeat(32),
+  ) {
     this.estGas = estGas;
     this.txHash = txHash;
   }
 
-  async lock(chainId: number): Promise<boolean> {
+  async lock(_chainId: number): Promise<boolean> {
     this.lockCalls += 1;
     if (this.busy) return false;
     return true;
@@ -130,11 +147,20 @@ class FakeSubmitter implements RelaySubmitter {
 
   async unlock(_chainId: number): Promise<void> {}
 
-  async estimateGas(chainId: number, to: `0x${string}`, data: `0x${string}`): Promise<bigint> {
+  async estimateGas(
+    _chainId: number,
+    _to: `0x${string}`,
+    _data: `0x${string}`,
+  ): Promise<bigint> {
     return this.estGas;
   }
 
-  async submit(chainId: number, to: `0x${string}`, data: `0x${string}`, gasLimit: bigint): Promise<`0x${string}`> {
+  async submit(
+    chainId: number,
+    to: `0x${string}`,
+    data: `0x${string}`,
+    gasLimit: bigint,
+  ): Promise<`0x${string}`> {
     this.submittedGasLimit = gasLimit;
     if (!this.submitOk) throw new Error("submit failed");
     return this.txHash;
@@ -171,22 +197,37 @@ function makeRelay(sub: RelaySubmitter): {
 test("step order: unlisted target rejected before any fee check (INVALID_TARGET)", async () => {
   const sub = new FakeSubmitter();
   const { relay, req } = makeRelay(sub);
-  const r = req("0x" + "11".repeat(20), buildDepositCalldata(5000n, RELAYER_ID));
+  const r = req(
+    "0x" + "11".repeat(20),
+    buildDepositCalldata(5000n, RELAYER_ID),
+  );
   await assert(async () => {
     await relay.relay(r);
-  }).toFail(async (e: unknown) => e instanceof RelayError && (e as RelayError).code === "INVALID_TARGET");
-  assert.equal(sub.lockCalls, 0, "no lock should be acquired for an unlisted target");
+  }).toFail(
+    async (e: unknown) =>
+      e instanceof RelayError && (e as RelayError).code === "INVALID_TARGET",
+  );
+  assert.equal(
+    sub.lockCalls,
+    0,
+    "no lock should be acquired for an unlisted target",
+  );
 });
 
 test("step order: unknown selector -> INVALID_DATA", async () => {
   const sub = new FakeSubmitter();
   const { relay, req } = makeRelay(sub);
   // A caldata whose selector is neither transact nor depositFromNote.
-  const badData = "0x" + "12345678" + "00".repeat(8) as `0x${string}`;
+  const badData = ("0x" + "12345678" + "00".repeat(8)) as `0x${string}`;
   const r = req(ADJUDICATOR, badData);
   await assert(async () => {
     await relay.relay(r);
-  }).toFail(async (e: unknown) => e instanceof RelayError && (e as RelayError) && (e as RelayError).code === "INVALID_DATA");
+  }).toFail(
+    async (e: unknown) =>
+      e instanceof RelayError &&
+      (e as RelayError) &&
+      (e as RelayError).code === "INVALID_DATA",
+  );
 });
 
 test("step order: unknown feesCacheId -> FEE_EXPIRED", async () => {
@@ -197,7 +238,10 @@ test("step order: unknown feesCacheId -> FEE_EXPIRED", async () => {
   const badReq = { ...r, feesCacheId: "fee-31337-999-0" };
   await assert(async () => {
     await relay.relay(badReq);
-  }).toFail(async (e: unknown) => e instanceof RelayError && (e as RelayError).code === "FEE_EXPIRED");
+  }).toFail(
+    async (e: unknown) =>
+      e instanceof RelayError && (e as RelayError).code === "FEE_EXPIRED",
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -240,7 +284,7 @@ test("one-deep retention: previous schedule still resolvable, older evicted", ()
   const base = 1_000_000;
   const s1 = sched.issue(base);
   const s2 = sched.issue(base + 1000);
-  const s3 = sched.issue(base + 2000);
+  const _s3 = sched.issue(base + 2000); // held for its own eviction side effect, never read
   // s1 is now evicted (two issues ago -> only current + previous kept)
   try {
     sched.resolve(cfg.chainId, s1.cacheId, base + 2000);
@@ -249,7 +293,7 @@ test("one-deep retention: previous schedule still resolvable, older evicted", ()
     assert(e instanceof RelayError && (e as RelayError).code === "FEE_EXPIRED");
   }
   // s2 is the previous, still resolvable within the grace window
-  const graceMs = (cfg.feeTtlSeconds * cfg.feeBufferBps) / 10000;
+  const _graceMs = (cfg.feeTtlSeconds * cfg.feeBufferBps) / 10000;
   assert.equal(sched.resolve(cfg.chainId, s2.cacheId, base + 2000), true);
 });
 
@@ -271,7 +315,9 @@ test("fee check: advertised 5001 -> FEE_INSUFFICIENT", () => {
     verifyFee(ctx, ADJUDICATOR, data, 5001n);
     assert.fail("expected FEE_INSUFFICIENT");
   } catch (e) {
-    assert(e instanceof RelayError && (e as RelayError).code === "FEE_INSUFFICIENT");
+    assert(
+      e instanceof RelayError && (e as RelayError).code === "FEE_INSUFFICIENT",
+    );
   }
 });
 
@@ -283,18 +329,22 @@ test("fee check: wrong relayer identity -> FEE_INSUFFICIENT", () => {
     verifyFee(wrongCtx, ADJUDICATOR, data, 5000n);
     assert.fail("expected FEE_INSUFFICIENT");
   } catch (e) {
-    assert(e instanceof RelayError && (e as RelayError).code === "FEE_INSUFFICIENT");
+    assert(
+      e instanceof RelayError && (e as RelayError).code === "FEE_INSUFFICIENT",
+    );
   }
 });
 
 test("fee check: malformed caldata fails closed (FEE_INSUFFICIENT)", () => {
   // A caldata that is not valid transact caldata -> decode error -> FEE_INSUFFICIENT.
-  const data = "0x" + "ff".repeat(64) as `0x${string}`;
+  const data = ("0x" + "ff".repeat(64)) as `0x${string}`;
   try {
     verifyFee(ctx, ADJUDICATOR, data, 5000n);
     assert.fail("expected FEE_INSUFFICIENT");
   } catch (e) {
-    assert(e instanceof RelayError && (e as RelayError).code === "FEE_INSUFFICIENT");
+    assert(
+      e instanceof RelayError && (e as RelayError).code === "FEE_INSUFFICIENT",
+    );
   }
 });
 
@@ -308,7 +358,7 @@ test("pipeline: submit uses gasLimit = gasEstimate * 1.2", async () => {
   const data = buildDepositCalldata(5000n, RELAYER_ID);
   const r = req(ADJUDICATOR, data);
   const result = await relay.relay(r);
-  assert.equal(result.gasLimit, 21000n * 120n / 100n);
+  assert.equal(result.gasLimit, (21000n * 120n) / 100n);
   assert.equal(result.txHash, sub.txHash);
 });
 
@@ -323,7 +373,10 @@ test("pipeline: second concurrent relay on same chain -> RELAYER_BUSY", async ()
   const data = buildDepositCalldata(5000n, RELAYER_ID);
   await assert(async () => {
     await relay.relay(req(ADJUDICATOR, data));
-  }).toFail(async (e: unknown) => e instanceof RelayError && (e as RelayError).code === "RELAYER_BUSY");
+  }).toFail(
+    async (e: unknown) =>
+      e instanceof RelayError && (e as RelayError).code === "RELAYER_BUSY",
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -340,6 +393,10 @@ test("pipeline: duplicate call -> DUPLICATE_TX embedding prior txHash", async ()
     await relay.relay(r);
   }).toFail(async (e: unknown) => {
     const re = e as RelayError;
-    return e instanceof RelayError && re.code === "DUPLICATE_TX" && re.priorTxHash === first.txHash;
+    return (
+      e instanceof RelayError &&
+      re.code === "DUPLICATE_TX" &&
+      re.priorTxHash === first.txHash
+    );
   });
 });

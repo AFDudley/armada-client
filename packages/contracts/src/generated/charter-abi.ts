@@ -31,8 +31,14 @@ export const PoolSol_UNSHIELD_TOPIC0: `0x${string}` =
   "0xd93cf895c7d5b2cd7dc7a098b678b3089f37d91f48d9b83a0800a91cbdf05284";
 /** `merkleRoot()` */
 export const PoolSol_MERKLE_ROOT_SELECTOR: `0x${string}` = "0x2eb4a7ab";
+/** `nextLeafIndex()` */
+export const PoolSol_NEXT_LEAF_INDEX_SELECTOR: `0x${string}` = "0x0be4f422";
+/** `nullifiers(uint256,bytes32)` */
+export const PoolSol_NULLIFIERS_SELECTOR: `0x${string}` = "0xf19ea903";
 /** `preimageOf(bytes32)` */
 export const PoolSol_PREIMAGE_OF_SELECTOR: `0x${string}` = "0xaea84375";
+/** `rootHistory(uint256,bytes32)` */
+export const PoolSol_ROOT_HISTORY_SELECTOR: `0x${string}` = "0xc718dbda";
 /** `setFeeRatio(uint128,uint128)` */
 export const PoolSol_SET_FEE_RATIO_SELECTOR: `0x${string}` = "0xb8ae3022";
 /** `shield(((bytes32,(uint8,address,uint256),uint120),(bytes32[3],bytes32))[],address)` */
@@ -44,7 +50,7 @@ export const PoolSol_TRANSACT_OWNED_SELECTOR: `0x${string}` = "0x4b5d810b";
 /** `treeNumber()` */
 export const PoolSol_TREE_NUMBER_SELECTOR: `0x${string}` = "0x66503315";
 
-// Generated from `packages/contracts/abi/HubCustodian.json`.
+// Generated from `packages/contracts/abi/HubCustodianSol.json`.
 /** `Executed(uint256,address,uint256,bytes)` */
 export const HubCustodian_EXECUTED_TOPIC0: `0x${string}` =
   "0x1f920dbda597d7bf95035464170fa58d0a4b57f13a1c315ace6793b9f63688b8";
@@ -72,36 +78,45 @@ export const HubCustodian_ROTATE_GROUP_KEY_SELECTOR: `0x${string}` =
   "0xef23921e";
 
 // Generated from `packages/contracts/abi/ArmadaNitroAdjudicator.json`.
-/** `AllocationUpdated(bytes32,uint256)` */
+/** `AllocationUpdated(bytes32,address,uint256,uint256)` */
 export const ArmadaNitroAdjudicator_ALLOCATION_UPDATED_TOPIC0: `0x${string}` =
-  "0x1b69ea2dea10ea4797ead7692e719200c9c52cba6fb5dfc8dd9d5306a8f3fe18";
-/** `ChallengeCleared(bytes32,uint256)` */
+  "0x0e704ff99caf8149a27bcf6efefe38c2d476854d60a730de564066947ebc9b99";
+/** `ChallengeCleared(bytes32,uint48)` */
 export const ArmadaNitroAdjudicator_CHALLENGE_CLEARED_TOPIC0: `0x${string}` =
-  "0x2ff6470ce30fcc0614d5df9c8e95c4eba98f897746ff8eecf708eec7b1050902";
-/** `ChallengeRegistered(bytes32,uint256,uint256,address)` */
+  "0x07da0a0674fb921e484018c8b81d80e292745e5d8ed134b580c8b9c631c5e9e0";
+/** `ChallengeRegistered(bytes32,uint256,(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
 export const ArmadaNitroAdjudicator_CHALLENGE_REGISTERED_TOPIC0: `0x${string}` =
-  "0x60caf6d042cb22328bf5b4007125a62fa28c89277301002cfcdbe3c239c8b836";
+  "0x94bcf4c9719d5376c14d0d259d0f356d50a8e7e6582e96cbf5bc3f59e417a1c2";
+/** `Checkpointed(bytes32,uint48)` */
+export const ArmadaNitroAdjudicator_CHECKPOINTED_TOPIC0: `0x${string}` =
+  "0xf3f2d5574c50e581f1a2371fac7dee87f7c6d599a496765fbfa2547ce7fd5f1a";
 /** `Concluded(bytes32,uint256)` */
 export const ArmadaNitroAdjudicator_CONCLUDED_TOPIC0: `0x${string}` =
   "0xa705f9e41253d7daeb0b590786ffd8279e336e33148463ca6cac1852ff6cf578";
 /** `Deposited(bytes32,address,uint256)` */
 export const ArmadaNitroAdjudicator_DEPOSITED_TOPIC0: `0x${string}` =
   "0x87d4c0b5e30d6808bc8a94ba1c4d839b29d664151551a31753387ee9ef48429b";
-/** `challenge((address[],uint256,uint256),uint256,(bytes,bytes,uint256,bool)[],(uint8,bytes32,bytes32,bytes)[],(uint8,bytes32,bytes32,bytes))` */
+/** `Reclaimed(bytes32)` */
+export const ArmadaNitroAdjudicator_RECLAIMED_TOPIC0: `0x${string}` =
+  "0xbe9e485e7f7ace1eaf2897ca5483cdb8bf05d65d8b660c18070acc7596529446";
+/** `challenge((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]),(uint8,bytes32,bytes32,bytes))` */
 export const ArmadaNitroAdjudicator_CHALLENGE_SELECTOR: `0x${string}` =
-  "0xf64abe72";
-/** `checkpoint((address[],uint256,uint256),uint256,(bytes,bytes,uint256,bool)[],(uint8,bytes32,bytes32,bytes)[])` */
+  "0x736875ee";
+/** `checkpoint((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
 export const ArmadaNitroAdjudicator_CHECKPOINT_SELECTOR: `0x${string}` =
-  "0x87f2fb53";
-/** `conclude((address[],uint256,uint256),(bytes,bytes,uint256,bool),(uint8,bytes32,bytes32,bytes)[])` */
+  "0xbd6a7d2e";
+/** `conclude((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
 export const ArmadaNitroAdjudicator_CONCLUDE_SELECTOR: `0x${string}` =
-  "0x33c006b0";
+  "0x803a40ac";
 /** `depositBinding(bytes32,uint256)` */
 export const ArmadaNitroAdjudicator_DEPOSIT_BINDING_SELECTOR: `0x${string}` =
   "0x8955dbd7";
-/** `depositFromNote(bytes32,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
+/** `depositFromNote(bytes32,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
 export const ArmadaNitroAdjudicator_DEPOSIT_FROM_NOTE_SELECTOR: `0x${string}` =
-  "0x10a87540";
+  "0x769a57f7";
+/** `getChannelId((address[],uint64,address,uint48))` */
+export const ArmadaNitroAdjudicator_GET_CHANNEL_ID_SELECTOR: `0x${string}` =
+  "0x7b66a543";
 /** `heldValue(address,bytes32)` */
 export const ArmadaNitroAdjudicator_HELD_VALUE_SELECTOR: `0x${string}` =
   "0xcef3211f";
@@ -110,6 +125,17 @@ export const ArmadaNitroAdjudicator_IS_ASSET_SELECTOR: `0x${string}` =
   "0xc87fa42a";
 /** `pool()` */
 export const ArmadaNitroAdjudicator_POOL_SELECTOR: `0x${string}` = "0x16f0115b";
-/** `transfer(address,bytes32,bytes32,bytes32,(address,bytes,(bytes32,uint256,uint8,bytes)[]),(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
+/** `reclaim((bytes32,(address[],uint64,address,uint48),((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),bytes,uint256,uint256,bytes32,bytes,uint256),bytes,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
+export const ArmadaNitroAdjudicator_RECLAIM_SELECTOR: `0x${string}` =
+  "0x497e0842";
+/** `stateIsSupported((address[],uint64,address,uint48),bytes32,(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
+export const ArmadaNitroAdjudicator_STATE_IS_SUPPORTED_SELECTOR: `0x${string}` =
+  "0xf94aba1c";
+/** `transfer(uint256,bytes32,bytes,bytes32,uint256[],uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
 export const ArmadaNitroAdjudicator_TRANSFER_SELECTOR: `0x${string}` =
-  "0xdabf89f9";
+  "0xa38d4332";
+
+// Generated from `packages/contracts/abi/ConsensusAppSol.json`.
+/** `stateIsSupported((address[],uint64,address,uint48),(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),uint256)[],(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),uint256))` */
+export const ConsensusAppSol_STATE_IS_SUPPORTED_SELECTOR: `0x${string}` =
+  "0x9936d812";

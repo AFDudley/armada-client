@@ -46,7 +46,7 @@ import {
 
 // Ground-truth values come from `cast` (Foundry), not from running this code.
 // e.g. `cast keccak $(cast abi-encode "f(bytes32,uint256)" <id> <held>)`
-// and `cast sig "depositFromNote(bytes32,uint256,struct Transaction[])"`.
+// and `cast sig "depositFromNote(bytes32,uint256,uint256,struct Transaction[])"`.
 
 function makeTx() {
   const proof = [
@@ -97,7 +97,7 @@ describe("contracts", () => {
   });
 
   it("DEPOSIT_FROM_NOTE_SELECTOR matches cast sig", () => {
-    assert.equal(DEPOSIT_FROM_NOTE_SELECTOR, "0x10a87540");
+    assert.equal(DEPOSIT_FROM_NOTE_SELECTOR, "0x769a57f7");
   });
 
   it("TRANSACT_SELECTOR is a 4-byte hex selector", () => {
@@ -133,6 +133,7 @@ describe("contracts", () => {
     const dfnCalldata = encodeDepositFromNote(
       "0x0000000000000000000000000000000000000000000000000000000000000001",
       0n,
+      1n,
       transaction,
     );
     const transactCalldata = depositFromNoteToTransact(dfnCalldata);

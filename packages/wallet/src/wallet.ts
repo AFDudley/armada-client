@@ -1,5 +1,5 @@
 import { mkdir as fsMkdir } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import type { ClientConfig } from "../../config/dist/index.js";
@@ -74,9 +74,12 @@ class DefaultPort implements ShieldedSdkPort {
     // (AC-002's unmodified boundary) — zero until that submodule is
     // vendored, never a guessed non-zero value.
     this.address = ZERO_BYTES32;
-    this.artifacts = new VerifiedArtifactSource({ fetch: async () => new Uint8Array(0) }, {
-      circuits: {},
-    });
+    this.artifacts = new VerifiedArtifactSource(
+      { fetch: async () => new Uint8Array(0) },
+      {
+        circuits: {},
+      },
+    );
   }
 
   async sync(): Promise<void> {
@@ -92,7 +95,7 @@ class DefaultPort implements ShieldedSdkPort {
     return this.syncedNotes;
   }
 
-  async shield(signer: Signer, amount: bigint): Promise<Addr> {
+  async shield(_signer: Signer, _amount: bigint): Promise<Addr> {
     // The real shield-in note commitment is `@armada/sdk`'s own Poseidon
     // commitment over (npk, token, value) — the same unvendored boundary
     // `sync` defers to.
@@ -109,7 +112,11 @@ class DefaultPort implements ShieldedSdkPort {
     const spendable = this.syncedNotes.find((n) => n.spendable);
     const notesSpent: NoteRef[] = spendable ? [spendable] : [];
     const nullifier = spendable?.nullifier ?? ZERO_BYTES32;
-    const transaction = buildUnshieldTransactionStruct(p, nullifier, this.config.armada.usdc);
+    const transaction = buildUnshieldTransactionStruct(
+      p,
+      nullifier,
+      this.config.armada.usdc,
+    );
     return { transaction, notesSpent };
   }
 
@@ -126,9 +133,15 @@ class DefaultPort implements ShieldedSdkPort {
  * (AC-002), not yet vendored into this workspace.
  */
 function buildUnshieldTransactionStruct(
-  p: { amount: bigint; recipient: Addr; adaptContract: Addr; adaptParams: Addr; fee: bigint },
+  p: {
+    amount: bigint;
+    recipient: Addr;
+    adaptContract: Addr;
+    adaptParams: Addr;
+    fee: bigint;
+  },
   nullifier: Addr,
-  usdc: Addr
+  usdc: Addr,
 ): unknown {
   return {
     proof: {
@@ -165,7 +178,12 @@ export class ClientWalletImpl implements ClientWallet {
   private readonly store: FileReservationStore;
   private readonly roleDir: string;
 
-  constructor(config: ClientConfig, port: ShieldedSdkPort, store: FileReservationStore, roleDir: string) {
+  constructor(
+    config: ClientConfig,
+    port: ShieldedSdkPort,
+    store: FileReservationStore,
+    roleDir: string,
+  ) {
     this.config = config;
     this.port = port;
     this.store = store;
@@ -176,7 +194,9 @@ export class ClientWalletImpl implements ClientWallet {
   async sync(): Promise<void> {
     await this.port.sync();
     const notes = await this.port.notes();
-    const spent = new Set(notes.filter((n) => !n.spendable).map((n) => n.nullifier));
+    const spent = new Set(
+      notes.filter((n) => !n.spendable).map((n) => n.nullifier),
+    );
     if (spent.size > 0) {
       await this.store.releaseSpent(spent);
     }
@@ -223,7 +243,21 @@ export class ClientWalletImpl implements ClientWallet {
     const callId = randomUUID();
     const nullifiers = result.notesSpent.map((n) => n.nullifier);
     await this.store.put(callId, nullifiers);
-    const data = encodeDepositFromNote(p.channelId, p.expectedHeld, result.transaction);
+    // `depositRandom` is the real Charter `AdjudicatorSol.depositFromNote`
+    // third parameter (`ownedNpk(depositRandom)` must match the deposit
+    // note's real `npk`, see `packages/contracts/abi/SOURCE.json`): fresh,
+    // honest randomness per call, exactly like `callId` above. Deriving
+    // the note's OWN `npk` from this same value is `@armada/sdk`'s
+    // not-yet-vendored boundary (this class's own doc comment above) —
+    // this port cannot make that binding real any earlier than it
+    // already fails to for `publicOutputs`.
+    const depositRandom = BigInt("0x" + randomBytes(32).toString("hex"));
+    const data = encodeDepositFromNote(
+      p.channelId,
+      p.expectedHeld,
+      depositRandom,
+      result.transaction,
+    );
     return {
       to: adaptContract,
       data,
@@ -232,7 +266,11 @@ export class ClientWalletImpl implements ClientWallet {
     };
   }
 
-  async unshieldToCleanAddress(p: { amount: bigint; cleanAddress: Addr; fee?: bigint }): Promise<BuildUnshieldResult> {
+  async unshieldToCleanAddress(p: {
+    amount: bigint;
+    cleanAddress: Addr;
+    fee?: bigint;
+  }): Promise<BuildUnshieldResult> {
     return this.port.buildUnshield({
       amount: p.amount,
       recipient: p.cleanAddress,
@@ -242,7 +280,9 @@ export class ClientWalletImpl implements ClientWallet {
     });
   }
 
-  async gaslessShieldReturn(p: GaslessShieldReturnParams): Promise<GaslessShieldReturnResult> {
+  async gaslessShieldReturn(
+    p: GaslessShieldReturnParams,
+  ): Promise<GaslessShieldReturnResult> {
     const owner = (await p.signer.getAddress()) as Addr;
 
     const intent: ShieldIntentV1 = {
@@ -254,7 +294,12 @@ export class ClientWalletImpl implements ClientWallet {
       deadline: p.deadline,
     };
     const intentSignature = (await p.signer.signTypedData(
-      { name: ARMADA_GASLESS_SHIELD_DOMAIN_NAME, version: ARMADA_GASLESS_SHIELD_DOMAIN_VERSION, chainId: p.chainId, verifyingContract: p.pool },
+      {
+        name: ARMADA_GASLESS_SHIELD_DOMAIN_NAME,
+        version: ARMADA_GASLESS_SHIELD_DOMAIN_VERSION,
+        chainId: p.chainId,
+        verifyingContract: p.pool,
+      },
       SHIELD_INTENT_EIP712_TYPES,
       intent,
     )) as Addr;
@@ -268,16 +313,32 @@ export class ClientWalletImpl implements ClientWallet {
     };
     const permitTokenAddress = this.config.armada.usdc;
     const permitSignature = (await p.signer.signTypedData(
-      { name: p.permitTokenName, version: p.permitTokenVersion, chainId: p.chainId, verifyingContract: permitTokenAddress },
+      {
+        name: p.permitTokenName,
+        version: p.permitTokenVersion,
+        chainId: p.chainId,
+        verifyingContract: permitTokenAddress,
+      },
       PERMIT_EIP712_TYPES,
       permit,
     )) as Addr;
 
     return {
       to: p.pool,
-      data: encodeGaslessShield(intent, intentSignature, permit, permitSignature),
+      data: encodeGaslessShield(
+        intent,
+        intentSignature,
+        permit,
+        permitSignature,
+      ),
       shieldIntentDigest: shieldIntentDigest(p.chainId, p.pool, intent),
-      permitDigest: permitDigest(p.permitTokenName, p.permitTokenVersion, p.chainId, permitTokenAddress, permit),
+      permitDigest: permitDigest(
+        p.permitTokenName,
+        p.permitTokenVersion,
+        p.chainId,
+        permitTokenAddress,
+        permit,
+      ),
     };
   }
 

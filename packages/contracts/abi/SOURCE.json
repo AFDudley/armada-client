@@ -1,5 +1,47 @@
 {
-  "repo": "AFDudley/armada-laconic-mono",
-  "commit": "512ab7b70dea2b303c17c5d04ca98756cdd8ddf2",
-  "note": "ArmadaNitroAdjudicator.json and PoolSol.json are the real Charter-emitted `AdjudicatorSol`/`PoolSol` (armada-sol/out/{AdjudicatorSol,PoolSol}.sol at this commit), compiled directly via `solc 0.8.31 --abi --via-ir --optimize --optimize-runs 200` — `--evm-version shanghai` for AdjudicatorSol, `--evm-version osaka` for PoolSol. HubCustodian.artifact.json/FROSTExternal.artifact.json keep their own separate provenance (see abi/CLAUDE.md) — this single-repo `scripts/sync-abis.mjs` copier only ever covers the armada-nitro-shaped ArmadaNitroAdjudicator artifact, never HubCustodian."
+  "note": "ArmadaNitroAdjudicator.json, HubCustodianSol.json, PoolSol.json, and ConsensusAppSol.json are the four real Wave-2 Charter-emitted Solidity contracts from `AFDudley/armada-laconic-mono` (full Nitro parity per labbook `2026-12-09-charter-full-dsl-and-nitro-scope.md` Ruling 2), each compiled directly from its own worktree's flattened `armada-sol/out/<Name>.sol` via `solc 0.8.31 --via-ir --optimize --optimize-runs 200 --evm-version shanghai --abi`. `HubCustodian.artifact.json`/`FROSTExternal.artifact.json` keep their own separate provenance (see abi/CLAUDE.md) — this file only covers the four plain-ABI JSONs below.",
+  "solc_version": "0.8.31+commit.fd3a2265.Linux.g++",
+  "solc_flags": "--via-ir --optimize --optimize-runs 200 --evm-version shanghai --abi",
+  "contracts": {
+    "ArmadaNitroAdjudicator.json": {
+      "charter_contract": "AdjudicatorSol",
+      "repo": "AFDudley/armada-laconic-mono",
+      "commit": "dd70133597f7c4644e4a556391ce7fab74a830c2",
+      "worktree": ".worktrees/w2-adjudicator-machine-and-statements",
+      "charter_source_path": "armada-sol/out/AdjudicatorSol.sol",
+      "charter_source_sha256": "3bc88a7d4141fdfc6ad1fc77d9f1263fe99b287ca56346db67e78d0d39d8b620",
+      "abi_sha256": "4f5428893fec8cbbd1688b63b23c61aae571497ea8fc172967d573a14d7b9efb",
+      "note": "Full-Nitro parity: channelNonce, multi-asset SingleAssetExit[] + assetIndex, appDefinition + IForceMoveApp, respond(...), ForceMove proof++[candidate] with SignedVariablePart/RecoveredVariablePart.signedBy bitmask, the real \"forceMove\" string-literal challenger domain separation (preferred over the sibling w2-adjudicatorsol-full-charter worktree's FORCE_MOVE_TAG constant form, which predates this literal update), held>0 incremental top-ups, Guarantee/reclaim, AllocationType.SHIELD=3."
+    },
+    "HubCustodianSol.json": {
+      "charter_contract": "HubCustodianSol",
+      "repo": "AFDudley/armada-laconic-mono",
+      "commit": "67d4732fac62c3dc3219df58728691ecb7dfb591",
+      "worktree": ".worktrees/w2-hubcustodian-full-charter",
+      "charter_source_path": "armada-sol/out/HubCustodianSol.sol",
+      "charter_source_sha256": "33000ba14e6f0317580137613eb4a14bb6b1bb545b90a71dc1caa0b15c1cb600",
+      "abi_sha256": "d974b62f01484531af2adaf1a4c02c0c957180618cd408809752da5ed6cd52b9",
+      "note": "FROST-only authorization (zero delegate ECDSA, zero revocationDelay) per labbook Ruling 4. ABI-identical to the prior HubCustodian.json this file replaces (same abi_sha256); renamed only, to match the Sol-suffixed naming of the other three Wave-2 Charter ABIs."
+    },
+    "PoolSol.json": {
+      "charter_contract": "PoolSol",
+      "repo": "AFDudley/armada-laconic-mono",
+      "commit": "bc547cbcb2d38f536f897ea94f72d9e13cfb5025",
+      "worktree": ".worktrees/w2-poolsol-full-charter",
+      "charter_source_path": "armada-sol/out/PoolSol.sol",
+      "charter_source_sha256": "efd9336236c4e45ab03349b714fe7a637bc5d295d04f33f85af22758cdfa1760",
+      "abi_sha256": "9a1f778a36abcf381d1fb051ec9b4aabd823ed34ab1f968de904552797ea6a31",
+      "note": "Shielded shield-fee notes, explicit revert on UnshieldType.redirect (deferred per Ruling 3), N+M+3 TransactOwned public signals."
+    },
+    "ConsensusAppSol.json": {
+      "charter_contract": "ConsensusAppSol",
+      "repo": "AFDudley/armada-laconic-mono",
+      "commit": "16ecadc9b4fbd797744a9e357cc3e22403cb97b3",
+      "worktree": ".worktrees/w2-consensusapp-full-charter",
+      "charter_source_path": "armada-sol/out/ConsensusAppSol.sol",
+      "charter_source_sha256": "edd7418c372760e238e8a3f514131375316aa76afbe273d6067ef2684ba94756",
+      "abi_sha256": "47b18c65f0d59b0dbe22ebe54fd50bd04815db32a4eff4b342709d31d3f07d17",
+      "note": "New in Wave 3: IForceMoveApp.stateIsSupported implementation `AdjudicatorSol`'s appDefinition references, bound to ArmadaLean.Nitro.ConsensusApp."
+    }
+  }
 }

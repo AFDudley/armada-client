@@ -10,7 +10,7 @@
 // "zero hand-transcribed selectors or layouts") — that generated module is
 // itself a plain string-literal export with no `node:*` import, so pulling
 // it in here does not reintroduce the `node:fs` dependency this module
-// exists to avoid: `./abi.ts` loads `abi/HubCustodian.json` via `node:fs`
+// exists to avoid: `./abi.ts` loads `abi/HubCustodianSol.json` via `node:fs`
 // at RUNTIME, which is the dependency avoided; the generator reads that
 // same JSON file at BUILD time instead. The `Interface` below is built
 // from an inline, hand-written ABI fragment list — selectors computed from
@@ -63,7 +63,7 @@ export interface HubCustodianGroupSignature {
 }
 
 // Inline ABI fragments — hand-written from `HubCustodian.sol`'s real
-// public interface, never loaded from `abi/HubCustodian.json` (that read
+// public interface, never loaded from `abi/HubCustodianSol.json` (that read
 // goes through `node:fs`). `contracts.test.ts` verifies every selector
 // `Interface` derives from these fragments against the pinned constants
 // above and the real compiled `HubCustodian.artifact.json` ABI.
