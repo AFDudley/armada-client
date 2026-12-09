@@ -4,16 +4,18 @@
 // so this module can be imported directly into a Metro/Hermes bundle
 // (apps/consumer/src/spend-requests.ts) without pulling in `node:fs`.
 //
-// Every selector below is a PINNED ground-truth constant (`cast sig`
-// against the real compiled bytecode — see
-// `packages/contracts/test/contracts.test.ts`'s anvil-backed parity test
-// and `crates/armada-crypto/src/hub_custodian.rs`'s own `mod abi` and
-// `#[cfg(test)]` vectors), never re-derived at runtime from a JSON ABI
-// file: `./abi.ts` loads `abi/HubCustodian.json` via `node:fs`, which is
-// exactly the dependency this module exists to avoid. The `Interface`
-// below is instead built from an inline, hand-written ABI fragment list —
-// selectors computed from it are verified against the pinned constants in
-// `contracts.test.ts`, so the two can never silently drift apart.
+// `HUB_CUSTODIAN_EXECUTE_SELECTOR`/`HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR`/
+// `HUB_CUSTODIAN_OPERATION_HASH_SELECTOR` are re-exported, unmodified, from
+// `./generated/charter-abi.ts` (`scripts/sync-charter-abi.mjs`, Ruling 2:
+// "zero hand-transcribed selectors or layouts") — that generated module is
+// itself a plain string-literal export with no `node:*` import, so pulling
+// it in here does not reintroduce the `node:fs` dependency this module
+// exists to avoid: `./abi.ts` loads `abi/HubCustodian.json` via `node:fs`
+// at RUNTIME, which is the dependency avoided; the generator reads that
+// same JSON file at BUILD time instead. The `Interface` below is built
+// from an inline, hand-written ABI fragment list — selectors computed from
+// it are verified against the generated constants in `contracts.test.ts`,
+// so the two can never silently drift apart.
 //
 // `hubCustodianOperationHash` duplicates `encodeDepositBinding`'s sibling
 // formula, `./encoders.ts`'s `depositBinding` — intentionally: that file
@@ -24,6 +26,11 @@
 // modules now have genuinely different Hermes-safety constraints.
 
 import { AbiCoder, Interface, keccak256, toUtf8Bytes } from "ethers";
+import {
+  HubCustodian_EXECUTE_SELECTOR,
+  HubCustodian_ROTATE_GROUP_KEY_SELECTOR,
+  HubCustodian_OPERATION_HASH_SELECTOR,
+} from "./generated/charter-abi.js";
 
 /**
  * `keccak256("HubCustodian.Operation(uint256 chainId,address custodian,uint256 nonce,address target,uint256 value,bytes32 dataHash)")`
@@ -32,16 +39,19 @@ import { AbiCoder, Interface, keccak256, toUtf8Bytes } from "ethers";
  */
 export const HUB_CUSTODIAN_OPERATION_TYPEHASH: `0x${string}` = keccak256(
   toUtf8Bytes(
-    "HubCustodian.Operation(uint256 chainId,address custodian,uint256 nonce,address target,uint256 value,bytes32 dataHash)"
-  )
+    "HubCustodian.Operation(uint256 chainId,address custodian,uint256 nonce,address target,uint256 value,bytes32 dataHash)",
+  ),
 ) as `0x${string}`;
 
-/** `execute(address,uint256,bytes,(uint256,uint256,uint256))` — `cast sig` ground truth. */
-export const HUB_CUSTODIAN_EXECUTE_SELECTOR: `0x${string}` = "0x661402fa";
-/** `rotateGroupKey(uint256,uint256)` — `cast sig` ground truth. */
-export const HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR: `0x${string}` = "0xef23921e";
-/** `operationHash(uint256,address,uint256,bytes)` — `cast sig` ground truth. */
-export const HUB_CUSTODIAN_OPERATION_HASH_SELECTOR: `0x${string}` = "0xc03a59f5";
+/** `execute(address,uint256,bytes,(uint256,uint256,uint256))` — generated from the compiled ABI (`scripts/sync-charter-abi.mjs`). */
+export const HUB_CUSTODIAN_EXECUTE_SELECTOR: `0x${string}` =
+  HubCustodian_EXECUTE_SELECTOR;
+/** `rotateGroupKey(uint256,uint256)` — generated from the compiled ABI. */
+export const HUB_CUSTODIAN_ROTATE_GROUP_KEY_SELECTOR: `0x${string}` =
+  HubCustodian_ROTATE_GROUP_KEY_SELECTOR;
+/** `operationHash(uint256,address,uint256,bytes)` — generated from the compiled ABI. */
+export const HUB_CUSTODIAN_OPERATION_HASH_SELECTOR: `0x${string}` =
+  HubCustodian_OPERATION_HASH_SELECTOR;
 /** EIP-1271 `isValidSignature` magic return value. */
 export const EIP1271_MAGIC_VALUE: `0x${string}` = "0x1626ba7e";
 
@@ -83,12 +93,28 @@ export function hubCustodianOperationHash(
   nonce: bigint,
   target: `0x${string}`,
   value: bigint,
-  data: `0x${string}`
+  data: `0x${string}`,
 ): `0x${string}` {
   const dataHash = keccak256(data);
   const encoded = ABI_CODER.encode(
-    ["bytes32", "uint256", "address", "uint256", "address", "uint256", "bytes32"],
-    [HUB_CUSTODIAN_OPERATION_TYPEHASH, chainId, custodian, nonce, target, value, dataHash]
+    [
+      "bytes32",
+      "uint256",
+      "address",
+      "uint256",
+      "address",
+      "uint256",
+      "bytes32",
+    ],
+    [
+      HUB_CUSTODIAN_OPERATION_TYPEHASH,
+      chainId,
+      custodian,
+      nonce,
+      target,
+      value,
+      dataHash,
+    ],
   );
   return keccak256(encoded) as `0x${string}`;
 }
@@ -98,7 +124,7 @@ export function encodeHubCustodianExecute(
   target: `0x${string}`,
   value: bigint,
   data: `0x${string}`,
-  signature: HubCustodianGroupSignature
+  signature: HubCustodianGroupSignature,
 ): `0x${string}` {
   return HUB_CUSTODIAN_IFACE.encodeFunctionData("execute", [
     target,
@@ -126,13 +152,25 @@ export function decodeHubCustodianExecute(calldata: `0x${string}`): {
 }
 
 /** Calldata for `rotateGroupKey(newGroupKeyX, newGroupKeyY)` — `0xef23921e`. */
-export function encodeRotateGroupKey(newGroupKeyX: bigint, newGroupKeyY: bigint): `0x${string}` {
-  return HUB_CUSTODIAN_IFACE.encodeFunctionData("rotateGroupKey", [newGroupKeyX, newGroupKeyY]) as `0x${string}`;
+export function encodeRotateGroupKey(
+  newGroupKeyX: bigint,
+  newGroupKeyY: bigint,
+): `0x${string}` {
+  return HUB_CUSTODIAN_IFACE.encodeFunctionData("rotateGroupKey", [
+    newGroupKeyX,
+    newGroupKeyY,
+  ]) as `0x${string}`;
 }
 
 /** Calldata for `isValidSignature(hash, signature)` — `0x1626ba7e`. */
-export function encodeIsValidSignature(hash: `0x${string}`, signature: `0x${string}`): `0x${string}` {
-  return HUB_CUSTODIAN_IFACE.encodeFunctionData("isValidSignature", [hash, signature]) as `0x${string}`;
+export function encodeIsValidSignature(
+  hash: `0x${string}`,
+  signature: `0x${string}`,
+): `0x${string}` {
+  return HUB_CUSTODIAN_IFACE.encodeFunctionData("isValidSignature", [
+    hash,
+    signature,
+  ]) as `0x${string}`;
 }
 
 /**
@@ -142,7 +180,13 @@ export function encodeIsValidSignature(hash: `0x${string}`, signature: `0x${stri
  * import `./abi.ts`/`./encoders.ts` (both reach `node:fs` through
  * `adjudicatorAbi`) can still compute the real binding hash.
  */
-export function encodeDepositBinding(channelId: `0x${string}`, expectedHeld: bigint): `0x${string}` {
-  const encoded = ABI_CODER.encode(["bytes32", "uint256"], [channelId, expectedHeld]);
+export function encodeDepositBinding(
+  channelId: `0x${string}`,
+  expectedHeld: bigint,
+): `0x${string}` {
+  const encoded = ABI_CODER.encode(
+    ["bytes32", "uint256"],
+    [channelId, expectedHeld],
+  );
   return keccak256(encoded) as `0x${string}`;
 }

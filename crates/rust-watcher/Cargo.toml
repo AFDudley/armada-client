@@ -1,0 +1,39 @@
+# Vendored from AFDudley/rust-watcher @ db98be5 (`.worktrees/feat-charter-
+# adjudicator-parity`), see CLAUDE.md for full provenance. `crates/daemon`'s
+# `watcher.rs` wires this crate's `WatcherEngine` + `JsonRpcBlockSource` +
+# `SqliteWatcherStore` in as the authoritative chain/event watcher engine
+# (header sync, reorg-cursor, MPT receipt-trie proof verification); this
+# workspace's own Armada-specific event decoding stays in `crates/daemon`,
+# plugged in via this crate's protocol-agnostic `ContractWatcher` seam.
+#
+# Dependency versions are relaxed from upstream's exact `=x.y.z` pins (that
+# repo's own offline Nix gate vendors a precise `Cargo.lock`; this workspace
+# has no such constraint) down to match versions this workspace's own
+# `Cargo.lock` already resolves for `alloy-primitives`/`serde`/`serde_json`/
+# `sha2`/`hex`, and `rusqlite` to the `0.32` this workspace's `armada-daemon`
+# already depends on (upstream pinned `0.31`).
+[package]
+name = "rust-watcher"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Vendored from AFDudley/rust-watcher (see CLAUDE.md) — protocol-agnostic chain-watcher shell: BlockSource/ContractWatcher/WatcherStore over a real Ethereum JSON-RPC peer with MPT receipt-trie proof verification and SQLite persistence."
+
+[lib]
+name = "rust_watcher"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust-watcher"
+path = "src/bin/rust-watcher.rs"
+
+[dependencies]
+rust-watcher-core-model = { path = "../rust-watcher-core-model" }
+rusqlite = "0.32"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+alloy-primitives = "0.8.26"
+alloy-rlp = "0.3.17"
+alloy-trie = "0.7.9"

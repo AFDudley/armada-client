@@ -19,6 +19,7 @@
 
 pub mod backup;
 pub mod deposit_binding;
+pub mod generated;
 pub mod hub_custodian;
 pub mod kdf;
 pub mod metalex;

@@ -12,7 +12,7 @@
 //! opens its own short-lived `rusqlite::Connection` via `store::open` (now
 //! `pub(crate)`), exactly like `store.rs` itself.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -763,43 +763,36 @@ fn event_topic0(signature: &str) -> B256 {
     keccak256(signature.as_bytes())
 }
 
-/// Canonical ABI event signatures, reconstructed from the REAL compiled
-/// `PoolSol.json` ABI (`include_str!`ed below as `POOL_SOL_ABI`) via
-/// `pool_event_signature` — never hand-typed — mirroring
-/// `challenge_registered_topic0`'s own derivation against
-/// `ArmadaNitroAdjudicator.json`. This module's own `#[cfg(test)]` suite
-/// cross-checks every computed value against the exact bytes this
-/// refactor originally pinned as a hand-pasted `[u8; 32]` table.
-pub(crate) const POOL_SOL_ABI: &str = include_str!("../../../packages/contracts/abi/PoolSol.json");
-
+/// Generated, ABI-derived `keccak256` topic0 constants for every real
+/// Charter `PoolSol` event (`crates/armada-crypto/src/generated/
+/// charter_abi.rs::pool_sol`, produced by `scripts/sync-charter-abi.mjs`
+/// directly from the compiled `packages/contracts/abi/PoolSol.json` —
+/// Ruling 2: zero hand-transcribed selectors or layouts). This module's
+/// own `#[cfg(test)]` suite cross-checks every value below against the
+/// exact bytes this refactor originally pinned as a hand-pasted `[u8; 32]`
+/// table.
 pub fn shield_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Shield")));
-    *CELL
+    B256::new(armada_crypto::generated::charter_abi::pool_sol::SHIELD_TOPIC0)
 }
 pub fn transact_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Transact")));
-    *CELL
+    B256::new(armada_crypto::generated::charter_abi::pool_sol::TRANSACT_TOPIC0)
 }
 pub fn nullified_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Nullified")));
-    *CELL
+    B256::new(armada_crypto::generated::charter_abi::pool_sol::NULLIFIED_TOPIC0)
 }
 pub fn unshield_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("Unshield")));
-    *CELL
+    B256::new(armada_crypto::generated::charter_abi::pool_sol::UNSHIELD_TOPIC0)
 }
 /// `PoolSol.transactOwned`'s own event — a real Charter pool event this
 /// module now recognizes (see `PoolEventKind`'s own doc comment for the
 /// quick-sync wire-contract scoping note).
 pub fn transact_owned_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("TransactOwned")));
-    *CELL
+    B256::new(armada_crypto::generated::charter_abi::pool_sol::TRANSACT_OWNED_TOPIC0)
 }
 /// `PoolSol.PreimageRecorded`'s own event — see `transact_owned_topic0`'s
 /// own doc comment.
 pub fn preimage_recorded_topic0() -> B256 {
-    static CELL: LazyLock<B256> = LazyLock::new(|| event_topic0(&pool_event_signature("PreimageRecorded")));
-    *CELL
+    B256::new(armada_crypto::generated::charter_abi::pool_sol::PREIMAGE_RECORDED_TOPIC0)
 }
 
 pub(crate) const ARMADA_NITRO_ADJUDICATOR_ABI: &str = include_str!("../../../packages/contracts/abi/ArmadaNitroAdjudicator.json");
@@ -822,24 +815,6 @@ pub(crate) fn abi_canonical_type(input: &serde_json::Value) -> Result<String, St
         }
         None => Ok(ty.to_string()),
     }
-}
-
-/// Reconstructs `event_name`'s canonical event signature from the REAL
-/// compiled `PoolSol.json` ABI (`include_str!`ed above as `POOL_SOL_ABI`)
-/// — never hand-typed — mirroring `challenge_registered_event_signature`'s
-/// own derivation against `ArmadaNitroAdjudicator.json`.
-fn pool_event_signature(event_name: &str) -> String {
-    let abi: Vec<serde_json::Value> = serde_json::from_str(POOL_SOL_ABI).expect("PoolSol.json is valid JSON");
-    let event = abi
-        .iter()
-        .find(|e| {
-            e.get("type").and_then(serde_json::Value::as_str) == Some("event")
-                && e.get("name").and_then(serde_json::Value::as_str) == Some(event_name)
-        })
-        .unwrap_or_else(|| panic!("PoolSol.json defines a {event_name} event"));
-    let inputs = event.get("inputs").and_then(serde_json::Value::as_array).expect("event has 'inputs'");
-    let types: Vec<String> = inputs.iter().map(|i| abi_canonical_type(i).expect("well-formed ABI input")).collect();
-    format!("{event_name}({})", types.join(","))
 }
 
 /// Reconstructs `ChallengeRegistered`'s canonical event signature from the
@@ -1362,9 +1337,9 @@ struct PendingPoolRow {
     data_json: String,
 }
 
+#[derive(Clone)]
 struct PendingChallenge {
     block_number: u64,
-    log_index: u64,
     challenge_turn: u64,
 }
 
@@ -1393,392 +1368,346 @@ pub fn chain_sync_height(db_path: &Path, chain_id: u64) -> Result<u64, String> {
     read_synced_through_block(db_path, chain_id).map(|v| v.unwrap_or(0))
 }
 
-/// Walks `block_progress`'s locally stored canonical chain for `chain_id`,
-/// height descending (bounded by `MAX_REORG_WALK_BACK`), re-checking each
-/// stored row's hash against a FRESH real `eth_getBlockByNumber` at that
-/// same height, until one still matches — the common ancestor with the
-/// real chain after a reorg. `None` means every stored row mismatched
-/// within the bounded window (or there were none): the whole local chain
-/// for `chain_id` is discarded back to nothing.
-const MAX_REORG_WALK_BACK: i64 = 512;
+/// `rust_watcher`'s own `ContractWatcher` seam (see
+/// `crates/rust-watcher/CLAUDE.md`): Armada's `PoolSol`/`AdjudicatorSol`
+/// event decoding stays entirely in THIS module, reusing
+/// `decode_pool_log`/`decode_challenge_registered_turn` unchanged (Wave 2
+/// rebuilds `AdjudicatorSol`'s decoders, never this Wave-1 wiring) —
+/// `EvmPoller::poll_once` below decodes every newly-canonical block's
+/// events AFTER `rust_watcher::engine::WatcherEngine` has already
+/// header-synced, reorg-cursored, and MPT-proof-verified them (via
+/// `WatcherStore::list_events`), so this trait impl itself has nothing to
+/// do: rust-watcher's generic `StateEntry`/`ActionIntent` shape has no
+/// room for this module's own `pool_event`/`chain_sync`/
+/// `watchtower_response` wire contract or `core_model::step`'s stateful
+/// watchtower-checkpoint side effect.
+struct ArmadaContractWatcher;
 
-fn find_reorg_common_ancestor(client: &HubCustodianRpcClient, db_path: &Path, chain_id: u64) -> Result<Option<u64>, String> {
-    let conn = store::open(db_path).map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare("SELECT block_hash, block_number FROM block_progress WHERE chain_id = ?1 ORDER BY block_number DESC LIMIT ?2")
-        .map_err(|e| e.to_string())?;
-    let rows: Vec<(String, u64)> = stmt
-        .query_map(params![chain_id as i64, MAX_REORG_WALK_BACK], |r| {
-            let hash: String = r.get(0)?;
-            let number: i64 = r.get(1)?;
-            Ok((hash, number as u64))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+impl rust_watcher::ContractWatcher for ArmadaContractWatcher {
+    fn handle_event(&self, _event: &rust_watcher::IndexedEvent) -> rust_watcher::ContractWatcherOutput {
+        rust_watcher::ContractWatcherOutput::default()
+    }
+}
 
-    for (local_hash, number) in rows {
-        let onchain = client
-            .get_block_by_number(number)
-            .map_err(|e| format!("eth_getBlockByNumber({number}) during reorg walk-back: {e}"))?;
-        if let Some(hdr) = onchain {
-            if lower_b256(hdr.hash) == local_hash {
-                return Ok(Some(number));
-            }
+type Engine = rust_watcher::WatcherEngine<rust_watcher::rpc::JsonRpcBlockSource, ArmadaContractWatcher, rust_watcher::SqliteWatcherStore>;
+
+fn watcher_db_path(db_path: &Path, chain_id: u64) -> std::path::PathBuf {
+    let stem = db_path.file_stem().and_then(|s| s.to_str()).unwrap_or("armada-daemon");
+    let dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+    dir.join(format!("{stem}.rust-watcher.{chain_id}.sqlite3"))
+}
+
+fn log_from_indexed_event(event: &rust_watcher::IndexedEvent) -> Result<Log, String> {
+    Ok(Log {
+        address: Address::try_from(event.contract.as_slice()).map_err(|e| format!("indexed event contract: {e}"))?,
+        topics: vec![B256::try_from(event.topic0.as_slice()).map_err(|e| format!("indexed event topic0: {e}"))?],
+        data: event.data.clone(),
+        block_number: event.block_number,
+        block_hash: B256::from(event.block_hash.val),
+        transaction_hash: B256::try_from(event.tx_hash.as_slice()).map_err(|e| format!("indexed event tx_hash: {e}"))?,
+        log_index: event.log_index,
+    })
+}
+
+fn block_hash_hex(hash: &rust_watcher::BlockHash) -> String {
+    lower_b256(B256::from(hash.val))
+}
+
+/// One newly-canonical block this tick, already decoded into this
+/// module's own typed pool/challenge rows — collected BEFORE opening
+/// `db_path`'s write transaction (pure data, mirrors `persist_polled_chunk`'s
+/// own historical split between "decode" and "persist").
+struct AddedBlock {
+    hash_hex: String,
+    parent_hash_hex: String,
+    number: u64,
+    pool_rows: Vec<PendingPoolRow>,
+    challenges: Vec<PendingChallenge>,
+}
+
+/// The live chain watcher for one configured chain (the hub, or one
+/// `--client-chain`): owns a real `rust_watcher::engine::WatcherEngine`
+/// against its own dedicated SQLite store (`watcher_db_path`), persisted
+/// across every `poll_once` tick for this poller thread's whole lifetime —
+/// `rust_watcher::rpc::JsonRpcBlockSource`'s own in-memory live-reorg
+/// tracking and `rust_watcher_core_model::step`'s reorg-cursor both need a
+/// continuous source/store pair to mean anything, not a fresh one built
+/// per tick. Header sync, the reorg-cursor, and real Ethereum
+/// receipt-trie MPT proof verification are now ENTIRELY owned by
+/// `rust_watcher` (zero parallel duplicate watcher core in this crate);
+/// this struct's own `poll_once` only projects whatever
+/// `rust_watcher`-verified blocks became newly canonical (or got rolled
+/// back) into this module's `pool_event`/`indexed_event`/`chain_sync`/
+/// `watchtower_response` wire contract.
+pub struct EvmPoller {
+    engine: Engine,
+    cfg: PollerConfig,
+}
+
+impl EvmPoller {
+    /// Opens (or creates) this chain's dedicated rust-watcher SQLite store
+    /// and resumes `JsonRpcBlockSource` from its stored tip height —
+    /// re-delivering that EXACT height first (never height+1): the first
+    /// `index_block` this engine runs then compares a FRESH
+    /// `eth_getBlockByNumber` at that height against the stored chain's own
+    /// tip row via `rust_watcher_core_model::step`'s ancestor search, which
+    /// is what lets a chain that reorged while this process was down be
+    /// noticed and rolled back on the very first tick after restart —
+    /// the same claim the deleted `reconcile_reorg` existed for, now
+    /// entirely rust-watcher's own decision.
+    pub fn new(rpc_url: &str, db_path: &Path, cfg: PollerConfig) -> Result<Self, String> {
+        let watcher_db = watcher_db_path(db_path, cfg.chain_id);
+        let store = rust_watcher::SqliteWatcherStore::open(watcher_db).map_err(|e| e.to_string())?;
+        let start_block = {
+            use rust_watcher::WatcherStore;
+            store.load_chain().map_err(|e| e.to_string())?.first().map(|bp| bp.number).unwrap_or(cfg.deploy_block)
+        };
+
+        let mut watched = Vec::new();
+        if let Some(pool) = cfg.pool {
+            watched.push(rust_watcher::WatchedContract {
+                address: pool.as_slice().to_vec(),
+                kind: "pool".to_string(),
+                start_block,
+            });
         }
-    }
-    Ok(None)
-}
-
-/// Rolls `block_progress`/`chain_sync` for `chain_id` back to
-/// `rollback_to` (or discards them entirely when `None`) in ONE atomic
-/// transaction — cascading `pool_event`/`indexed_event`/
-/// `watchtower_response` via their `ON DELETE CASCADE` foreign keys
-/// (AC-007).
-fn rollback_chain_progress(db_path: &Path, chain_id: u64, rollback_to: Option<u64>) -> Result<(), String> {
-    let mut conn = store::open(db_path).map_err(|e| e.to_string())?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-    match rollback_to {
-        Some(height) => {
-            tx.execute(
-                "DELETE FROM block_progress WHERE chain_id = ?1 AND block_number > ?2",
-                params![chain_id as i64, height as i64],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.execute(
-                "INSERT INTO chain_sync (chain_id, synced_through_block) VALUES (?1, ?2) \
-                 ON CONFLICT(chain_id) DO UPDATE SET synced_through_block = excluded.synced_through_block",
-                params![chain_id as i64, height as i64],
-            )
-            .map_err(|e| e.to_string())?;
+        if let Some(adjudicator) = cfg.adjudicator {
+            watched.push(rust_watcher::WatchedContract {
+                address: adjudicator.as_slice().to_vec(),
+                kind: "adjudicator".to_string(),
+                start_block,
+            });
         }
-        None => {
-            tx.execute("DELETE FROM block_progress WHERE chain_id = ?1", params![chain_id as i64])
-                .map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM chain_sync WHERE chain_id = ?1", params![chain_id as i64])
-                .map_err(|e| e.to_string())?;
+        if watched.is_empty() {
+            return Err("EvmPoller::new: neither --pool nor --adjudicator configured".to_string());
         }
-    }
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(())
-}
 
-/// Reconciles this chain's stored `block_progress` tip against the REAL
-/// chain BEFORE any chunk work runs this tick — the one place a reorg is
-/// detected (AC-007), covering both shapes a reorg can take: the real
-/// chain now has a DIFFERENT block at the tip's height (still `>=` our
-/// recorded height), and the real chain is now SHORTER than our recorded
-/// tip height entirely (which `poll_evm_once`'s own
-/// `head < from_block` early-return would otherwise never even see, since
-/// that check only ever looks at whether there is NEW work, never
-/// whether already-recorded work is still canonical). Returns `true` when
-/// a rollback happened — the caller stops this tick and lets the next
-/// scheduled one re-poll from the corrected `chain_sync` height.
-fn reconcile_reorg(client: &HubCustodianRpcClient, db_path: &Path, chain_id: u64) -> Result<bool, String> {
-    let conn = store::open(db_path).map_err(|e| e.to_string())?;
-    let tip: Option<(String, i64)> = conn
-        .query_row(
-            "SELECT block_hash, block_number FROM block_progress WHERE chain_id = ?1 ORDER BY block_number DESC LIMIT 1",
-            params![chain_id as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    drop(conn);
-
-    let Some((tip_hash, tip_number)) = tip else {
-        return Ok(false);
-    };
-    let tip_number = tip_number as u64;
-    let onchain = client
-        .get_block_by_number(tip_number)
-        .map_err(|e| format!("eth_getBlockByNumber({tip_number}): {e}"))?;
-    let still_canonical = matches!(&onchain, Some(hdr) if lower_b256(hdr.hash) == tip_hash);
-    if still_canonical {
-        return Ok(false);
+        let source = rust_watcher::rpc::JsonRpcBlockSource::connect_multi_contract(rpc_url, MAX_LOG_CHUNK_BLOCKS, watched)
+            .map_err(|e| format!("{e:?}"))?;
+        let engine = rust_watcher::WatcherEngine::new(source, ArmadaContractWatcher, store);
+        Ok(Self { engine, cfg })
     }
 
-    let rollback_to = find_reorg_common_ancestor(client, db_path, chain_id)?;
-    rollback_chain_progress(db_path, chain_id, rollback_to)?;
-    Ok(true)
-}
+    /// One polling tick (AC-007): advances the real engine to the chain's
+    /// current tip, then projects every block that became newly canonical
+    /// this tick (and un-projects every block that got rolled back) into
+    /// this module's own wire-contract tables, exactly like the deleted
+    /// `persist_polled_chunk` used to. Returns how many blocks were newly
+    /// canonical this tick.
+    pub fn poll_once(
+        &mut self,
+        shared_state: &Arc<Mutex<AppState>>,
+        db_path: &Path,
+        client: &HubCustodianRpcClient,
+    ) -> Result<u64, String> {
+        use rust_watcher::WatcherStore;
 
-/// A polled block's real on-chain identity — `hash` and `parent_hash`,
-/// both fetched (never assumed) via `eth_getBlockByNumber`, for every
-/// height a polled chunk needs one for (AC-007): the chunk's own right
-/// edge (`chunk_end`, so the next tick's `reconcile_reorg` has a real tip
-/// to check) plus every height carrying a pool/challenge event (so
-/// `pool_event`/`indexed_event`/`watchtower_response` have a real
-/// `block_progress` row to anchor their foreign key to).
-struct BlockLink {
-    hash: String,
-    parent_hash: String,
-}
+        let before = self.engine.store().load_chain().map_err(|e| e.to_string())?;
+        let actions = self.engine.run_to_tip().map_err(|e| e.to_string())?;
+        if actions.is_empty() {
+            return Ok(0);
+        }
+        let after = self.engine.store().load_chain().map_err(|e| e.to_string())?;
 
-/// Polls one pass from `max(deploy_block, synced_through_block + 1)` up to
-/// `eth_blockNumber()` in chunks of at most `MAX_LOG_CHUNK_BLOCKS` blocks,
-/// decoding pool and adjudicator logs outside `shared_state`'s mutex and
-/// persisting decoded rows + autonomous watchtower checkpoints atomically
-/// per chunk (AC-007). `reconcile_reorg` runs FIRST, before any chunk
-/// work — see its own doc comment for why a per-chunk-only check is not
-/// enough.
-pub fn poll_evm_once(
-    shared_state: &Arc<Mutex<AppState>>,
-    db_path: &Path,
-    client: &HubCustodianRpcClient,
-    cfg: &PollerConfig,
-) -> Result<u64, String> {
-    if reconcile_reorg(client, db_path, cfg.chain_id)? {
-        return Ok(0);
-    }
+        let before_hashes: HashSet<[u8; 32]> = before.iter().map(|bp| bp.hash.val).collect();
+        let after_hashes: HashSet<[u8; 32]> = after.iter().map(|bp| bp.hash.val).collect();
+        let removed_hex: Vec<String> =
+            before.iter().filter(|bp| !after_hashes.contains(&bp.hash.val)).map(|bp| block_hash_hex(&bp.hash)).collect();
+        let mut added: Vec<&rust_watcher::BlockProgress> =
+            after.iter().filter(|bp| !before_hashes.contains(&bp.hash.val)).collect();
+        added.sort_by_key(|bp| bp.number);
 
-    let prior = read_synced_through_block(db_path, cfg.chain_id)?;
-    let from_block = match prior {
-        None => cfg.deploy_block,
-        Some(s) => cfg.deploy_block.max(s.saturating_add(1)),
-    };
-    let head = client.block_number().map_err(|e| format!("eth_blockNumber: {e}"))?;
-    if head < from_block {
-        return Ok(0);
-    }
+        if removed_hex.is_empty() && added.is_empty() {
+            return Ok(0);
+        }
 
-    let pool_topics = [
-        shield_topic0(),
-        transact_topic0(),
-        nullified_topic0(),
-        unshield_topic0(),
-        transact_owned_topic0(),
-        preimage_recorded_topic0(),
-    ];
-    let adj_topics = [challenge_registered_topic0()];
-
-    let mut total_chunks = 0u64;
-    let mut chunk_start = from_block;
-    while chunk_start <= head {
-        let chunk_end = head.min(chunk_start.saturating_add(MAX_LOG_CHUNK_BLOCKS - 1));
-
-        let mut pool_rows = Vec::new();
-        if let Some(pool_addr) = cfg.pool {
-            let logs = client
-                .get_logs(pool_addr, chunk_start, chunk_end, Some(&pool_topics))
-                .map_err(|e| format!("pool eth_getLogs({chunk_start}..={chunk_end}): {e}"))?;
-            for log in logs {
-                if let Some(decoded) = decode_pool_log(&log)? {
-                    pool_rows.push(PendingPoolRow {
-                        block_number: log.block_number,
-                        log_index: log.log_index,
-                        kind: decoded.kind(),
-                        data_json: decoded.into_data_json(),
-                    });
+        let mut blocks = Vec::with_capacity(added.len());
+        for bp in &added {
+            let events = self.engine.store().list_events(&bp.hash).map_err(|e| e.to_string())?;
+            let mut pool_rows = Vec::new();
+            let mut challenges = Vec::new();
+            for event in &events {
+                let log = log_from_indexed_event(event)?;
+                let is_pool = self.cfg.pool.is_some_and(|p| p.as_slice() == event.contract.as_slice());
+                let is_adjudicator = self.cfg.adjudicator.is_some_and(|a| a.as_slice() == event.contract.as_slice());
+                // A decode failure for ONE event is reported and skipped,
+                // never fatal for the whole tick: this module's own
+                // `decode_pool_log`/`decode_challenge_registered_turn`
+                // already fail closed (an `Err` here never becomes a
+                // silently-accepted value), so the ONLY question left is
+                // whether one malformed/unexpected log should also block
+                // every OTHER, legitimate event this same tick found —
+                // it must not (a real `AdjudicatorSol`/`PoolSol` would
+                // never emit malformed ABI data under these topics in the
+                // first place; this guards against a non-conforming or
+                // adversarial contract at the watched address, not a
+                // defect in the decoders themselves).
+                if is_pool {
+                    match decode_pool_log(&log) {
+                        Ok(Some(decoded)) => pool_rows.push(PendingPoolRow {
+                            block_number: event.block_number,
+                            log_index: event.log_index,
+                            kind: decoded.kind(),
+                            data_json: decoded.into_data_json(),
+                        }),
+                        Ok(None) => {}
+                        Err(e) => eprintln!(
+                            "armada-daemon: evm poller: skipping unparseable pool log at block {} log {}: {e}",
+                            event.block_number, event.log_index
+                        ),
+                    }
+                } else if is_adjudicator {
+                    match decode_challenge_registered_turn(&log) {
+                        Ok(Some(challenge_turn)) => {
+                            challenges.push(PendingChallenge { block_number: event.block_number, challenge_turn })
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!(
+                            "armada-daemon: evm poller: skipping unparseable ChallengeRegistered log at block {} log {}: {e}",
+                            event.block_number, event.log_index
+                        ),
+                    }
                 }
             }
+            blocks.push(AddedBlock {
+                hash_hex: block_hash_hex(&bp.hash),
+                parent_hash_hex: block_hash_hex(&bp.parent_hash),
+                number: bp.number,
+                pool_rows,
+                challenges,
+            });
         }
 
-        let mut challenges = Vec::new();
-        if let Some(adj_addr) = cfg.adjudicator {
-            let logs = client
-                .get_logs(adj_addr, chunk_start, chunk_end, Some(&adj_topics))
-                .map_err(|e| format!("adjudicator eth_getLogs({chunk_start}..={chunk_end}): {e}"))?;
-            for log in logs {
-                if let Some(challenge_turn) = decode_challenge_registered_turn(&log)? {
-                    challenges.push(PendingChallenge { block_number: log.block_number, log_index: log.log_index, challenge_turn });
-                }
+        let top_added = blocks.last().map(|b| b.number);
+        let new_tip_after_rollback = after.first().map(|bp| bp.number);
+
+        let mut state_guard = match shared_state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut mode = state_guard.mode();
+        let mut outcomes: Vec<(String, PendingChallenge, ClientMode, ClientEffect)> = Vec::new();
+        for block in &blocks {
+            for ch in &block.challenges {
+                let (next_mode, effect) = step(mode, ClientEvent::ChallengeRegistered { challenge_turn: ch.challenge_turn });
+                outcomes.push((block.hash_hex.clone(), ch.clone(), next_mode, effect));
+                mode = next_mode;
             }
         }
-        challenges.sort_by_key(|c| (c.block_number, c.log_index));
 
-        let mut needed_heights: BTreeSet<u64> = BTreeSet::new();
-        needed_heights.insert(chunk_end);
-        for row in &pool_rows {
-            needed_heights.insert(row.block_number);
-        }
-        for ch in &challenges {
-            needed_heights.insert(ch.block_number);
+        let mut conn = store::open(db_path).map_err(|e| e.to_string())?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+
+        for hash_hex in &removed_hex {
+            tx.execute("DELETE FROM block_progress WHERE block_hash = ?1", params![hash_hex]).map_err(|e| e.to_string())?;
         }
 
-        let mut block_links: HashMap<u64, BlockLink> = HashMap::new();
-        for height in needed_heights {
-            let hdr = client
-                .get_block_by_number(height)
-                .map_err(|e| format!("eth_getBlockByNumber({height}): {e}"))?
-                .ok_or_else(|| format!("eth_getBlockByNumber({height}): no such block"))?;
-            block_links.insert(height, BlockLink { hash: lower_b256(hdr.hash), parent_hash: lower_b256(hdr.parent_hash) });
-        }
-
-        persist_polled_chunk(
-            shared_state,
-            db_path,
-            cfg.chain_id,
-            chunk_end,
-            &block_links,
-            &pool_rows,
-            &challenges,
-            client,
-            cfg.adjudicator,
-            cfg.checkpoint_sender,
-        )?;
-
-        total_chunks += 1;
-        if chunk_end == u64::MAX {
-            break;
-        }
-        chunk_start = chunk_end + 1;
-    }
-
-    Ok(total_chunks)
-}
-
-/// Persists one polled chunk — `block_progress`, `pool_event`,
-/// `chain_sync`, `indexed_event`, and `watchtower_response` — in ONE
-/// atomic SQLite `IMMEDIATE` transaction (AC-007): every write below
-/// either all lands together, or none does. `poll_evm_once`'s own
-/// `reconcile_reorg` has already proven this chunk extends the real
-/// chain's current tip before this is ever called.
-fn persist_polled_chunk(
-    shared_state: &Arc<Mutex<AppState>>,
-    db_path: &Path,
-    chain_id: u64,
-    chunk_end: u64,
-    block_links: &HashMap<u64, BlockLink>,
-    pool_rows: &[PendingPoolRow],
-    challenges: &[PendingChallenge],
-    client: &HubCustodianRpcClient,
-    adjudicator: Option<Address>,
-    checkpoint_sender: Option<Address>,
-) -> Result<(), String> {
-    let mut state_guard = match shared_state.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-
-    // Pure: thread the core_model state machine forward across every
-    // challenge in this chunk WITHOUT mutating `state_guard` yet — a
-    // transition is a pure value `(State, Event) -> (State', Effect)`, so
-    // every one of them is known before the one atomic DB transaction
-    // below decides `watchtower_response` membership from an already-known
-    // outcome, rather than racing a second `core_model::step` call later.
-    let mut mode = state_guard.mode();
-    let mut outcomes: Vec<(&PendingChallenge, ClientMode, ClientEffect)> = Vec::with_capacity(challenges.len());
-    for ch in challenges {
-        let (next_mode, effect) = step(mode, ClientEvent::ChallengeRegistered { challenge_turn: ch.challenge_turn });
-        outcomes.push((ch, next_mode, effect));
-        mode = next_mode;
-    }
-
-    let mut conn = store::open(db_path).map_err(|e| e.to_string())?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-
-    let mut touched_heights: Vec<u64> =
-        pool_rows.iter().map(|r| r.block_number).chain(challenges.iter().map(|c| c.block_number)).collect();
-    touched_heights.push(chunk_end);
-    touched_heights.sort_unstable();
-    touched_heights.dedup();
-    for height in &touched_heights {
-        let link = block_links.get(height).ok_or_else(|| format!("missing fetched header for block {height}"))?;
-        tx.execute(
-            "INSERT OR IGNORE INTO block_progress (block_hash, parent_hash, block_number, canonical, chain_id) \
-             VALUES (?1, ?2, ?3, 1, ?4)",
-            params![link.hash, link.parent_hash, *height as i64, chain_id as i64],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    for row in pool_rows {
-        let link = block_links.get(&row.block_number).expect("header fetched for every pool-row height above");
-        tx.execute(
-            "INSERT OR REPLACE INTO pool_event (chain_id, block_number, log_index, event_type, data_json, block_hash) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![chain_id as i64, row.block_number as i64, row.log_index as i64, row.kind.as_str(), row.data_json, link.hash],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT INTO indexed_event (block_hash, block_number, contract, event_name, data_json) \
-             VALUES (?1, ?2, 'Pool', ?3, ?4)",
-            params![link.hash, row.block_number as i64, row.kind.as_str(), row.data_json],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    let mut checkpoint_rowids: Vec<(i64, u64, u64, u64)> = Vec::new();
-    for (ch, _next_mode, effect) in &outcomes {
-        let link = block_links.get(&ch.block_number).expect("header fetched for every challenge height above");
-        tx.execute(
-            "INSERT INTO indexed_event (block_hash, block_number, contract, event_name, data_json) \
-             VALUES (?1, ?2, 'ArmadaNitroAdjudicator', 'ChallengeRegistered', ?3)",
-            params![link.hash, ch.block_number as i64, serde_json::json!({ "challenge_turn": ch.challenge_turn }).to_string()],
-        )
-        .map_err(|e| e.to_string())?;
-        if let ClientEffect::SubmitCheckpoint { channel_id, held_turn } = effect {
+        for block in &blocks {
             tx.execute(
-                "INSERT INTO watchtower_response (block_hash, block_number, channel_id, held_turn) VALUES (?1, ?2, ?3, ?4)",
-                params![link.hash, ch.block_number as i64, *channel_id as i64, *held_turn as i64],
+                "INSERT OR IGNORE INTO block_progress (block_hash, parent_hash, block_number, canonical, chain_id) \
+                 VALUES (?1, ?2, ?3, 1, ?4)",
+                params![block.hash_hex, block.parent_hash_hex, block.number as i64, self.cfg.chain_id as i64],
             )
             .map_err(|e| e.to_string())?;
-            checkpoint_rowids.push((tx.last_insert_rowid(), *channel_id, *held_turn, ch.challenge_turn));
+
+            for row in &block.pool_rows {
+                tx.execute(
+                    "INSERT OR REPLACE INTO pool_event (chain_id, block_number, log_index, event_type, data_json, block_hash) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        self.cfg.chain_id as i64,
+                        row.block_number as i64,
+                        row.log_index as i64,
+                        row.kind.as_str(),
+                        row.data_json,
+                        block.hash_hex
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO indexed_event (block_hash, block_number, contract, event_name, data_json) \
+                     VALUES (?1, ?2, 'Pool', ?3, ?4)",
+                    params![block.hash_hex, row.block_number as i64, row.kind.as_str(), row.data_json],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            for ch in &block.challenges {
+                tx.execute(
+                    "INSERT INTO indexed_event (block_hash, block_number, contract, event_name, data_json) \
+                     VALUES (?1, ?2, 'ArmadaNitroAdjudicator', 'ChallengeRegistered', ?3)",
+                    params![
+                        block.hash_hex,
+                        ch.block_number as i64,
+                        serde_json::json!({ "challenge_turn": ch.challenge_turn }).to_string()
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
-    }
 
-    tx.execute(
-        "INSERT INTO chain_sync (chain_id, synced_through_block) VALUES (?1, ?2) \
-         ON CONFLICT(chain_id) DO UPDATE SET synced_through_block = MAX(synced_through_block, excluded.synced_through_block)",
-        params![chain_id as i64, chunk_end as i64],
-    )
-    .map_err(|e| e.to_string())?;
-
-    tx.commit().map_err(|e| e.to_string())?;
-
-    // Outside the atomic transaction above — mirroring `ingest_block`'s own
-    // documented step-5 split (`state`/`history` writes go through
-    // `store::append`'s own connection/transaction, a second write-lock
-    // acquisition that cannot join the transaction above on one
-    // connection): persist each challenge's already-computed core_model
-    // transition and advance in-memory `AppState::mode`, in order.
-    for (ch, next_mode, effect) in outcomes {
-        let event_json = dto::encode_event(&ClientEvent::ChallengeRegistered { challenge_turn: ch.challenge_turn }).to_json();
-        let effect_json = dto::encode_effect(&effect).to_json();
-        let mode_json = dto::encode_mode(&next_mode).to_json();
-        store::append(db_path, &event_json, &effect_json, &mode_json).map_err(|e| e.to_string())?;
-        state_guard.set_mode(next_mode);
-    }
-
-    // Pebble arc-dc6 (AC-006/AC-008): broadcast a REAL on-chain
-    // `ArmadaNitroAdjudicator.checkpoint()` transaction per
-    // `SubmitCheckpoint` effect this chunk produced, recording the
-    // broadcast tx hash against its already-persisted `watchtower_response`
-    // row — replacing the historical DB-only row with a real on-chain
-    // submission. Pebble arc-e1a: `lookup_registered_checkpoint` prefers
-    // the channel's registered REAL co-signed payload (`POST /watchtower/
-    // register-checkpoint`) whose stored `held_turn` dominates this
-    // challenge's turn, broadcasting it byte-for-byte; only when no such
-    // payload was registered does this fall back to
-    // `checkpoint_abi::encode_checkpoint_calldata`'s empty-participants
-    // stand-in. `conn` is reusable here: `tx.commit()` above consumed
-    // the `Transaction` borrow, not the underlying connection. A real RPC
-    // failure propagates as this function's own `Err` (never silently
-    // swallowed into a DB-only row): `poll_evm_once`'s caller
-    // (`spawn_evm_poller`) logs it loudly and retries next tick, exactly
-    // like every other real chain call in this module. `adjudicator`/
-    // `checkpoint_sender` are only ever both `Some` for the hub poller
-    // (`lib.rs::run` never sets either for a `--client-chain` poller,
-    // since `ChallengeRegistered`/watchtower checkpoints are a hub-only
-    // concept) — see `PollerConfig::checkpoint_sender`'s own doc comment.
-    if let (Some(adj), Some(sender)) = (adjudicator, checkpoint_sender) {
-        for (rowid, channel_id, held_turn, challenge_turn) in checkpoint_rowids {
-            let registered = lookup_registered_checkpoint(&conn, channel_id, challenge_turn)?;
-            let calldata =
-                registered.unwrap_or_else(|| checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn));
-            let tx_hash = client
-                .send_transaction(sender, adj, &calldata, checkpoint_abi::CHECKPOINT_GAS_LIMIT)
-                .map_err(|e| format!("checkpoint() broadcast failed for channel {channel_id}: {e}"))?;
-            conn.execute(
-                "UPDATE watchtower_response SET tx_hash = ?1 WHERE id = ?2",
-                params![format!("0x{}", hex::encode(tx_hash.as_slice())), rowid],
-            )
-            .map_err(|e| e.to_string())?;
+        let mut checkpoint_rowids: Vec<(i64, u64, u64, u64)> = Vec::new();
+        for (hash_hex, ch, _next_mode, effect) in &outcomes {
+            if let ClientEffect::SubmitCheckpoint { channel_id, held_turn } = effect {
+                tx.execute(
+                    "INSERT INTO watchtower_response (block_hash, block_number, channel_id, held_turn) VALUES (?1, ?2, ?3, ?4)",
+                    params![hash_hex, ch.block_number as i64, *channel_id as i64, *held_turn as i64],
+                )
+                .map_err(|e| e.to_string())?;
+                checkpoint_rowids.push((tx.last_insert_rowid(), *channel_id, *held_turn, ch.challenge_turn));
+            }
         }
-    }
 
-    Ok(())
+        // `chain_sync` tracks the real engine's own canonical tip height —
+        // advanced on a fresh extend, dropped back on a pure rollback (no
+        // new tip landed this tick), never left claiming a now-orphaned
+        // height as synced.
+        match top_added.or(new_tip_after_rollback) {
+            Some(height) => {
+                tx.execute(
+                    "INSERT INTO chain_sync (chain_id, synced_through_block) VALUES (?1, ?2) \
+                     ON CONFLICT(chain_id) DO UPDATE SET synced_through_block = ?2",
+                    params![self.cfg.chain_id as i64, height as i64],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            None => {
+                tx.execute("DELETE FROM chain_sync WHERE chain_id = ?1", params![self.cfg.chain_id as i64])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+
+        // Outside the atomic transaction above — mirroring the deleted
+        // `persist_polled_chunk`'s own documented split (`state`/`history`
+        // writes go through `store::append`'s own connection/transaction).
+        for (_, ch, next_mode, effect) in outcomes {
+            let event_json = dto::encode_event(&ClientEvent::ChallengeRegistered { challenge_turn: ch.challenge_turn }).to_json();
+            let effect_json = dto::encode_effect(&effect).to_json();
+            let mode_json = dto::encode_mode(&next_mode).to_json();
+            store::append(db_path, &event_json, &effect_json, &mode_json).map_err(|e| e.to_string())?;
+            state_guard.set_mode(next_mode);
+        }
+        drop(state_guard);
+
+        if let (Some(adjudicator), Some(sender)) = (self.cfg.adjudicator, self.cfg.checkpoint_sender) {
+            for (rowid, channel_id, held_turn, challenge_turn) in checkpoint_rowids {
+                let registered = lookup_registered_checkpoint(&conn, channel_id, challenge_turn)?;
+                let calldata =
+                    registered.unwrap_or_else(|| checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn));
+                let tx_hash = client
+                    .send_transaction(sender, adjudicator, &calldata, checkpoint_abi::CHECKPOINT_GAS_LIMIT)
+                    .map_err(|e| format!("checkpoint() broadcast failed for channel {channel_id}: {e}"))?;
+                conn.execute(
+                    "UPDATE watchtower_response SET tx_hash = ?1 WHERE id = ?2",
+                    params![format!("0x{}", hex::encode(tx_hash.as_slice())), rowid],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
+        Ok(blocks.len() as u64)
+    }
 }
 
 #[cfg(test)]

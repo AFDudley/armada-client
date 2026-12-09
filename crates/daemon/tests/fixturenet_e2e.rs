@@ -509,7 +509,19 @@ fn scratch_db_path(name: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     let path = dir.join(format!("{name}.sqlite3"));
     let _ = std::fs::remove_file(&path);
+    remove_stale_rust_watcher_sidecars(&dir, name);
     path
+}
+
+/// See `tests/poller_cbc_anvil.rs`'s own doc comment on this same helper.
+fn remove_stale_rust_watcher_sidecars(dir: &std::path::Path, name: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let prefix = format!("{name}.rust-watcher.");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Starts a REAL `armada-daemon` subprocess wired to the live fixturenet,

@@ -505,14 +505,17 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 adjudicator: config.adjudicator,
                 checkpoint_sender,
             };
-            spawn_evm_poller(
-                Arc::clone(&shared_state),
-                db_path.clone(),
-                poller_client,
-                poller_cfg,
-                interval,
-                Arc::clone(&shutdown),
-            );
+            if config.pool.is_some() || config.adjudicator.is_some() {
+                spawn_evm_poller(
+                    Arc::clone(&shared_state),
+                    db_path.clone(),
+                    rpc_url.clone(),
+                    poller_client,
+                    poller_cfg,
+                    interval,
+                    Arc::clone(&shutdown),
+                );
+            }
         }
 
         // Pebble arc-7fe: one poller per configured `--client-chain`,
@@ -534,6 +537,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
             spawn_evm_poller(
                 Arc::clone(&shared_state),
                 db_path.clone(),
+                client_chain.rpc_url.clone(),
                 poller_client,
                 poller_cfg,
                 interval,
@@ -627,15 +631,25 @@ pub fn run(config: Config) -> std::io::Result<()> {
 fn spawn_evm_poller(
     shared_state: Arc<Mutex<server::AppState>>,
     db_path: PathBuf,
+    rpc_url: String,
     client: hub_custodian_rpc::HubCustodianRpcClient,
     cfg: watcher::PollerConfig,
     interval: Duration,
     shutdown: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
+        let mut poller: Option<watcher::EvmPoller> = None;
         while !shutdown.load(Ordering::Relaxed) {
-            if let Err(e) = watcher::poll_evm_once(&shared_state, &db_path, &client, &cfg) {
-                eprintln!("armada-daemon: evm poller error (chain {}): {e}", cfg.chain_id);
+            if poller.is_none() {
+                match watcher::EvmPoller::new(&rpc_url, &db_path, cfg.clone()) {
+                    Ok(p) => poller = Some(p),
+                    Err(e) => eprintln!("armada-daemon: evm poller init error (chain {}): {e}", cfg.chain_id),
+                }
+            }
+            if let Some(p) = poller.as_mut() {
+                if let Err(e) = p.poll_once(&shared_state, &db_path, &client) {
+                    eprintln!("armada-daemon: evm poller error (chain {}): {e}", cfg.chain_id);
+                }
             }
             if shutdown.load(Ordering::Relaxed) {
                 break;

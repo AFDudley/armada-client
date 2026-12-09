@@ -23,6 +23,7 @@ name = "armada-daemon"
 path = "src/main.rs"
 
 [dependencies]
+rust-watcher = { path = "../rust-watcher" }
 core-model = { package = "armada-core-model", path = "../core-model" }
 armada-crypto = { path = "../armada-crypto" }
 rusqlite = "0.32"

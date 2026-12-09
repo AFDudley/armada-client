@@ -8,6 +8,7 @@
 //!   server populating `GET /v2/quick-sync/:chainId` and
 //!   `GET /watchtower/responses` autonomously (and deduping across restarts).
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -48,7 +49,22 @@ fn scratch_db(name: &str) -> PathBuf {
     let _ = std::fs::remove_file(&db);
     let _ = std::fs::remove_file(db.with_extension("sqlite3-wal"));
     let _ = std::fs::remove_file(db.with_extension("sqlite3-shm"));
+    remove_stale_rust_watcher_sidecars(&dir, name);
     db
+}
+
+/// See `tests/poller_cbc_anvil.rs`'s own doc comment on this same helper:
+/// a leftover `EvmPoller` sidecar store from a PRIOR run of this scratch
+/// name must not survive into a run against a FRESH `PollerMockRpc` (whose
+/// own `head_block` always restarts low).
+fn remove_stale_rust_watcher_sidecars(dir: &std::path::Path, name: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let prefix = format!("{name}.rust-watcher.");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn spawn_daemon(db: &std::path::Path, extra_args: &[&str]) -> Daemon {
@@ -287,6 +303,16 @@ struct RpcState {
     head_block: u64,
     logs: Vec<serde_json::Value>,
     get_logs_calls: Vec<(String, u64, u64)>,
+    /// One synthetic (>=32-byte, per `rust_watcher::types::receipt_trie_root_and_proof`'s
+    /// own doc comment on why a tiny fixture receipt is unsafe) RLP-shaped
+    /// receipt blob per `(block_number, tx_index)` — `tx_index` IS
+    /// `push_log`'s own `log_index` (this fixture models one pushed log as
+    /// one transaction, so the two coincide), needed so this mock can
+    /// answer `debug_getRawReceipts`/`eth_getBlockByNumber.receiptsRoot`
+    /// with a REAL, independently re-derivable Merkle-Patricia receipt
+    /// trie — the same real trie math `rust_watcher::rpc::JsonRpcBlockSource`
+    /// cross-checks against in multi-contract (receipt-trie) mode.
+    receipts_by_block: HashMap<u64, Vec<Vec<u8>>>,
 }
 
 struct PollerMockRpc {
@@ -347,16 +373,48 @@ impl PollerMockRpc {
                             u64::from_str_radix(num_hex.strip_prefix("0x").unwrap_or(num_hex), 16).unwrap_or(0)
                         };
                         let parent = if num == 0 { 0 } else { num - 1 };
+                        let g = st.lock().unwrap();
+                        let receipts_root = match g.receipts_by_block.get(&num) {
+                            Some(receipts) => {
+                                format!("0x{}", hex::encode(rust_watcher::receipt_trie_root_and_proof(receipts, 0).0))
+                            }
+                            // Never cross-checked when this block carries no
+                            // pushed log (`parse_log_receipt`'s own `raw_logs`
+                            // loop never iterates) — any syntactically valid
+                            // 32-byte hex answers it.
+                            None => "0x0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+                        };
+                        drop(g);
                         serde_json::json!({
                             "number": format!("0x{num:x}"),
                             "hash": format!("0x{:064x}", num + 0x1000),
                             "parentHash": format!("0x{:064x}", parent + 0x1000),
                             "timestamp": "0x67000000",
+                            "receiptsRoot": receipts_root,
                         })
+                    }
+                    "debug_getRawReceipts" => {
+                        let hash_hex = body["params"][0].as_str().unwrap_or("0x0");
+                        let hash_val = u64::from_str_radix(hash_hex.trim_start_matches("0x"), 16).unwrap_or(0);
+                        let num = hash_val.saturating_sub(0x1000);
+                        let g = st.lock().unwrap();
+                        let receipts = g.receipts_by_block.get(&num).cloned().unwrap_or_default();
+                        serde_json::json!(receipts.iter().map(|r| format!("0x{}", hex::encode(r))).collect::<Vec<_>>())
                     }
                     "eth_getLogs" => {
                         let filter = &body["params"][0];
-                        let addr = filter["address"].as_str().unwrap_or("").to_lowercase();
+                        // `rust_watcher::rpc::JsonRpcBlockSource`'s multi-contract mode
+                        // always sends an ARRAY of addresses (even for one watched
+                        // contract) — the legacy single-address-string shape
+                        // `HubCustodianRpcClient::get_logs` sent is no longer the only
+                        // shape this mock must answer.
+                        let addr_filter: Vec<String> = match filter.get("address") {
+                            Some(serde_json::Value::String(s)) => vec![s.to_lowercase()],
+                            Some(serde_json::Value::Array(arr)) => {
+                                arr.iter().filter_map(|v| v.as_str().map(|s| s.to_lowercase())).collect()
+                            }
+                            _ => vec![],
+                        };
                         let from_hex = filter["fromBlock"].as_str().unwrap_or("0x0");
                         let to_hex = filter["toBlock"].as_str().unwrap_or("0x0");
                         let from_b = u64::from_str_radix(from_hex.strip_prefix("0x").unwrap_or(from_hex), 16).unwrap_or(0);
@@ -373,7 +431,7 @@ impl PollerMockRpc {
                             })
                         });
                         let mut g = st.lock().unwrap();
-                        g.get_logs_calls.push((addr.clone(), from_b, to_b));
+                        g.get_logs_calls.push((addr_filter.join(","), from_b, to_b));
                         let matching: Vec<serde_json::Value> = g
                             .logs
                             .iter()
@@ -386,7 +444,8 @@ impl PollerMockRpc {
                                     None => true,
                                     Some(list) => list.iter().any(|x| x == &t0),
                                 };
-                                l_addr == addr && bn >= from_b && bn <= to_b && topic_ok
+                                let addr_ok = addr_filter.is_empty() || addr_filter.iter().any(|a| a == &l_addr);
+                                addr_ok && bn >= from_b && bn <= to_b && topic_ok
                             })
                             .cloned()
                             .collect();
@@ -415,7 +474,15 @@ impl PollerMockRpc {
             "blockHash": format!("0x{:064x}", block_number + 0x1000),
             "transactionHash": tx_hash,
             "logIndex": format!("0x{log_index:x}"),
+            "transactionIndex": format!("0x{log_index:x}"),
         }));
+        // One synthetic (>=32-byte) receipt blob per `(block_number,
+        // log_index)` — see `RpcState::receipts_by_block`'s own doc
+        // comment on why `log_index` doubles as this fixture's `tx_index`.
+        let receipts = g.receipts_by_block.entry(block_number).or_default();
+        if receipts.len() <= log_index as usize {
+            receipts.resize((log_index as usize) + 1, vec![0xab; 64]);
+        }
     }
 }
 
@@ -583,8 +650,14 @@ fn abi_decodes_real_layout_shield_transact_nullified_unshield_and_challenge_regi
 
 #[test]
 fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
-    // Start mock RPC at block 2505 so deploy_block=5 spans > 2000 blocks (verifying bounded chunking!).
-    let rpc = PollerMockRpc::spawn(2505);
+    // Start mock RPC at a small initial head so the daemon's first catch-up
+    // scan (`deploy_block=5` through here) is cheap — `rust_watcher`'s own
+    // per-block MPT receipt-trie proof verification (RW-004) means every
+    // block in range gets its own `eth_getLogs`/`eth_getBlockByNumber` round
+    // trip (never the legacy bulk-chunked `eth_getLogs` scan this daemon's
+    // OLD ad-hoc poller used), so a huge empty range is no longer a cheap
+    // thing to span.
+    let rpc = PollerMockRpc::spawn(12);
 
     // Also verify HubCustodianRpcClient::get_logs & get_block_by_number directly.
     let rpc_client = HubCustodianRpcClient::new(&rpc.base_url).expect("rpc client");
@@ -610,27 +683,30 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
         ],
     );
 
-    // Wait until initial empty scan reaches head block 2505 (testing zero-log syncedThroughBlock update + chunking).
+    // Wait until the initial empty scan reaches head block 12 (testing
+    // zero-log `syncedThroughBlock` update).
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (st, body) = http_get(&daemon.base_url, "/v2/quick-sync/31337");
         assert_eq!(st, 200);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        if parsed["syncedThroughBlock"].as_u64() == Some(2505) {
+        if parsed["syncedThroughBlock"].as_u64() == Some(12) {
             break;
         }
-        assert!(Instant::now() < deadline, "did not sync empty range to 2505: {body}");
+        assert!(Instant::now() < deadline, "did not sync empty range to 12: {body}");
         std::thread::sleep(Duration::from_millis(25));
     }
 
-    // Verify bounded chunking (each eth_getLogs call <= 2000 blocks, starting at deploy_block=5).
+    // Every `eth_getLogs` call now covers EXACTLY one block (never a
+    // multi-thousand-block chunk the legacy poller used to issue): the real
+    // `rust_watcher::engine::WatcherEngine` header-syncs one block at a
+    // time so every one can carry its own MPT receipt-trie proof (RW-004).
     {
         let g = rpc.state.lock().unwrap();
         assert!(!g.get_logs_calls.is_empty());
         assert_eq!(g.get_logs_calls[0].1, 5);
         for (_, from_b, to_b) in &g.get_logs_calls {
-            assert!(*to_b >= *from_b);
-            assert!(*to_b - *from_b < 2000, "chunk exceeded 2000 blocks: {from_b}..={to_b}");
+            assert_eq!(from_b, to_b, "each eth_getLogs call must cover exactly one block: {from_b}..={to_b}");
         }
     }
 
@@ -643,7 +719,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
     assert_eq!(http_post(&daemon.base_url, "/action", r#"{"type":"AccrueYield","delta":1}"#).0, 200);
     assert_eq!(http_post(&daemon.base_url, "/action", r#"{"type":"AccrueYield","delta":1}"#).0, 200);
 
-    // Emit Shield, Transact, Nullified, Unshield at block 2506 and ChallengeRegistered at block 2507.
+    // Emit Shield, Transact, Nullified, Unshield at block 13 and ChallengeRegistered at block 14.
     let mut npk1 = [0u8; 32];
     npk1[31] = 1;
     let shield_data = encode_shield_data(
@@ -657,7 +733,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
         POOL_ADDR,
         vec![shield_topic0().to_string()],
         &shield_data,
-        2506,
+        13,
         0,
         "0x1111111111111111111111111111111111111111111111111111111111111111",
     );
@@ -672,7 +748,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
         POOL_ADDR,
         vec![transact_topic0().to_string()],
         &transact_data,
-        2506,
+        13,
         1,
         "0x2222222222222222222222222222222222222222222222222222222222222222",
     );
@@ -684,7 +760,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
         POOL_ADDR,
         vec![nullified_topic0().to_string()],
         &nullified_data,
-        2506,
+        13,
         2,
         "0x3333333333333333333333333333333333333333333333333333333333333333",
     );
@@ -701,7 +777,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
         POOL_ADDR,
         vec![unshield_topic0().to_string()],
         &unshield_data,
-        2506,
+        13,
         3,
         "0x4444444444444444444444444444444444444444444444444444444444444444",
     );
@@ -714,7 +790,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
             format!("0x{:064x}", 1),
         ],
         &challenge_data,
-        2507,
+        14,
         0,
         "0x5555555555555555555555555555555555555555555555555555555555555555",
     );
@@ -725,7 +801,7 @@ fn live_daemon_poller_populates_quicksync_and_watchtower_autonomously() {
         let (_, wt_body) = http_get(&daemon.base_url, "/watchtower/responses");
         let qs: serde_json::Value = serde_json::from_str(&qs_body).unwrap();
         let wt: serde_json::Value = serde_json::from_str(&wt_body).unwrap();
-        if qs["syncedThroughBlock"].as_u64().unwrap_or(0) >= 2507
+        if qs["syncedThroughBlock"].as_u64().unwrap_or(0) >= 14
             && !wt["responses"].as_array().unwrap().is_empty()
         {
             assert_eq!(qs["schemaVersion"], 1);

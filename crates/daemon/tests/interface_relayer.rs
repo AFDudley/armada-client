@@ -4,15 +4,22 @@
 //! frontend (camelCase, `declaredValue`/`idempotencyKey` never
 //! `declared_value`) — through `armada_daemon::server::handle`, the SAME
 //! public entrypoint every other `tests/*.rs` integration test drives
-//! (never a mocked `AppState`). The real-RPC-broadcast tests at the
-//! bottom drive a REAL TCP JSON-RPC server (`mod mock_rpc` below) over a
+//! (never a mocked `AppState`). `evm_accounts_resolves_the_mock_rpcs_configured_sender`
+//! (bottom) drives a REAL TCP JSON-RPC server (`mod mock_rpc` below) over a
 //! real socket — the same transport
 //! `armada_daemon::hub_custodian_rpc::HubCustodianRpcClient` speaks to a
-//! real `anvil` in `tests/hub_custodian_evm.rs` — standing in for `anvil`
-//! here only because this suite's own budget
-//! (`scripts/test.mjs --verify-interface-relayer`, 180s, cold `cargo
-//! build` already ~60s) has no room for a second anvil-backed suite on
-//! top of `--verify-hub-custodian-evm`'s.
+//! real `anvil` in `tests/hub_custodian_evm.rs`, standing in for `anvil`
+//! here only for this suite's own budget (`scripts/test.mjs
+//! --verify-interface-relayer`). This file's own two real-broadcast claims
+//! (a real `eth_sendTransaction`/`eth_getTransactionReceipt` round trip, and
+//! a real `eth_estimateGas` failing closed) were deleted once
+//! `tests/relayer_cbc_anvil.rs` proved the SAME claims against a real
+//! `anvil` instead (Ruling 6, `docs/test-validity.md`: `mock_rpc` is never
+//! acceptance evidence, and a real `anvil` sibling making the identical
+//! claim redundant is reason enough to drop the weaker one) — every
+//! surviving `mock_rpc` test here proves a claim (wire-contract field
+//! parity, idempotency replay, duplicate-calldata conflict) `relayer_cbc_anvil.rs`
+//! does not cover.
 
 mod mock_rpc;
 
@@ -264,94 +271,6 @@ fn health_reports_generated_at_and_a_chains_array_alongside_every_legacy_field()
     assert!(chain["lastProcessedBlock"].is_u64());
     assert!(chain["chainHead"].is_u64());
     assert!(chain["pendingCount"].is_u64());
-}
-
-/// Real JSON-RPC broadcast: `--evm-rpc-url` wired to `mock_rpc`'s real TCP
-/// JSON-RPC server (not `anvil` — see this file's own doc comment for
-/// why). `POST /relay` broadcasts a REAL `eth_sendTransaction`, and
-/// `GET /status/:txHash` reflects `mock_rpc`'s real
-/// `eth_getTransactionReceipt` answer through all three wire states.
-#[test]
-fn relay_broadcasts_a_real_eth_send_transaction_and_status_reflects_the_real_receipt() {
-    let sender = "0x1111111111111111111111111111111111111111";
-    let rpc = mock_rpc::spawn(sender);
-
-    let mut state = enabled_state("relay-real-broadcast");
-    state.relay.configure(RelayConfig::default());
-    let client = HubCustodianRpcClient::new(&rpc.base_url).expect("mock rpc client");
-    let sender_address: armada_crypto::Address = sender.parse().expect("valid address");
-    state.relay.set_evm_broadcast(31337, client, sender_address);
-
-    let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
-    let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
-    let body = serde_json::json!({
-        "chainId": 31337, "to": POOL, "data": TRANSACT_SUFFICIENT_FEE, "feesCacheId": cache_id,
-    })
-    .to_string();
-    let submit_resp = handle(&mut state, &req("POST", "/relay", &body));
-    assert_eq!(submit_resp.status, 200);
-    let submit = json(&submit_resp);
-    let tx_hash = submit["txHash"].as_str().expect("real broadcast txHash").to_string();
-    assert_eq!(submit["status"], "pending");
-
-    // Not yet mined (mock has no receipt for it) -> pending.
-    let pending_resp = handle(&mut state, &req("GET", &format!("/status/{tx_hash}"), ""));
-    assert_eq!(pending_resp.status, 200);
-    assert_eq!(json(&pending_resp)["status"], "pending");
-
-    // Mined and succeeded (status 0x1) -> confirmed with the real blockNumber.
-    rpc.set_receipt(&tx_hash, true, 7);
-    let confirmed_resp = handle(&mut state, &req("GET", &format!("/status/{tx_hash}"), ""));
-    assert_eq!(confirmed_resp.status, 200);
-    let confirmed = json(&confirmed_resp);
-    assert_eq!(confirmed["status"], "confirmed");
-    assert_eq!(confirmed["blockNumber"], 7);
-
-    // Mined and reverted (status 0x0) -> failed, never silently folded
-    // into "confirmed" or "pending".
-    rpc.set_receipt(&tx_hash, false, 8);
-    let failed_resp = handle(&mut state, &req("GET", &format!("/status/{tx_hash}"), ""));
-    assert_eq!(failed_resp.status, 200);
-    let failed = json(&failed_resp);
-    assert_eq!(failed["status"], "failed");
-    assert_eq!(failed["blockNumber"], 8);
-    assert_eq!(failed["error"], "Transaction reverted");
-
-    // Pebble arc-994: a malformed (not real hex/wrong-length) txHash on
-    // a chain with a real `ChainBroadcast` wired is still a `404` — the
-    // ONLY `404` `status_onchain` can produce, never a `503` (this
-    // chain IS wired; the hash itself just cannot name a real receipt).
-    let unknown_resp = handle(&mut state, &req("GET", "/status/0xdoesnotexist", ""));
-    assert_eq!(unknown_resp.status, 404);
-    assert_eq!(json(&unknown_resp)["code"], "NOT_FOUND");
-}
-
-/// Pebble arc-ccc (AC-012 step 7): a real `eth_estimateGas` failure
-/// (mirroring a real node rejecting a would-revert transaction) fails
-/// closed with `502 GAS_ESTIMATION_FAILED` BEFORE any `eth_sendTransaction`
-/// is ever attempted — never a synthetic/fallback success.
-#[test]
-fn relay_fails_closed_with_gas_estimation_failed_when_the_real_rpc_rejects_the_estimate() {
-    let sender = "0x4444444444444444444444444444444444444444";
-    let rpc = mock_rpc::spawn(sender);
-    rpc.fail_gas_estimates();
-
-    let mut state = enabled_state("relay-gas-estimation-failed");
-    state.relay.configure(RelayConfig::default());
-    let client = HubCustodianRpcClient::new(&rpc.base_url).expect("mock rpc client");
-    let sender_address: armada_crypto::Address = sender.parse().expect("valid address");
-    state.relay.set_evm_broadcast(31337, client, sender_address);
-
-    let fees = json(&handle(&mut state, &req("GET", "/fees", "")));
-    let cache_id = fees["cacheId"].as_str().expect("cacheId").to_string();
-    let body = serde_json::json!({
-        "chainId": 31337, "to": POOL, "data": TRANSACT_SUFFICIENT_FEE, "feesCacheId": cache_id,
-    })
-    .to_string();
-    let resp = handle(&mut state, &req("POST", "/relay", &body));
-    assert_eq!(resp.status, 502, "{}", resp.body);
-    let parsed = json(&resp);
-    assert_eq!(parsed["code"], "GAS_ESTIMATION_FAILED");
 }
 
 /// `--relayer-sender` omitted: `lib.rs::run`'s `eth_accounts()[0]` fetch is

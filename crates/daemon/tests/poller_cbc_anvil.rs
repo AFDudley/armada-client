@@ -42,7 +42,25 @@ fn scratch_db(name: &str) -> PathBuf {
     fs::create_dir_all(&dir).expect("create scratch dir");
     let db = dir.join(format!("{name}.sqlite3"));
     let _ = fs::remove_file(&db);
+    remove_stale_rust_watcher_sidecars(&dir, name);
     db
+}
+
+/// Clears a leftover `EvmPoller` sidecar store (`watcher.rs::watcher_db_path`,
+/// `{name}.rust-watcher.{chainId}.sqlite3[-wal|-shm]`) from a PRIOR run of
+/// this same scratch name: that file deliberately persists across daemon
+/// restarts (crash-resume), but a FRESH `Anvil::spawn()` always restarts
+/// this test's chain at height 0, so a stale sidecar recorded from a prior
+/// run would make the poller think it is already past the new chain's
+/// current tip and never deliver another header.
+fn remove_stale_rust_watcher_sidecars(dir: &std::path::Path, name: &str) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let prefix = format!("{name}.rust-watcher.");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn pad_u256(v: U256) -> [u8; 32] {
@@ -277,6 +295,8 @@ fn real_anvil_typed_pool_event_and_watchtower_atomic_persistence() {
         "50".to_string(),
         "--deploy-block".to_string(),
         "0".to_string(),
+        "--relayer-sender".to_string(),
+        anvil.accounts[1].to_string(),
     ]);
     let base_url = daemon.base_url.clone();
 
@@ -363,6 +383,8 @@ fn real_anvil_reorg_rolls_back_pool_event_and_watchtower_response_atomically() {
         "50".to_string(),
         "--deploy-block".to_string(),
         "0".to_string(),
+        "--relayer-sender".to_string(),
+        anvil.accounts[1].to_string(),
     ]);
     let base_url = daemon.base_url.clone();
 

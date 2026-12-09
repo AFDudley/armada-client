@@ -1,0 +1,12 @@
+[package]
+name = "rust-watcher-core-model"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Vendored from AFDudley/rust-watcher (see CLAUDE.md for provenance) — the pure #![no_std] + alloc reorg-cursor/block-progress watcher state machine."
+
+[lib]
+name = "rust_watcher_core_model"
+path = "src/lib.rs"
+
+[dependencies]

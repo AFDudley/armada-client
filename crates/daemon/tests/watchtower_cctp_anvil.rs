@@ -62,7 +62,19 @@ fn scratch_db(name: &str) -> PathBuf {
     fs::create_dir_all(&dir).expect("create scratch dir");
     let db = dir.join(format!("{name}.sqlite3"));
     let _ = fs::remove_file(&db);
+    remove_stale_rust_watcher_sidecars(&dir, name);
     db
+}
+
+/// See `tests/poller_cbc_anvil.rs`'s own doc comment on this same helper.
+fn remove_stale_rust_watcher_sidecars(dir: &std::path::Path, name: &str) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let prefix = format!("{name}.rust-watcher.");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Real Charter `AdjudicatorSol` ABI layout for `ChallengeRegistered(bytes32

@@ -326,7 +326,7 @@ pub mod abi {
         head.extend_from_slice(&signature.commitment_y.to_be_bytes::<32>());
         head.extend_from_slice(&signature.z.to_be_bytes::<32>());
         head.extend_from_slice(&encode_bytes_tail(data));
-        selector_call([0x66, 0x14, 0x02, 0xfa], &head)
+        selector_call(crate::generated::charter_abi::hub_custodian::EXECUTE_SELECTOR, &head)
     }
 
     /// `rotateGroupKey(uint256,uint256)` — `0xef23921e`.
@@ -334,7 +334,7 @@ pub mod abi {
         let mut rest = Vec::with_capacity(64);
         rest.extend_from_slice(&group_key_x.to_be_bytes::<32>());
         rest.extend_from_slice(&group_key_y.to_be_bytes::<32>());
-        selector_call([0xef, 0x23, 0x92, 0x1e], &rest)
+        selector_call(crate::generated::charter_abi::hub_custodian::ROTATE_GROUP_KEY_SELECTOR, &rest)
     }
 
     /// `isValidSignature(bytes32,bytes)` — `0x1626ba7e`.
@@ -344,7 +344,7 @@ pub mod abi {
         head.extend_from_slice(hash.as_slice());
         head.extend_from_slice(&U256::from(HEAD_WORDS * 32).to_be_bytes::<32>());
         head.extend_from_slice(&encode_bytes_tail(signature));
-        selector_call([0x16, 0x26, 0xba, 0x7e], &head)
+        selector_call(crate::generated::charter_abi::hub_custodian::IS_VALID_SIGNATURE_SELECTOR, &head)
     }
 
     /// `operationHash(uint256,address,uint256,bytes)` — `0xc03a59f5`.
@@ -356,22 +356,22 @@ pub mod abi {
         head.extend_from_slice(&value.to_be_bytes::<32>());
         head.extend_from_slice(&U256::from(HEAD_WORDS * 32).to_be_bytes::<32>());
         head.extend_from_slice(&encode_bytes_tail(data));
-        selector_call([0xc0, 0x3a, 0x59, 0xf5], &head)
+        selector_call(crate::generated::charter_abi::hub_custodian::OPERATION_HASH_SELECTOR, &head)
     }
 
     /// `nonce()` — `0xaffed0e0`.
     pub fn encode_nonce() -> Vec<u8> {
-        [0xaf, 0xfe, 0xd0, 0xe0].to_vec()
+        crate::generated::charter_abi::hub_custodian::NONCE_SELECTOR.to_vec()
     }
 
     /// `groupKeyX()` — `0x2104fa88`.
     pub fn encode_group_key_x() -> Vec<u8> {
-        [0x21, 0x04, 0xfa, 0x88].to_vec()
+        crate::generated::charter_abi::hub_custodian::GROUP_KEY_X_SELECTOR.to_vec()
     }
 
     /// `groupKeyY()` — `0xb0657524`.
     pub fn encode_group_key_y() -> Vec<u8> {
-        [0xb0, 0x65, 0x75, 0x24].to_vec()
+        crate::generated::charter_abi::hub_custodian::GROUP_KEY_Y_SELECTOR.to_vec()
     }
 
     /// `GroupSignature` ABI-encoded as the raw 96-byte `isValidSignature`
@@ -423,22 +423,13 @@ pub mod abi {
 }
 
 /// `keccak256(EventSignature)` topic0 hashes for `HubCustodian`'s four
-/// events — pinned by the unit tests below via real `keccak256` of each
-/// event's exact Solidity signature string (the same computation `cast
-/// sig-event "Executed(uint256,address,uint256,bytes)"` performs), so
-/// `crates/daemon/src/hub_custodian_rpc.rs` can classify a real
-/// `eth_getLogs` entry's `topics[0]` without a second ABI parser.
+/// events — re-exported from the generated, ABI-derived
+/// `crate::generated::charter_abi::hub_custodian` module (never a
+/// hand-pasted table) so `crates/daemon/src/hub_custodian_rpc.rs` can
+/// classify a real `eth_getLogs` entry's `topics[0]` without a second ABI
+/// parser.
 pub mod events {
-    /// `Executed(uint256,address,uint256,bytes)`.
-    pub const EXECUTED_TOPIC0: [u8; 32] = [
-        0x1f, 0x92, 0x0d, 0xbd, 0xa5, 0x97, 0xd7, 0xbf, 0x95, 0x03, 0x54, 0x64, 0x17, 0x0f, 0xa5, 0x8d, 0x0a, 0x4b,
-        0x57, 0xf1, 0x3a, 0x1c, 0x31, 0x5a, 0xce, 0x67, 0x93, 0xb9, 0xf6, 0x36, 0x88, 0xb8,
-    ];
-    /// `GroupKeyRotated(uint256,uint256)`.
-    pub const GROUP_KEY_ROTATED_TOPIC0: [u8; 32] = [
-        0xfa, 0x91, 0x9f, 0xe9, 0x62, 0xba, 0x50, 0x82, 0x4b, 0x57, 0xe0, 0x47, 0x0b, 0x01, 0xbe, 0xca, 0x15, 0x27,
-        0xe3, 0xc3, 0x6c, 0x9b, 0x6b, 0x31, 0xec, 0x86, 0x09, 0x59, 0xee, 0x06, 0x7e, 0xa9,
-    ];
+    pub use crate::generated::charter_abi::hub_custodian::{EXECUTED_TOPIC0, GROUP_KEY_ROTATED_TOPIC0};
 }
 
 #[cfg(test)]
