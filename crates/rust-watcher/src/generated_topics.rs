@@ -15,7 +15,7 @@
 pub const ADJUDICATOR_EVENT_TOPIC0S: &[(&str, &str)] = &[
     ("AllocationUpdated(bytes32,address,uint256,uint256)", "0e704ff99caf8149a27bcf6efefe38c2d476854d60a730de564066947ebc9b99"),
     ("ChallengeCleared(bytes32,uint48)", "07da0a0674fb921e484018c8b81d80e292745e5d8ed134b580c8b9c631c5e9e0"),
-    ("ChallengeRegistered(bytes32,uint256,(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))", "94bcf4c9719d5376c14d0d259d0f356d50a8e7e6582e96cbf5bc3f59e417a1c2"),
+    ("ChallengeRegistered(bytes32,uint256,(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))", "efc5c5e28c6899e34a1b552da2f5c4fdecca65300356bc2abde6301246272e08"),
     ("Checkpointed(bytes32,uint48)", "f3f2d5574c50e581f1a2371fac7dee87f7c6d599a496765fbfa2547ce7fd5f1a"),
     ("Concluded(bytes32,uint256)", "a705f9e41253d7daeb0b590786ffd8279e336e33148463ca6cac1852ff6cf578"),
     ("Deposited(bytes32,address,uint256)", "87d4c0b5e30d6808bc8a94ba1c4d839b29d664151551a31753387ee9ef48429b"),

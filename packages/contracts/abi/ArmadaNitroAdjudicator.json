@@ -357,9 +357,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -458,9 +470,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -668,9 +692,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -768,9 +804,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -930,9 +978,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -1030,9 +1090,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -1165,9 +1237,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -1681,9 +1765,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -2071,9 +2167,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [
@@ -2171,9 +2279,21 @@
                     "type": "address"
                   },
                   {
-                    "internalType": "bytes",
+                    "components": [
+                      {
+                        "internalType": "enum AdjudicatorSol.AssetType",
+                        "name": "assetType",
+                        "type": "uint8"
+                      },
+                      {
+                        "internalType": "bytes",
+                        "name": "metadata",
+                        "type": "bytes"
+                      }
+                    ],
+                    "internalType": "struct AdjudicatorSol.AssetMetadata",
                     "name": "assetMetadata",
-                    "type": "bytes"
+                    "type": "tuple"
                   },
                   {
                     "components": [

@@ -1295,10 +1295,23 @@ impl From<&nitro_abi::Allocation> for AllocationEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AssetMetadataEvent {
+    #[serde(rename = "assetType")]
+    pub asset_type: u8,
+    pub metadata: String,
+}
+
+impl From<&nitro_abi::AssetMetadata> for AssetMetadataEvent {
+    fn from(m: &nitro_abi::AssetMetadata) -> Self {
+        AssetMetadataEvent { asset_type: m.asset_type, metadata: format!("0x{}", lower_hex(&m.metadata)) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SingleAssetExitEvent {
     pub asset: String,
     #[serde(rename = "assetMetadata")]
-    pub asset_metadata: String,
+    pub asset_metadata: AssetMetadataEvent,
     pub allocations: Vec<AllocationEvent>,
 }
 
@@ -1306,7 +1319,7 @@ impl From<&nitro_abi::SingleAssetExit> for SingleAssetExitEvent {
     fn from(e: &nitro_abi::SingleAssetExit) -> Self {
         SingleAssetExitEvent {
             asset: lower_addr(e.asset),
-            asset_metadata: format!("0x{}", lower_hex(&e.asset_metadata)),
+            asset_metadata: AssetMetadataEvent::from(&e.asset_metadata),
             allocations: e.allocations.iter().map(AllocationEvent::from).collect(),
         }
     }
@@ -2359,8 +2372,8 @@ mod tests {
         assert_eq!(
             challenge_registered_topic0().0,
             [
-                0x94, 0xbc, 0xf4, 0xc9, 0x71, 0x9d, 0x53, 0x76, 0xc1, 0x4d, 0x0d, 0x25, 0x9d, 0x0f, 0x35, 0x6d, 0x50,
-                0xa8, 0xe7, 0xe6, 0x58, 0x2e, 0x96, 0xcb, 0xf5, 0xbc, 0x3f, 0x59, 0xe4, 0x17, 0xa1, 0xc2,
+                0xef, 0xc5, 0xc5, 0xe2, 0x8c, 0x68, 0x99, 0xe3, 0x4a, 0x1b, 0x55, 0x2d, 0xa2, 0xf5, 0xc4, 0xfd, 0xec,
+                0xca, 0x65, 0x30, 0x03, 0x56, 0xbc, 0x2a, 0xbd, 0xe6, 0x30, 0x12, 0x46, 0x27, 0x2e, 0x08,
             ]
         );
         assert_eq!(

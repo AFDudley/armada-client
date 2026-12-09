@@ -6,12 +6,12 @@
     "ArmadaNitroAdjudicator.json": {
       "charter_contract": "AdjudicatorSol",
       "repo": "AFDudley/armada-laconic-mono",
-      "commit": "dd70133597f7c4644e4a556391ce7fab74a830c2",
-      "worktree": ".worktrees/w2-adjudicator-machine-and-statements",
+      "commit": "109790cd14da8dd52ef2ab9bb1400aacac1a76e5",
+      "worktree": ".worktrees/w3-adjudicator-consensus-selector-unify",
       "charter_source_path": "armada-sol/out/AdjudicatorSol.sol",
-      "charter_source_sha256": "3bc88a7d4141fdfc6ad1fc77d9f1263fe99b287ca56346db67e78d0d39d8b620",
-      "abi_sha256": "4f5428893fec8cbbd1688b63b23c61aae571497ea8fc172967d573a14d7b9efb",
-      "note": "Full-Nitro parity: channelNonce, multi-asset SingleAssetExit[] + assetIndex, appDefinition + IForceMoveApp, respond(...), ForceMove proof++[candidate] with SignedVariablePart/RecoveredVariablePart.signedBy bitmask, the real \"forceMove\" string-literal challenger domain separation (preferred over the sibling w2-adjudicatorsol-full-charter worktree's FORCE_MOVE_TAG constant form, which predates this literal update), held>0 incremental top-ups, Guarantee/reclaim, AllocationType.SHIELD=3."
+      "charter_source_sha256": "180954ac01430a97b02a8758e8828a2bbe00fffeaf10cc381debbd6965591787",
+      "abi_sha256": "20b26fcdd43f05937a66e42a797cd9dacdd56d1e6b03315ea69aedd3ee789b8e",
+      "note": "Full-Nitro parity, now with SingleAssetExit.assetMetadata unified onto ConsensusAppSol's canonical AssetMetadata{uint8 assetType; bytes metadata} struct (selector 0x9936d812, replacing the prior flat-bytes shape that produced the mismatched 0x96444bcf selector): channelNonce, multi-asset SingleAssetExit[] + assetIndex, appDefinition + IForceMoveApp, respond(...), ForceMove proof++[candidate] with SignedVariablePart/RecoveredVariablePart.signedBy bitmask, the real \"forceMove\" string-literal challenger domain separation, held>0 incremental top-ups, Guarantee/reclaim, AllocationType.SHIELD=3."
     },
     "HubCustodianSol.json": {
       "charter_contract": "HubCustodianSol",

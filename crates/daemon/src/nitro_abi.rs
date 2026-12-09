@@ -1,10 +1,14 @@
 //! Full-Nitro `AdjudicatorSol` struct ABI encode/decode: `FixedPart`,
-//! `Allocation`, `SingleAssetExit`, `VariablePart`, `ChannelSignature`,
-//! `SignedVariablePart` — the typed domain model matching the real
-//! compiled `packages/contracts/abi/ArmadaNitroAdjudicator.json` (labbook
+//! `Allocation`, `AssetMetadata`, `SingleAssetExit`, `VariablePart`,
+//! `ChannelSignature`, `SignedVariablePart` — the typed domain model
+//! matching the real compiled
+//! `packages/contracts/abi/ArmadaNitroAdjudicator.json` (labbook
 //! `2026-12-09-charter-full-dsl-and-nitro-scope.md` Ruling 2: full Nitro
 //! parity, `channelNonce`/multi-asset `SingleAssetExit[]`/`appDefinition`/
-//! `held > 0`/`Guarantee`/`reclaim`).
+//! `held > 0`/`Guarantee`/`reclaim`; armada-laconic-mono commit
+//! `109790cd14`: `SingleAssetExit.assetMetadata` unified onto
+//! `ConsensusAppSol`'s canonical `AssetMetadata{uint8 assetType; bytes
+//! metadata}` struct, selector `0x9936d812`).
 //!
 //! Shared by `checkpoint_abi.rs` (encoding a real `checkpoint(FixedPart,
 //! SignedVariablePart[], SignedVariablePart)` call) and `watcher.rs`
@@ -30,12 +34,23 @@ pub struct Allocation {
     pub metadata: Vec<u8>,
 }
 
-/// `AdjudicatorSol.SingleAssetExit(address asset, bytes assetMetadata,
-/// Allocation[] allocations)`.
+/// `AdjudicatorSol.AssetMetadata(uint8 assetType, bytes metadata)` — the
+/// same nested struct `ConsensusAppSol`'s `stateIsSupported` declares;
+/// `SingleAssetExit.assetMetadata` was unified onto this shape (from a
+/// flat `bytes`) by armada-laconic-mono commit `109790cd14` to make the
+/// two contracts' `0x9936d812` staticcall selector agree byte-for-byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetMetadata {
+    pub asset_type: u8,
+    pub metadata: Vec<u8>,
+}
+
+/// `AdjudicatorSol.SingleAssetExit(address asset, AssetMetadata
+/// assetMetadata, Allocation[] allocations)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SingleAssetExit {
     pub asset: Address,
-    pub asset_metadata: Vec<u8>,
+    pub asset_metadata: AssetMetadata,
     pub allocations: Vec<Allocation>,
 }
 
@@ -156,12 +171,22 @@ pub fn decode_allocation(data: &[u8], at: usize) -> Result<Allocation, String> {
     Ok(Allocation { destination, amount, allocation_type, metadata })
 }
 
+/// Decodes one `AssetMetadata` tuple whose own head starts at absolute
+/// offset `at`.
+pub fn decode_asset_metadata(data: &[u8], at: usize) -> Result<AssetMetadata, String> {
+    let asset_type = read_u8(data, at)?;
+    let metadata_offset = read_usize(data, at + 32)?;
+    let metadata = read_bytes(data, at.checked_add(metadata_offset).ok_or("ABI offset overflow")?)?.to_vec();
+    Ok(AssetMetadata { asset_type, metadata })
+}
+
 /// Decodes one `SingleAssetExit` tuple whose own head starts at absolute
 /// offset `at`.
 pub fn decode_single_asset_exit(data: &[u8], at: usize) -> Result<SingleAssetExit, String> {
     let asset = read_address(data, at)?;
     let asset_metadata_offset = read_usize(data, at + 32)?;
-    let asset_metadata = read_bytes(data, at.checked_add(asset_metadata_offset).ok_or("ABI offset overflow")?)?.to_vec();
+    let asset_metadata =
+        decode_asset_metadata(data, at.checked_add(asset_metadata_offset).ok_or("ABI offset overflow")?)?;
     let allocations_offset = read_usize(data, at + 64)?;
     let allocations =
         decode_dynamic_array(data, at.checked_add(allocations_offset).ok_or("ABI offset overflow")?, decode_allocation)?;
@@ -289,8 +314,18 @@ fn encode_allocation(a: &Allocation) -> Vec<u8> {
     out
 }
 
+fn encode_asset_metadata(m: &AssetMetadata) -> Vec<u8> {
+    let metadata_block = encode_bytes_block(&m.metadata);
+    let head_len = 2 * WORD;
+    let mut out = Vec::with_capacity(head_len + metadata_block.len());
+    out.extend_from_slice(&word_u8(m.asset_type));
+    out.extend_from_slice(&word_u64(head_len as u64));
+    out.extend_from_slice(&metadata_block);
+    out
+}
+
 fn encode_single_asset_exit(e: &SingleAssetExit) -> Vec<u8> {
-    let asset_metadata_block = encode_bytes_block(&e.asset_metadata);
+    let asset_metadata_block = encode_asset_metadata(&e.asset_metadata);
     let allocation_blocks: Vec<Vec<u8>> = e.allocations.iter().map(encode_allocation).collect();
     let allocations_block = encode_dynamic_array_block(&allocation_blocks);
     let head_len = 3 * WORD;
@@ -390,7 +425,7 @@ mod tests {
             variable_part: VariablePart {
                 outcome: vec![SingleAssetExit {
                     asset: Address::from_slice(&[0x11; 20]),
-                    asset_metadata: vec![0xaa, 0xbb],
+                    asset_metadata: AssetMetadata { asset_type: 1, metadata: vec![0xaa, 0xbb] },
                     allocations: vec![Allocation {
                         destination: B256::from([0x22; 32]),
                         amount: U256::from(1_000u64),

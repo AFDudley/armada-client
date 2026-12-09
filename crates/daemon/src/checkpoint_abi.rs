@@ -117,8 +117,12 @@ mod tests {
         // Independent of this module's own `CHECKPOINT_SELECTOR` import:
         // `cast sig` over the real Charter `AdjudicatorSol.sol` source
         // (`packages/contracts/abi/SOURCE.json`)'s `checkpoint` function
-        // independently hashes to the same 4 bytes — `0xbd6a7d2e`.
-        assert_eq!(checkpoint_selector(), [0xbd, 0x6a, 0x7d, 0x2e]);
+        // independently hashes to the same 4 bytes — `0xa7a8bba2`
+        // (armada-laconic-mono commit `109790cd14`: `SingleAssetExit.
+        // assetMetadata` unified onto `AssetMetadata{uint8,bytes}`,
+        // shifting the selector from the prior flat-`bytes` shape's
+        // `0xbd6a7d2e`).
+        assert_eq!(checkpoint_selector(), [0xa7, 0xa8, 0xbb, 0xa2]);
     }
 
     #[test]

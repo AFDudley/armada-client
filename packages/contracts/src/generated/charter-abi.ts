@@ -84,9 +84,9 @@ export const ArmadaNitroAdjudicator_ALLOCATION_UPDATED_TOPIC0: `0x${string}` =
 /** `ChallengeCleared(bytes32,uint48)` */
 export const ArmadaNitroAdjudicator_CHALLENGE_CLEARED_TOPIC0: `0x${string}` =
   "0x07da0a0674fb921e484018c8b81d80e292745e5d8ed134b580c8b9c631c5e9e0";
-/** `ChallengeRegistered(bytes32,uint256,(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
+/** `ChallengeRegistered(bytes32,uint256,(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
 export const ArmadaNitroAdjudicator_CHALLENGE_REGISTERED_TOPIC0: `0x${string}` =
-  "0x94bcf4c9719d5376c14d0d259d0f356d50a8e7e6582e96cbf5bc3f59e417a1c2";
+  "0xefc5c5e28c6899e34a1b552da2f5c4fdecca65300356bc2abde6301246272e08";
 /** `Checkpointed(bytes32,uint48)` */
 export const ArmadaNitroAdjudicator_CHECKPOINTED_TOPIC0: `0x${string}` =
   "0xf3f2d5574c50e581f1a2371fac7dee87f7c6d599a496765fbfa2547ce7fd5f1a";
@@ -99,15 +99,15 @@ export const ArmadaNitroAdjudicator_DEPOSITED_TOPIC0: `0x${string}` =
 /** `Reclaimed(bytes32)` */
 export const ArmadaNitroAdjudicator_RECLAIMED_TOPIC0: `0x${string}` =
   "0xbe9e485e7f7ace1eaf2897ca5483cdb8bf05d65d8b660c18070acc7596529446";
-/** `challenge((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]),(uint8,bytes32,bytes32,bytes))` */
+/** `challenge((address[],uint64,address,uint48),(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]),(uint8,bytes32,bytes32,bytes))` */
 export const ArmadaNitroAdjudicator_CHALLENGE_SELECTOR: `0x${string}` =
-  "0x736875ee";
-/** `checkpoint((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
+  "0xcba9b01c";
+/** `checkpoint((address[],uint64,address,uint48),(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
 export const ArmadaNitroAdjudicator_CHECKPOINT_SELECTOR: `0x${string}` =
-  "0xbd6a7d2e";
-/** `conclude((address[],uint64,address,uint48),(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
+  "0xa7a8bba2";
+/** `conclude((address[],uint64,address,uint48),(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
 export const ArmadaNitroAdjudicator_CONCLUDE_SELECTOR: `0x${string}` =
-  "0x803a40ac";
+  "0x17ffba0c";
 /** `depositBinding(bytes32,uint256)` */
 export const ArmadaNitroAdjudicator_DEPOSIT_BINDING_SELECTOR: `0x${string}` =
   "0x8955dbd7";
@@ -125,12 +125,12 @@ export const ArmadaNitroAdjudicator_IS_ASSET_SELECTOR: `0x${string}` =
   "0xc87fa42a";
 /** `pool()` */
 export const ArmadaNitroAdjudicator_POOL_SELECTOR: `0x${string}` = "0x16f0115b";
-/** `reclaim((bytes32,(address[],uint64,address,uint48),((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),bytes,uint256,uint256,bytes32,bytes,uint256),bytes,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
+/** `reclaim((bytes32,(address[],uint64,address,uint48),((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),bytes,uint256,uint256,bytes32,bytes,uint256),bytes,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
 export const ArmadaNitroAdjudicator_RECLAIM_SELECTOR: `0x${string}` =
-  "0x497e0842";
-/** `stateIsSupported((address[],uint64,address,uint48),bytes32,(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,bytes,(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
+  "0xccdeebe5";
+/** `stateIsSupported((address[],uint64,address,uint48),bytes32,(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[])[],(((address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],bytes,uint48,bool),(uint8,bytes32,bytes32,bytes)[]))` */
 export const ArmadaNitroAdjudicator_STATE_IS_SUPPORTED_SELECTOR: `0x${string}` =
-  "0xf94aba1c";
+  "0x72612e02";
 /** `transfer(uint256,bytes32,bytes,bytes32,uint256[],uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
 export const ArmadaNitroAdjudicator_TRANSFER_SELECTOR: `0x${string}` =
   "0xa38d4332";
