@@ -27,6 +27,7 @@
 // `packages/contracts/abi/ArmadaNitroAdjudicator.json` is replaced; nothing
 // about this script is specific to the current flat-event shape.
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { format as prettierFormat } from "prettier";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { keccak256, toUtf8Bytes } from "ethers";
@@ -209,7 +210,7 @@ function renderTs(allBindings) {
   return lines.join("\n");
 }
 
-function main() {
+async function main() {
   const check = process.argv.includes("--check");
 
   const allBindings = CONTRACTS.map(({ abiFile, contractName }) => {
@@ -219,7 +220,13 @@ function main() {
   });
 
   const rust = renderRust(allBindings);
-  const ts = renderTs(allBindings);
+  // `prettier`-formatted so this generator's own output is byte-identical
+  // to what the repo's `prettier` pre-commit hook would otherwise rewrite
+  // it to — `--check` must compare against the SAME bytes the hook leaves
+  // committed, not the generator's raw (unformatted) template output.
+  const ts = await prettierFormat(renderTs(allBindings), {
+    parser: "typescript",
+  });
 
   if (check) {
     let ok = true;
@@ -259,4 +266,4 @@ function main() {
   }
 }
 
-main();
+await main();
