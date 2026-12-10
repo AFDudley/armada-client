@@ -26,6 +26,7 @@ use crate::http::Response;
 use crate::hub_custodian_rpc::{HubCustodianRpcClient, Log};
 use crate::nitro_abi;
 use crate::poseidon::{poseidon3, SNARK_SCALAR_FIELD};
+use crate::raw_tx;
 use crate::server::AppState;
 use crate::{dto, store};
 
@@ -1597,6 +1598,17 @@ pub struct PollerConfig {
     /// `SubmitCheckpoint` effect still persists its `watchtower_response`
     /// row (`tx_hash: NULL`) but never calls out to the chain.
     pub checkpoint_sender: Option<Address>,
+    /// Pebble arc-dc6 follow-up: when configured (`--checkpoint-signer`),
+    /// the watchtower signs its own `checkpoint()` transaction locally
+    /// with this real secp256k1 key and broadcasts it via
+    /// `eth_sendRawTransaction` (`raw_tx.rs`'s own doc comment) — the
+    /// only broadcast path a real PoS `geth` node with no unlocked
+    /// accounts accepts. `None` preserves the historical
+    /// `eth_sendTransaction` path through `checkpoint_sender` above
+    /// unchanged (every anvil test in this crate's `tests/` directory,
+    /// whose dev accounts are pre-unlocked, keeps using that path).
+    /// Takes priority over `checkpoint_sender` when both are configured.
+    pub checkpoint_signer: Option<Arc<raw_tx::LocalSigner>>,
 }
 
 struct PendingPoolRow {
@@ -1979,19 +1991,35 @@ impl EvmPoller {
         }
         drop(state_guard);
 
-        if let (Some(adjudicator), Some(sender)) = (self.cfg.adjudicator, self.cfg.checkpoint_sender) {
-            for (rowid, channel_id, held_turn, challenge_turn) in checkpoint_rowids {
-                let registered = lookup_registered_checkpoint(&conn, channel_id, challenge_turn)?;
-                let calldata =
-                    registered.unwrap_or_else(|| checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn));
-                let tx_hash = client
-                    .send_transaction(sender, adjudicator, &calldata, checkpoint_abi::CHECKPOINT_GAS_LIMIT)
-                    .map_err(|e| format!("checkpoint() broadcast failed for channel {channel_id}: {e}"))?;
-                conn.execute(
-                    "UPDATE watchtower_response SET tx_hash = ?1 WHERE id = ?2",
-                    params![format!("0x{}", hex::encode(tx_hash.as_slice())), rowid],
-                )
-                .map_err(|e| e.to_string())?;
+        if let Some(adjudicator) = self.cfg.adjudicator {
+            if self.cfg.checkpoint_signer.is_some() || self.cfg.checkpoint_sender.is_some() {
+                for (rowid, channel_id, held_turn, challenge_turn) in checkpoint_rowids {
+                    let registered = lookup_registered_checkpoint(&conn, channel_id, challenge_turn)?;
+                    let calldata = registered
+                        .unwrap_or_else(|| checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn));
+                    let tx_hash = match &self.cfg.checkpoint_signer {
+                        Some(signer) => signer
+                            .sign_and_send(
+                                client,
+                                self.cfg.chain_id,
+                                adjudicator,
+                                &calldata,
+                                checkpoint_abi::CHECKPOINT_GAS_LIMIT,
+                            )
+                            .map_err(|e| format!("checkpoint() broadcast failed for channel {channel_id}: {e}"))?,
+                        None => {
+                            let sender = self.cfg.checkpoint_sender.expect("checked by the outer `if`");
+                            client
+                                .send_transaction(sender, adjudicator, &calldata, checkpoint_abi::CHECKPOINT_GAS_LIMIT)
+                                .map_err(|e| format!("checkpoint() broadcast failed for channel {channel_id}: {e}"))?
+                        }
+                    };
+                    conn.execute(
+                        "UPDATE watchtower_response SET tx_hash = ?1 WHERE id = ?2",
+                        params![format!("0x{}", hex::encode(tx_hash.as_slice())), rowid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
         }
 

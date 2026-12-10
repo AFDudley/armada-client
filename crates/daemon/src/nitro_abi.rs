@@ -22,7 +22,7 @@
 //! Armada-specific beyond matching the Charter ABI's own declared types.
 #![forbid(unsafe_code)]
 
-use armada_crypto::{Address, B256, U256};
+use armada_crypto::{keccak256, Address, B256, U256};
 
 /// `AdjudicatorSol.Allocation(bytes32 destination, uint256 amount, uint8
 /// allocationType, bytes metadata)`.
@@ -416,6 +416,96 @@ pub fn encode_checkpoint_args(fixed_part: &FixedPart, proof: &[SignedVariablePar
     out
 }
 
+/// ABI-encodes `challenge(FixedPart fixedPart, SignedVariablePart[]
+/// proof, SignedVariablePart candidate, ChannelSignature challengerSig)`'s
+/// arguments ONLY — the caller prepends the real 4-byte `challenge()`
+/// selector (`challenge_selector()` below). Every one of
+/// `FixedPart`/`SignedVariablePart[]`/`SignedVariablePart`/
+/// `ChannelSignature` is itself dynamic (each contains at least one
+/// dynamic field), so the 4-word top-level head is four offsets, never
+/// an inlined static value. Used only by a live PoS fixturenet test
+/// playing "the adversary" broadcasting a stale, already-signed state
+/// directly — `armada-daemon` itself never calls `challenge()`.
+pub fn encode_challenge_args(
+    fixed_part: &FixedPart,
+    proof: &[SignedVariablePart],
+    candidate: &SignedVariablePart,
+    challenger_sig: &ChannelSignature,
+) -> Vec<u8> {
+    let fixed_part_block = encode_fixed_part(fixed_part);
+    let proof_blocks: Vec<Vec<u8>> = proof.iter().map(encode_signed_variable_part).collect();
+    let proof_block = encode_dynamic_array_block(&proof_blocks);
+    let candidate_block = encode_signed_variable_part(candidate);
+    let challenger_sig_block = encode_channel_signature(challenger_sig);
+
+    let head_len = 4 * WORD;
+    let mut out = Vec::with_capacity(
+        head_len + fixed_part_block.len() + proof_block.len() + candidate_block.len() + challenger_sig_block.len(),
+    );
+    out.extend_from_slice(&word_u64(head_len as u64));
+    out.extend_from_slice(&word_u64((head_len + fixed_part_block.len()) as u64));
+    out.extend_from_slice(&word_u64((head_len + fixed_part_block.len() + proof_block.len()) as u64));
+    out.extend_from_slice(&word_u64(
+        (head_len + fixed_part_block.len() + proof_block.len() + candidate_block.len()) as u64,
+    ));
+    out.extend_from_slice(&fixed_part_block);
+    out.extend_from_slice(&proof_block);
+    out.extend_from_slice(&candidate_block);
+    out.extend_from_slice(&challenger_sig_block);
+    out
+}
+
+/// `keccak256("challenge(...)")[0..4]` — the generated, ABI-derived
+/// selector (never hand-pasted), mirroring `checkpoint_abi::
+/// checkpoint_selector`.
+pub fn challenge_selector() -> [u8; 4] {
+    armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CHALLENGE_SELECTOR
+}
+
+/// `AdjudicatorSol.getChannelIdOf`: `keccak256(abi.encode(
+/// fixedPart.participants, fixedPart.channelNonce,
+/// fixedPart.appDefinition, fixedPart.challengeDuration))` — the exact
+/// preimage `encode_fixed_part` already produces for a standalone
+/// `(address[], uint64, address, uint48)` tuple.
+pub fn channel_id_of(fixed_part: &FixedPart) -> B256 {
+    keccak256(encode_fixed_part(fixed_part))
+}
+
+/// `AdjudicatorSol.stateHashOf`: `keccak256(abi.encode(channelId,
+/// vp.appData, vp.outcome, vp.turnNum, vp.isFinal))` — NOTE the field
+/// order (`appData` before `outcome`) differs from `VariablePart`'s own
+/// struct declaration order (`outcome` before `appData`), so this is its
+/// own preimage, never `encode_variable_part`'s output reused.
+pub fn state_hash_of(channel_id: B256, vp: &VariablePart) -> B256 {
+    let app_data_block = encode_bytes_block(&vp.app_data);
+    let outcome_blocks: Vec<Vec<u8>> = vp.outcome.iter().map(encode_single_asset_exit).collect();
+    let outcome_block = encode_dynamic_array_block(&outcome_blocks);
+
+    let head_len = 5 * WORD;
+    let mut out = Vec::with_capacity(head_len + app_data_block.len() + outcome_block.len());
+    out.extend_from_slice(channel_id.as_slice());
+    out.extend_from_slice(&word_u64(head_len as u64));
+    out.extend_from_slice(&word_u64((head_len + app_data_block.len()) as u64));
+    out.extend_from_slice(&word_u64(vp.turn_num));
+    out.extend_from_slice(&word_bool(vp.is_final));
+    out.extend_from_slice(&app_data_block);
+    out.extend_from_slice(&outcome_block);
+    keccak256(out)
+}
+
+/// `AdjudicatorSol.challenge`'s own `challengeDigest`:
+/// `keccak256(abi.encode(stateHash, "forceMove"))` — the digest a
+/// participant's `challengerSig` authorizes.
+pub fn forcemove_challenge_digest(state_hash: B256) -> B256 {
+    let msg_block = encode_bytes_block(b"forceMove");
+    let head_len = 2 * WORD;
+    let mut out = Vec::with_capacity(head_len + msg_block.len());
+    out.extend_from_slice(state_hash.as_slice());
+    out.extend_from_slice(&word_u64(head_len as u64));
+    out.extend_from_slice(&msg_block);
+    keccak256(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +616,77 @@ mod tests {
         let expected_hex = include_str!("../testdata/checkpoint_known_answer.hex").trim();
         let expected = armada_crypto::hex::decode(expected_hex.strip_prefix("0x").unwrap()).expect("valid hex fixture");
         assert_eq!(calldata, expected);
+    }
+
+    /// Known-answer test against reality (`docs/test-validity.md`): the
+    /// SAME `(fixedPart, proof, candidate)` values plus a `challengerSig`
+    /// this module invents, ABI-encoded independently by the real `cast
+    /// calldata "challenge(...)" ...` (a separate `alloy`-based
+    /// implementation, never this module's own code) — byte-for-byte,
+    /// selector included. Proves `encode_challenge_args` (plus the
+    /// generated `CHALLENGE_SELECTOR`) produces the exact calldata the
+    /// real contract's own ABI expects.
+    #[test]
+    fn encode_challenge_args_matches_a_real_cast_calldata_encoding() {
+        let fixed_part = FixedPart {
+            participants: vec![Address::from_slice(&[0x01; 20]), Address::from_slice(&[0x02; 20])],
+            channel_nonce: 7,
+            app_definition: Address::from_slice(&[0x55; 20]),
+            challenge_duration: 100,
+        };
+        let proof = vec![sample_signed_variable_part(1)];
+        let candidate = sample_signed_variable_part(2);
+        let challenger_sig =
+            ChannelSignature { v: 28, r: B256::from([0x66; 32]), s: B256::from([0x77; 32]), raw: vec![0x01, 0x02] };
+
+        let args = encode_challenge_args(&fixed_part, &proof, &candidate, &challenger_sig);
+        let mut calldata = challenge_selector().to_vec();
+        calldata.extend_from_slice(&args);
+
+        let expected_hex = include_str!("../testdata/challenge_known_answer.hex").trim();
+        let expected = armada_crypto::hex::decode(expected_hex.strip_prefix("0x").unwrap()).expect("valid hex fixture");
+        assert_eq!(calldata, expected);
+    }
+
+    /// Known-answer test against reality: `cast abi-encode
+    /// "f(address[],uint64,address,uint48)" ... | cast keccak` over the
+    /// SAME `fixedPart` the two tests above use.
+    #[test]
+    fn channel_id_of_matches_a_real_cast_keccak_known_answer() {
+        let fixed_part = FixedPart {
+            participants: vec![Address::from_slice(&[0x01; 20]), Address::from_slice(&[0x02; 20])],
+            channel_nonce: 7,
+            app_definition: Address::from_slice(&[0x55; 20]),
+            challenge_duration: 100,
+        };
+        let expected: B256 =
+            "0xab9b00eb7318fac4aeb595a2df62ef1b617b0137e0f0c38403e491c22a4a9a4e".parse().expect("valid B256");
+        assert_eq!(channel_id_of(&fixed_part), expected);
+    }
+
+    /// Known-answer test against reality: `cast abi-encode
+    /// "f(bytes32,bytes,(address,(uint8,bytes),(bytes32,uint256,uint8,bytes)[])[],uint48,bool)"
+    /// ... | cast keccak` over `channel_id_of`'s own known-answer output
+    /// above and `sample_signed_variable_part(1)`'s `variable_part`.
+    #[test]
+    fn state_hash_of_matches_a_real_cast_keccak_known_answer() {
+        let channel_id: B256 =
+            "0xab9b00eb7318fac4aeb595a2df62ef1b617b0137e0f0c38403e491c22a4a9a4e".parse().expect("valid B256");
+        let vp = sample_signed_variable_part(1).variable_part;
+        let expected: B256 =
+            "0xcfa08461180d44eb4cff81504380fbb25a937c58b8a8c4c5e82f043ec3e3acff".parse().expect("valid B256");
+        assert_eq!(state_hash_of(channel_id, &vp), expected);
+    }
+
+    /// Known-answer test against reality: `cast abi-encode "f(bytes32,string)"
+    /// <stateHash> "forceMove" | cast keccak` over `state_hash_of`'s own
+    /// known-answer output above.
+    #[test]
+    fn forcemove_challenge_digest_matches_a_real_cast_keccak_known_answer() {
+        let state_hash: B256 =
+            "0xcfa08461180d44eb4cff81504380fbb25a937c58b8a8c4c5e82f043ec3e3acff".parse().expect("valid B256");
+        let expected: B256 =
+            "0x092b5f857b9829a7832d8a93c6d91980906b8cf65030f96450b8d4d44b6d2e05".parse().expect("valid B256");
+        assert_eq!(forcemove_challenge_digest(state_hash), expected);
     }
 }

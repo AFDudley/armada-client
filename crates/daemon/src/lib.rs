@@ -25,6 +25,7 @@ pub mod metalex_funding;
 pub mod metalex_nitro;
 pub mod nitro_abi;
 pub mod poseidon;
+pub mod raw_tx;
 pub mod relay;
 pub mod routes;
 pub mod server;
@@ -105,8 +106,18 @@ pub struct Config {
     /// Pebble arc-28e: the EVM sender address for the relayer's real
     /// `eth_sendTransaction` calls when `evm_rpc_url` is configured.
     /// `None` means fetch `eth_accounts()[0]` from the RPC ONCE at
-    /// startup (`run` below) instead.
     pub relayer_sender: Option<Address>,
+    /// Pebble arc-dc6 follow-up: `--checkpoint-signer <0xPRIVATEKEY>` —
+    /// a raw secp256k1 private key hex. When configured, the
+    /// watchtower signs its own real `checkpoint()` transaction
+    /// locally and broadcasts it via `eth_sendRawTransaction`
+    /// (`raw_tx.rs`'s own doc comment), the only broadcast path a real
+    /// PoS `geth` node with no unlocked accounts accepts. `None`
+    /// preserves the historical `eth_sendTransaction` path via
+    /// `--relayer-sender`/`eth_accounts()[0]` unchanged (every anvil
+    /// test in this crate's `tests/` directory, whose dev accounts are
+    /// pre-unlocked, keeps using that path).
+    pub checkpoint_signer: Option<String>,
     /// Pebble arc-465: background EVM log polling interval in ms.
     /// `None` defaults to `1000` when `--evm-rpc-url` is configured;
     /// `Some(0)` disables background polling.
@@ -178,6 +189,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut relayer_npk: Option<B256> = None;
     let mut relayer_mpk: Option<B256> = None;
     let mut relayer_sender: Option<Address> = None;
+    let mut checkpoint_signer: Option<String> = None;
     let mut poll_interval_ms: Option<u64> = None;
     let mut deploy_block: u64 = 0;
     let mut gasless_wrapper: Option<Address> = None;
@@ -258,6 +270,11 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
             "--relayer-sender" => {
                 let value = args.get(i + 1).ok_or_else(|| CliError("--relayer-sender requires a value".to_string()))?;
                 relayer_sender = Some(parse_address_flag("--relayer-sender", value)?);
+                i += 2;
+            }
+            "--checkpoint-signer" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--checkpoint-signer requires a value".to_string()))?;
+                checkpoint_signer = Some(value.clone());
                 i += 2;
             }
             "--poll-interval-ms" => {
@@ -352,6 +369,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         relayer_npk,
         relayer_mpk,
         relayer_sender,
+        checkpoint_signer,
         poll_interval_ms,
         deploy_block,
         gasless_wrapper,
@@ -473,6 +491,16 @@ pub fn run(config: Config) -> std::io::Result<()> {
         if let Some(rpc_url) = &config.evm_rpc_url {
             let poller_client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
                 .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+            // Pebble arc-dc6 follow-up: the watchtower's own local
+            // secp256k1 checkpoint signer (`--checkpoint-signer`) — see
+            // `raw_tx.rs`'s own doc comment and `Config::checkpoint_signer`'s.
+            let checkpoint_signer = match &config.checkpoint_signer {
+                Some(hex_key) => Some(Arc::new(
+                    raw_tx::LocalSigner::from_private_key_hex(hex_key)
+                        .map_err(|e| std::io::Error::other(format!("--checkpoint-signer: {e}")))?,
+                )),
+                None => None,
+            };
             // Pebble arc-dc6 (AC-006/AC-008): the watchtower's own
             // checkpoint-broadcast sender — same resolution as the
             // relayer's own sender above (`--relayer-sender` or this
@@ -505,6 +533,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 pool: config.pool,
                 adjudicator: config.adjudicator,
                 checkpoint_sender,
+                checkpoint_signer,
             };
             if config.pool.is_some() || config.adjudicator.is_some() {
                 spawn_evm_poller(
@@ -534,6 +563,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 pool: Some(client_chain.pool),
                 adjudicator: None,
                 checkpoint_sender: None,
+                checkpoint_signer: None,
             };
             spawn_evm_poller(
                 Arc::clone(&shared_state),

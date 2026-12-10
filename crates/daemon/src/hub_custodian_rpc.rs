@@ -705,6 +705,43 @@ impl HubCustodianRpcClient {
         parse_b256(&result)
     }
 
+    /// `eth_sendRawTransaction`: broadcasts an already-signed raw
+    /// transaction (`raw_tx::Eip1559Transaction::sign`'s own output) —
+    /// the ONLY broadcast path a real PoS `geth` node with no unlocked
+    /// accounts accepts (see `raw_tx.rs`'s own doc comment).
+    pub fn send_raw_transaction(&self, raw: &[u8]) -> Result<B256, RpcError> {
+        let result = self.call("eth_sendRawTransaction", json!([hex_bytes(raw)]))?;
+        parse_b256(&result)
+    }
+
+    /// `eth_getTransactionCount(address, "pending")`: the next nonce a
+    /// local signer must use — `"pending"` (never `"latest"`) so two
+    /// transactions from the same sender queued in the same tick (or
+    /// still in the mempool from a prior tick) never collide on the same
+    /// nonce.
+    pub fn pending_transaction_count(&self, address: Address) -> Result<u64, RpcError> {
+        parse_hex_u64(&self.call("eth_getTransactionCount", json!([address.to_string(), "pending"]))?)
+    }
+
+    /// `eth_maxPriorityFeePerGas`: a real node's own suggested tip — the
+    /// `maxPriorityFeePerGas` a locally-signed EIP-1559 transaction uses.
+    pub fn max_priority_fee_per_gas(&self) -> Result<U256, RpcError> {
+        parse_hex_u256(&self.call("eth_maxPriorityFeePerGas", json!([]))?)
+    }
+
+    /// The latest block's real `baseFeePerGas` (EIP-1559; present on
+    /// every post-London chain, including this crate's own PoS
+    /// fixturenet target) — `maxFeePerGas` for a locally-signed
+    /// transaction is derived from this plus a generous multiplier
+    /// (`raw_tx::checkpoint_max_fee_per_gas`), never a fixed guess.
+    pub fn latest_base_fee_per_gas(&self) -> Result<U256, RpcError> {
+        let result = self.call("eth_getBlockByNumber", json!(["latest", false]))?;
+        let base_fee = result
+            .get("baseFeePerGas")
+            .ok_or_else(|| RpcError("eth_getBlockByNumber: missing baseFeePerGas (pre-London chain?)".to_string()))?;
+        parse_hex_u256(base_fee)
+    }
+
     /// `eth_getTransactionReceipt`, decoded into exactly the three states
     /// `relay.rs::status_onchain` needs: `None` (`result: null` — not yet
     /// mined), or `Some(TxReceiptStatus)` carrying the real
