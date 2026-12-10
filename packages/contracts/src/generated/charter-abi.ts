@@ -29,12 +29,16 @@ export const PoolSol_TRANSACT_OWNED_TOPIC0: `0x${string}` =
 /** `Unshield(address,(uint8,address,uint256),uint256,uint256)` */
 export const PoolSol_UNSHIELD_TOPIC0: `0x${string}` =
   "0xd93cf895c7d5b2cd7dc7a098b678b3089f37d91f48d9b83a0800a91cbdf05284";
+/** `leafPositionOf(bytes32)` */
+export const PoolSol_LEAF_POSITION_OF_SELECTOR: `0x${string}` = "0x9810f083";
 /** `merkleRoot()` */
 export const PoolSol_MERKLE_ROOT_SELECTOR: `0x${string}` = "0x2eb4a7ab";
 /** `nextLeafIndex()` */
 export const PoolSol_NEXT_LEAF_INDEX_SELECTOR: `0x${string}` = "0x0be4f422";
 /** `nullifiers(uint256,bytes32)` */
 export const PoolSol_NULLIFIERS_SELECTOR: `0x${string}` = "0xf19ea903";
+/** `ownedNullifierOf(address,bytes32)` */
+export const PoolSol_OWNED_NULLIFIER_OF_SELECTOR: `0x${string}` = "0x99962f02";
 /** `preimageOf(bytes32)` */
 export const PoolSol_PREIMAGE_OF_SELECTOR: `0x${string}` = "0xaea84375";
 /** `rootHistory(uint256,bytes32)` */
@@ -111,9 +115,12 @@ export const ArmadaNitroAdjudicator_CONCLUDE_SELECTOR: `0x${string}` =
 /** `depositBinding(bytes32,uint256)` */
 export const ArmadaNitroAdjudicator_DEPOSIT_BINDING_SELECTOR: `0x${string}` =
   "0x8955dbd7";
-/** `depositFromNote(bytes32,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
+/** `depositFromNote(bytes32,uint256,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[],(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])` */
 export const ArmadaNitroAdjudicator_DEPOSIT_FROM_NOTE_SELECTOR: `0x${string}` =
-  "0x769a57f7";
+  "0x8c6bd34b";
+/** `depositMergeBinding(bytes32,bytes32,bytes32)` */
+export const ArmadaNitroAdjudicator_DEPOSIT_MERGE_BINDING_SELECTOR: `0x${string}` =
+  "0xe85da78c";
 /** `getChannelId((address[],uint64,address,uint48))` */
 export const ArmadaNitroAdjudicator_GET_CHANNEL_ID_SELECTOR: `0x${string}` =
   "0x7b66a543";

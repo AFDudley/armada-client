@@ -10,6 +10,7 @@ export {
   DEPOSIT_FROM_NOTE_SELECTOR,
   TRANSACT_SELECTOR,
   depositBinding,
+  depositMergeBinding,
   encodeDepositFromNote,
   depositFromNoteToTransact,
 } from "./encoders.js";

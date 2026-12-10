@@ -4,12 +4,19 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { Contract, Interface, JsonRpcProvider } from "ethers";
+import {
+  AbiCoder,
+  Contract,
+  Interface,
+  JsonRpcProvider,
+  keccak256,
+} from "ethers";
 import {
   SHIELD_ALLOCATION_TYPE,
   DEPOSIT_FROM_NOTE_SELECTOR,
   TRANSACT_SELECTOR,
   depositBinding,
+  depositMergeBinding,
   encodeDepositFromNote,
   depositFromNoteToTransact,
   adjudicatorAbi,
@@ -97,7 +104,7 @@ describe("contracts", () => {
   });
 
   it("DEPOSIT_FROM_NOTE_SELECTOR matches cast sig", () => {
-    assert.equal(DEPOSIT_FROM_NOTE_SELECTOR, "0x769a57f7");
+    assert.equal(DEPOSIT_FROM_NOTE_SELECTOR, "0x8c6bd34b");
   });
 
   it("TRANSACT_SELECTOR is a 4-byte hex selector", () => {
@@ -134,7 +141,9 @@ describe("contracts", () => {
       "0x0000000000000000000000000000000000000000000000000000000000000001",
       0n,
       1n,
+      0n,
       transaction,
+      [],
     );
     const transactCalldata = depositFromNoteToTransact(dfnCalldata);
 
@@ -170,6 +179,23 @@ describe("contracts", () => {
     // Positional indices: [2]=nullifiers, [3]=commitments
     assert.deepEqual(Array.from(tx0[2]), nullifiers);
     assert.deepEqual(Array.from(tx0[3]), commitments);
+  });
+
+  it("depositMergeBinding matches keccak256(abi.encode(channelId, oldCommitment, depositCommitment))", () => {
+    const channelId =
+      "0x0000000000000000000000000000000000000000000000000000000000000001";
+    const oldCommitment =
+      "0x0000000000000000000000000000000000000000000000000000000000000002";
+    const depositCommitment =
+      "0x0000000000000000000000000000000000000000000000000000000000000003";
+    const data = AbiCoder.defaultAbiCoder().encode(
+      ["bytes32", "bytes32", "bytes32"],
+      [channelId, oldCommitment, depositCommitment],
+    );
+    assert.equal(
+      depositMergeBinding(channelId, oldCommitment, depositCommitment),
+      keccak256(data),
+    );
   });
 
   it("rejection of invalid calldata", () => {

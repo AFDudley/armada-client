@@ -52,6 +52,11 @@
   },
   {
     "inputs": [],
+    "name": "duplicateCommitment",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "gasPriceTooLow",
     "type": "error"
   },
@@ -113,6 +118,11 @@
   {
     "inputs": [],
     "name": "transferFailed",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "unknownCommitment",
     "type": "error"
   },
   {
@@ -406,6 +416,37 @@
     "type": "event"
   },
   {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "commitment",
+        "type": "bytes32"
+      }
+    ],
+    "name": "leafPositionOf",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "treeNumber",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "startPosition",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct PoolSol.LeafPosition",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "merkleRoot",
     "outputs": [
@@ -450,6 +491,30 @@
         "internalType": "bool",
         "name": "",
         "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "commitment",
+        "type": "bytes32"
+      }
+    ],
+    "name": "ownedNullifierOf",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
       }
     ],
     "stateMutability": "view",

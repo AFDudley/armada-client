@@ -146,7 +146,7 @@ const CROSS_CHAIN_SHIELD_SELECTOR: &str = "0x14c8fff7";
 #[cfg(test)]
 const CROSS_CHAIN_SHIELD_WITH_FEE_SELECTOR: &str = "0xd001da95";
 #[cfg(test)]
-const DEPOSIT_FROM_NOTE_SELECTOR: &str = "0x769a57f7";
+const DEPOSIT_FROM_NOTE_SELECTOR: &str = "0x8c6bd34b";
 /// `GaslessShieldWrapper.gaslessShield` (hub) — only legal on
 /// `RelayConfig::gasless_wrapper` when configured.
 #[cfg(test)]

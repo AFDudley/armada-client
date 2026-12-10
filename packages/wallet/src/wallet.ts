@@ -252,11 +252,21 @@ export class ClientWalletImpl implements ClientWallet {
     // this port cannot make that binding real any earlier than it
     // already fails to for `publicOutputs`.
     const depositRandom = BigInt("0x" + randomBytes(32).toString("hex"));
+    // Wave 3: `depositFromNote` gained `mergedRandom`/`mergeTx` for the
+    // held>0 deposit-merge path (`AdjudicatorSol.depositMerge`). This port
+    // has never produced a second (merge) note — `expectedHeld` is only
+    // ever `0n` from callers today — so `mergedRandom`/`mergeTx` are the
+    // contract's own held==0 "no merge" shape (`mergeTx.length == 0`),
+    // not a stub: a held>0 caller needs a real merge note the SDK does not
+    // yet build, same not-yet-vendored boundary as `depositRandom` above.
+    const mergedRandom = 0n;
     const data = encodeDepositFromNote(
       p.channelId,
       p.expectedHeld,
       depositRandom,
+      mergedRandom,
       result.transaction,
+      [],
     );
     return {
       to: adaptContract,

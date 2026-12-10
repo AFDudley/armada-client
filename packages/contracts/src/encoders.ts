@@ -76,18 +76,38 @@ export function depositBinding(
   return keccak256(data) as `0x${string}`;
 }
 
-/** Calldata for `depositFromNote(channelId, expectedHeld, depositRandom, [transaction])`. */
+/**
+ * `keccak256(abi.encode(bytes32 channelId, bytes32 oldCommitment, bytes32 depositCommitment))`
+ * — ArmadaNitroAdjudicator.depositMergeBinding (Wave 3 held>0 deposit-merge binding).
+ */
+export function depositMergeBinding(
+  channelId: `0x${string}`,
+  oldCommitment: `0x${string}`,
+  depositCommitment: `0x${string}`,
+): `0x${string}` {
+  const data = AbiCoder.defaultAbiCoder().encode(
+    ["bytes32", "bytes32", "bytes32"],
+    [channelId, oldCommitment, depositCommitment],
+  );
+  return keccak256(data) as `0x${string}`;
+}
+
+/** Calldata for `depositFromNote(channelId, expectedHeld, depositRandom, mergedRandom, [transaction], mergeTx)`. */
 export function encodeDepositFromNote(
   channelId: `0x${string}`,
   expectedHeld: bigint,
   depositRandom: bigint,
+  mergedRandom: bigint,
   transaction: unknown,
+  mergeTx: unknown[],
 ): `0x${string}` {
   const values = [
     channelId,
     expectedHeld,
     depositRandom,
+    mergedRandom,
     [transaction],
+    mergeTx,
   ] as unknown[];
   const data = ADJ_IFACE.encodeFunctionData("depositFromNote", values);
   return data as `0x${string}`;
@@ -101,7 +121,7 @@ export function depositFromNoteToTransact(
   calldata: `0x${string}`,
 ): `0x${string}` {
   const result = ADJ_IFACE.decodeFunctionData("depositFromNote", calldata);
-  const transactions = result[3];
+  const transactions = result[4];
   const values = [transactions] as unknown[];
   const data = TRANSACT_IFACE.encodeFunctionData("transact", values);
   return data as `0x${string}`;

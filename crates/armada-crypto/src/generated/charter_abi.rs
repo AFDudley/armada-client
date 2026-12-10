@@ -23,12 +23,16 @@ pub mod pool_sol {
     pub const TRANSACT_OWNED_TOPIC0: [u8; 32] = [0xf0, 0x19, 0xf7, 0x2e, 0xd8, 0x4b, 0x88, 0x0c, 0x62, 0x63, 0xca, 0x00, 0xff, 0xc0, 0x32, 0xc2, 0xa2, 0xff, 0x3c, 0x8a, 0xf7, 0xb1, 0x20, 0x65, 0xf2, 0x70, 0xca, 0xce, 0x12, 0x89, 0x01, 0x1c];
     /// `Unshield(address,(uint8,address,uint256),uint256,uint256)`
     pub const UNSHIELD_TOPIC0: [u8; 32] = [0xd9, 0x3c, 0xf8, 0x95, 0xc7, 0xd5, 0xb2, 0xcd, 0x7d, 0xc7, 0xa0, 0x98, 0xb6, 0x78, 0xb3, 0x08, 0x9f, 0x37, 0xd9, 0x1f, 0x48, 0xd9, 0xb8, 0x3a, 0x08, 0x00, 0xa9, 0x1c, 0xbd, 0xf0, 0x52, 0x84];
+    /// `leafPositionOf(bytes32)`
+    pub const LEAF_POSITION_OF_SELECTOR: [u8; 4] = [0x98, 0x10, 0xf0, 0x83];
     /// `merkleRoot()`
     pub const MERKLE_ROOT_SELECTOR: [u8; 4] = [0x2e, 0xb4, 0xa7, 0xab];
     /// `nextLeafIndex()`
     pub const NEXT_LEAF_INDEX_SELECTOR: [u8; 4] = [0x0b, 0xe4, 0xf4, 0x22];
     /// `nullifiers(uint256,bytes32)`
     pub const NULLIFIERS_SELECTOR: [u8; 4] = [0xf1, 0x9e, 0xa9, 0x03];
+    /// `ownedNullifierOf(address,bytes32)`
+    pub const OWNED_NULLIFIER_OF_SELECTOR: [u8; 4] = [0x99, 0x96, 0x2f, 0x02];
     /// `preimageOf(bytes32)`
     pub const PREIMAGE_OF_SELECTOR: [u8; 4] = [0xae, 0xa8, 0x43, 0x75];
     /// `rootHistory(uint256,bytes32)`
@@ -93,8 +97,10 @@ pub mod armada_nitro_adjudicator {
     pub const CONCLUDE_SELECTOR: [u8; 4] = [0x17, 0xff, 0xba, 0x0c];
     /// `depositBinding(bytes32,uint256)`
     pub const DEPOSIT_BINDING_SELECTOR: [u8; 4] = [0x89, 0x55, 0xdb, 0xd7];
-    /// `depositFromNote(bytes32,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])`
-    pub const DEPOSIT_FROM_NOTE_SELECTOR: [u8; 4] = [0x76, 0x9a, 0x57, 0xf7];
+    /// `depositFromNote(bytes32,uint256,uint256,uint256,(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[],(((uint256,uint256),(uint256[2],uint256[2]),(uint256,uint256)),bytes32,bytes32[],bytes32[],(uint16,uint72,uint8,uint64,address,bytes32,(bytes32[4],bytes32,bytes32,bytes,bytes)[],bytes32,(bytes32,(uint8,address,uint256),uint120)[]),(bytes32,(uint8,address,uint256),uint120))[])`
+    pub const DEPOSIT_FROM_NOTE_SELECTOR: [u8; 4] = [0x8c, 0x6b, 0xd3, 0x4b];
+    /// `depositMergeBinding(bytes32,bytes32,bytes32)`
+    pub const DEPOSIT_MERGE_BINDING_SELECTOR: [u8; 4] = [0xe8, 0x5d, 0xa7, 0x8c];
     /// `getChannelId((address[],uint64,address,uint48))`
     pub const GET_CHANNEL_ID_SELECTOR: [u8; 4] = [0x7b, 0x66, 0xa5, 0x43];
     /// `heldValue(address,bytes32)`

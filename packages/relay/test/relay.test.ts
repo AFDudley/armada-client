@@ -119,7 +119,14 @@ function makeTxStruct(feeValue: bigint, npk: string): unknown {
 /** Build a real depositFromNote calldata with the fee encoded in the Transaction. */
 function buildDepositCalldata(feeValue: bigint, npk: string): `0x${string}` {
   const channelId = "0x" + "09".repeat(32);
-  return encodeDepositFromNote(channelId, 1n, 1n, makeTxStruct(feeValue, npk));
+  return encodeDepositFromNote(
+    channelId,
+    1n,
+    1n,
+    0n,
+    makeTxStruct(feeValue, npk),
+    [],
+  );
 }
 
 // A controllable fake submitter for the pipeline tests.

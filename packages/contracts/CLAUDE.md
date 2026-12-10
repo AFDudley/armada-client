@@ -6,9 +6,12 @@ Strict-TS ESM package over the exported armada-nitro ABIs (see `abi/SOURCE.json`
   so it resolves identically from `dist/` and `src/`.
 - `encoders.ts` exposes typed exports:
   - `SHIELD_ALLOCATION_TYPE = 3` (armada-nitro `SHIELD()`).
-  - `DEPOSIT_FROM_NOTE_SELECTOR` (cast sig `0x10a87540`), `TRANSACT_SELECTOR` (pool `transact`).
+  - `DEPOSIT_FROM_NOTE_SELECTOR` (`depositFromNote`'s real compiled selector), `TRANSACT_SELECTOR` (pool `transact`).
   - `depositBinding(channelId, expectedHeld)` — `keccak256(abi.encode(bytes32, uint256))`.
-  - `encodeDepositFromNote(channelId, expectedHeld, transaction)` — `depositFromNote` calldata.
+  - `depositMergeBinding(channelId, oldCommitment, depositCommitment)` — `keccak256(abi.encode(bytes32, bytes32, bytes32))`
+    (Wave 3 held>0 deposit-merge binding).
+  - `encodeDepositFromNote(channelId, expectedHeld, depositRandom, mergedRandom, transaction, mergeTx)` —
+    `depositFromNote` calldata.
   - `depositFromNoteToTransact(calldata)` — decodes `depositFromNote` and re-encodes the
     embedded `Transaction[]` as pool `transact` calldata; throws on invalid selector/calldata.
 - `hub-custodian.ts` — pure, Hermes-safe `HubCustodian.sol` encoders (ZERO
