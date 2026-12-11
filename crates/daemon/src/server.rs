@@ -43,6 +43,9 @@ pub struct ConfigContracts {
     pub adjudicator: Option<armada_crypto::Address>,
     pub hub_custodian: Option<armada_crypto::Address>,
     pub consensus_app: Option<armada_crypto::Address>,
+    /// Wave B1 (ADR-0017 Option 2, AC-040..AC-043): the deployed Aave v3
+    /// `StataToken` (`waUSDC`) ERC-4626 vault address (`--wa-usdc`).
+    pub wa_usdc: Option<armada_crypto::Address>,
 }
 
 /// W7 consolidation: a real `PoolScanner` plus the dedicated RPC
@@ -89,6 +92,16 @@ pub struct AppState {
     /// `lib.rs::run` when `--pool` and `--evm-rpc-url` are both
     /// configured — `None` means `/pool/*` routes answer `404`.
     pub pool_wallet: Option<PoolWalletState>,
+    /// Wave B1 (ADR-0017 Option 2, AC-040..AC-043): a real
+    /// `hub_option2::HubVaultRuntime`, wired once from `lib.rs::run` when
+    /// `--wa-usdc`, `--hub-custodian`, `--evm-rpc-url`, `--wallet-signer`,
+    /// and `--frost-shares` are all configured — `None` means every
+    /// `/hub/*` route answers `404` (`capabilities.hub_vault: false`).
+    /// `Arc`-wrapped so the lock-free `/hub/vault/{wrap,redeem,
+    /// shield-wausdc}` routes (`hub_option2::vault_*_unlocked`) can clone a
+    /// reference out and run their real on-chain broadcast fully
+    /// unlocked, mirroring `executor`/`prover`'s own `Arc` fields above.
+    pub hub_vault: Option<Arc<crate::hub_option2::HubVaultRuntime>>,
     /// W8: every configured contract address `GET /config` reports —
     /// defaults to `ConfigContracts::default()` (every address `None`,
     /// `chain_id: 0`) until `lib.rs::run` calls `set_config_contracts`.
@@ -107,6 +120,7 @@ impl AppState {
     pub fn open(db_path: PathBuf, relayer_enabled: bool) -> Result<AppState, StateError> {
         store::init(&db_path).map_err(|e| StateError(e.to_string()))?;
         crate::watcher::init(&db_path).map_err(|e| StateError(e.to_string()))?;
+        crate::hub_option2::init(&db_path).map_err(StateError)?;
         let (mode_json, history_count) = store::load_current(&db_path).map_err(|e| StateError(e.to_string()))?;
         let mode_value = crate::json::parse(&mode_json).map_err(StateError)?;
         let mode = dto::parse_mode(&mode_value).map_err(|e| StateError(e.to_string()))?;
@@ -121,6 +135,7 @@ impl AppState {
             prover: None,
             nitro_peer: None,
             pool_wallet: None,
+            hub_vault: None,
             config_contracts: ConfigContracts::default(),
             mode,
             history_count,
@@ -176,6 +191,15 @@ impl AppState {
     /// (every `/pool/*` route stays `404`).
     pub fn set_pool_wallet(&mut self, pool_wallet: PoolWalletState) {
         self.pool_wallet = Some(pool_wallet);
+    }
+
+    /// Wires a real `hub_option2::HubVaultRuntime` into this `AppState` —
+    /// called once from `lib.rs::run` when `--wa-usdc`/`--hub-custodian`/
+    /// `--evm-rpc-url`/`--wallet-signer`/`--frost-shares` are all
+    /// configured; a fresh `AppState` otherwise keeps `hub_vault: None`
+    /// (every `/hub/*` route stays `404`).
+    pub fn set_hub_vault(&mut self, runtime: crate::hub_option2::HubVaultRuntime) {
+        self.hub_vault = Some(Arc::new(runtime));
     }
 
     /// Wires every configured contract address (`GET /config`) into this
@@ -319,9 +343,48 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
             Some(mgr) => crate::nitro_peer::handle_open_channel(mgr, &request.body),
             None => nitro_peer_disabled(),
         },
-        ("POST", "/channels/propose-turn") => match state.nitro_peer.as_mut() {
-            Some(mgr) => crate::nitro_peer::handle_propose_turn(mgr, &request.body),
-            None => nitro_peer_disabled(),
+        ("POST", "/channels/propose-turn") => {
+            // AC-041 anti-bypass: a `HubCustodianFrost` peer must NEVER
+            // blind-sign a turn for a channel ADR-0017 Option 2 already
+            // registered (`POST /hub/swap/fund`) — that swap's balances
+            // are only ever validated by `core_model::hub_swap_step` via
+            // `POST /hub/swap/countersign`. Fail closed (`400`) BEFORE
+            // this request ever reaches `nitro_peer::handle_propose_turn`,
+            // which would otherwise happily co-sign it; legacy
+            // single-asset channels (never registered in
+            // `hub_option2_channels`) are completely unaffected.
+            let is_hub_custodian_frost =
+                state.nitro_peer.as_ref().is_some_and(|mgr| mgr.signer_kind_label() == "hub_custodian_frost");
+            if is_hub_custodian_frost
+                && crate::hub_option2::propose_turn_targets_option2_channel(&state.db_path, &request.body)
+            {
+                crate::hub_option2::option2_propose_turn_gate_rejected()
+            } else {
+                match state.nitro_peer.as_mut() {
+                    Some(mgr) => crate::nitro_peer::handle_propose_turn(mgr, &request.body),
+                    None => nitro_peer_disabled(),
+                }
+            }
+        }
+        ("GET", "/hub/inventory") => match &state.hub_vault {
+            Some(rt) => crate::hub_option2::handle_inventory(rt),
+            None => hub_vault_disabled(),
+        },
+        ("POST", "/hub/swap/fund") => match &state.hub_vault {
+            Some(_) => crate::hub_option2::handle_swap_fund(&state.db_path, &request.body),
+            None => hub_vault_disabled(),
+        },
+        ("POST", "/hub/swap/fund-hub-usdc") => match &state.hub_vault {
+            Some(_) => crate::hub_option2::handle_swap_fund_hub_usdc(&state.db_path, &request.body),
+            None => hub_vault_disabled(),
+        },
+        ("POST", "/hub/swap/quote") => match &state.hub_vault {
+            Some(rt) => crate::hub_option2::handle_swap_quote(rt, &state.db_path, &request.body),
+            None => hub_vault_disabled(),
+        },
+        ("POST", "/hub/swap/countersign") => match (&state.hub_vault, state.nitro_peer.as_mut()) {
+            (Some(rt), Some(mgr)) => crate::hub_option2::handle_swap_countersign(rt, mgr, &state.db_path, &request.body),
+            _ => hub_vault_disabled(),
         },
         ("POST", "/channels/sign-turn") => match state.nitro_peer.as_mut() {
             Some(mgr) => crate::nitro_peer::handle_sign_turn(mgr, &request.body),
@@ -572,6 +635,10 @@ fn pool_disabled() -> Response {
     Response::json(404, Value::obj(vec![("error", Value::String("pool_disabled".to_string()))]).to_json())
 }
 
+fn hub_vault_disabled() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("hub_vault_disabled".to_string()))]).to_json())
+}
+
 fn prover_disabled() -> Response {
     Response::json(404, Value::obj(vec![("error", Value::String("prover_disabled".to_string()))]).to_json())
 }
@@ -670,6 +737,7 @@ fn get_config(state: &AppState) -> Response {
                     ("adjudicator", address_or_null(c.adjudicator)),
                     ("hub_custodian", address_or_null(c.hub_custodian)),
                     ("consensus_app", address_or_null(c.consensus_app)),
+                    ("wa_usdc", address_or_null(c.wa_usdc)),
                 ]),
             ),
             ("wallet_address", wallet_address),
@@ -683,6 +751,7 @@ fn get_config(state: &AppState) -> Response {
                     ("pool_wallet", Value::Bool(state.pool_wallet.is_some())),
                     ("nitro_peer", Value::Bool(state.nitro_peer.is_some())),
                     ("relayer", Value::Bool(state.relayer_enabled)),
+                    ("hub_vault", Value::Bool(state.hub_vault.is_some())),
                 ]),
             ),
         ])
@@ -883,6 +952,7 @@ const STATIC_EXCLUDED_PREFIXES: &[&str] = &[
     "/pool/",
     "/prover/",
     "/config",
+    "/hub",
 ];
 
 fn is_api_path(path: &str) -> bool {
@@ -1216,6 +1286,7 @@ mod tests {
             adjudicator: Some(armada_crypto::Address::from_slice(&[0x33; 20])),
             hub_custodian: None,
             consensus_app: None,
+            wa_usdc: None,
         });
         let resp = handle(&mut state, &req("GET", "/config", ""));
         assert_eq!(resp.status, 200);

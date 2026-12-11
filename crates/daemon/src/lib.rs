@@ -19,6 +19,7 @@ pub mod dto;
 pub mod executor;
 pub mod http;
 pub mod hub_custodian_rpc;
+pub mod hub_option2;
 pub mod hub_vault;
 pub mod json;
 pub mod metalex;
@@ -183,6 +184,15 @@ pub struct Config {
     /// `HubCustodianSol.groupKeyX()`/`groupKeyY()` at startup when
     /// `--evm-rpc-url` is also configured.
     pub frost_shares: Option<Vec<PathBuf>>,
+    /// Wave B1 (ADR-0017 Option 2, AC-040..AC-043): the deployed Aave v3
+    /// `StataToken` (`waUSDC`) ERC-4626 vault address. Together with
+    /// `--hub-custodian`/`--evm-rpc-url`/`--wallet-signer`/`--frost-shares`,
+    /// wires a real `hub_option2::HubVaultRuntime` (`GET /hub/inventory`,
+    /// `POST /hub/vault/{wrap,redeem,shield-wausdc}`, `POST /hub/swap/*`).
+    /// `None` (the default) leaves `capabilities.hub_vault: false` and every
+    /// `/hub/*` route `404`. Rejected at parse time if it is the zero
+    /// address — a real deployment address is never actually zero.
+    pub wa_usdc: Option<Address>,
 }
 
 #[derive(Debug)]
@@ -234,6 +244,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut circuits_dir: Option<PathBuf> = None;
     let mut consensus_app: Option<Address> = None;
     let mut frost_shares: Option<Vec<PathBuf>> = None;
+    let mut wa_usdc: Option<Address> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -414,6 +425,15 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 frost_shares = Some(paths);
                 i += 2;
             }
+            "--wa-usdc" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--wa-usdc requires a value".to_string()))?;
+                let addr = parse_address_flag("--wa-usdc", value)?;
+                if addr == Address::ZERO {
+                    return Err(CliError("--wa-usdc: must not be the zero address".to_string()));
+                }
+                wa_usdc = Some(addr);
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -461,6 +481,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         circuits_dir,
         consensus_app,
         frost_shares,
+        wa_usdc,
     })
 }
 
@@ -526,6 +547,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
         adjudicator: Some(config.adjudicator.unwrap_or(relay_defaults.adjudicator)),
         hub_custodian: config.hub_custodian,
         consensus_app: config.consensus_app,
+        wa_usdc: config.wa_usdc,
     });
 
     if let Some(rpc_url) = &config.evm_rpc_url {
@@ -631,6 +653,10 @@ pub fn run(config: Config) -> std::io::Result<()> {
     // Nitro peer identity (`PeerSigner::HubCustodianFrost`). Verifies the loaded
     // shares' group key against live on-chain `HubCustodianSol.groupKeyX()` /
     // `groupKeyY()` when `--evm-rpc-url` is configured — fail closed on mismatch.
+    // `shared_frost_group` is the SAME `Arc<FrostGroup>` H2 (below) reuses for
+    // `hub_option2::HubVaultRuntime` — never a second, independently
+    // deserialized copy of the loaded key material.
+    let mut shared_frost_group: Option<Arc<armada_crypto::FrostGroup>> = None;
     if let Some(share_paths) = &config.frost_shares {
         let custodian = config.hub_custodian.ok_or_else(|| {
             std::io::Error::other("--frost-shares requires --hub-custodian <address>".to_string())
@@ -660,10 +686,55 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 )));
             }
         }
-        let nitro_peer =
-            nitro_peer::NitroPeerManager::new_hub_custodian_frost(db_path.clone(), custodian, frost_group)
-                .map_err(|e| std::io::Error::other(format!("--frost-shares: {e}")))?;
+        let frost_group = Arc::new(frost_group);
+        let nitro_peer = nitro_peer::NitroPeerManager::new_hub_custodian_frost(
+            db_path.clone(),
+            custodian,
+            Arc::clone(&frost_group),
+        )
+        .map_err(|e| std::io::Error::other(format!("--frost-shares: {e}")))?;
         state.set_nitro_peer(nitro_peer);
+        shared_frost_group = Some(frost_group);
+    }
+
+    // H2 (Wave B1, ADR-0017 Option 2, AC-040..AC-043): `--wa-usdc` together
+    // with `--hub-custodian`, `--evm-rpc-url`, `--wallet-signer` (the
+    // vault's own real on-chain gas broadcaster), and `--frost-shares`
+    // (reusing the SAME `Arc<FrostGroup>` `PeerSigner::HubCustodianFrost`
+    // just loaded above) wires a real `hub_option2::HubVaultRuntime` — the
+    // sole real on-chain driver of ADR-0017 Option 2's `waUSDC` wrap/
+    // redeem/shield vault actions. Any prerequisite absent leaves
+    // `capabilities.hub_vault: false` and every `/hub/*` route `404` — the
+    // same absent-means-disabled convention every other optional subsystem
+    // in this function already follows.
+    if let (Some(wa_usdc), Some(custodian), Some(rpc_url), Some(wallet_signer_hex), Some(frost_group)) = (
+        config.wa_usdc,
+        config.hub_custodian,
+        &config.evm_rpc_url,
+        &config.wallet_signer,
+        &shared_frost_group,
+    ) {
+        let broadcaster = raw_tx::LocalSigner::from_private_key_hex(wallet_signer_hex)
+            .map_err(|e| std::io::Error::other(format!("--wallet-signer (hub vault): {e}")))?;
+        let rpc = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
+            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url (hub vault): {e}")))?;
+        let resolved_usdc = config.usdc_address.unwrap_or(relay_defaults.usdc);
+        let vault = hub_vault::HubVaultClient {
+            rpc,
+            chain_id,
+            custodian,
+            usdc: resolved_usdc,
+            wa_usdc,
+            pool: config.pool.unwrap_or(relay_defaults.pool),
+        };
+        let allow_list =
+            option2_swap::Option2AssetAllowList { usdc: resolved_usdc, wa_usdc, weth: None, wst_eth: None };
+        state.set_hub_vault(hub_option2::HubVaultRuntime {
+            vault,
+            broadcaster,
+            frost_group: Arc::clone(frost_group),
+            allow_list,
+        });
     }
 
     // W7 consolidation: `--circuits-dir <path>` wires a real
@@ -859,13 +930,24 @@ pub fn run(config: Config) -> std::io::Result<()> {
             // is unaffected: those either never reach a live chain's RPC
             // peer during normal operation or (this daemon's own
             // documented scope) are not the specific contention these
-            // routes name.
+            // routes name. Wave B1 adds the three ADR-0017 Option 2 vault
+            // actions that broadcast a real FROST-signed
+            // `HubCustodianSol.execute()` and wait for a real mined
+            // receipt (`POST /hub/vault/wrap`/`redeem`/`shield-wausdc`) —
+            // `hub_option2::vault_*_unlocked` apply the exact same
+            // brief-lock/unlocked-work/brief-relock pattern.
             let response = if request.method == "POST" && request.path == "/relay" {
                 relay::relay_live(&state, &request.body)
             } else if request.method == "POST" && request.path == "/prover/prove" {
                 server::prover_prove_unlocked(&state, &request.body)
             } else if request.method == "POST" && request.path == "/action" {
                 executor::execute_action_live_unlocked(&state, &request.body)
+            } else if request.method == "POST" && request.path == "/hub/vault/wrap" {
+                hub_option2::vault_wrap_unlocked(&state, &request.body)
+            } else if request.method == "POST" && request.path == "/hub/vault/redeem" {
+                hub_option2::vault_redeem_unlocked(&state, &request.body)
+            } else if request.method == "POST" && request.path == "/hub/vault/shield-wausdc" {
+                hub_option2::vault_shield_unlocked(&state, &request.body)
             } else {
                 let mut guard = match state.lock() {
                     Ok(guard) => guard,

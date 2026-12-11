@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 
 use armada_crypto::{Address, PersonaSigningKey, Zeroizing, B256, U256};
 use armada_daemon::hub_custodian_rpc::HubCustodianRpcClient;
-use armada_daemon::{checkpoint_abi, nitro_abi, nitro_peer, pool_wallet, poseidon_t3, raw_tx};
+use armada_daemon::{checkpoint_abi, hub_option2, nitro_abi, nitro_peer, option2_swap, pool_wallet, poseidon_t3, raw_tx};
 use serde_json::Value;
 
 // ---------------------------------------------------------------------
@@ -123,6 +123,12 @@ pub struct FixturenetManifest {
     /// participants and watchtower checkpoint signer are drawn from
     /// here.
     pub test_accounts: Vec<TestAccount>,
+    /// `assets.waUSDC` (Wave B1, ADR-0017 Option 2) — the deployed Aave v3
+    /// `StataToken` ERC-4626 vault address this suite's 10th live test
+    /// wires via `--wa-usdc`. Optional (`None` when the manifest's own
+    /// `assets` section omits it) so every pre-existing manifest-parsing
+    /// unit test keeps passing unchanged.
+    pub wa_usdc: Option<Address>,
 }
 
 #[derive(Debug)]
@@ -258,6 +264,12 @@ pub fn parse_manifest(raw: &str, base_dir: &Path) -> Result<FixturenetManifest, 
     }
     let relayer_sender = test_accounts[0].address;
 
+    let wa_usdc = v
+        .get("assets")
+        .and_then(|assets| assets.get("waUSDC"))
+        .map(|addr_v| required_address(addr_v, "assets.waUSDC"))
+        .transpose()?;
+
     Ok(FixturenetManifest {
         chain_id,
         rpc_url,
@@ -270,6 +282,7 @@ pub fn parse_manifest(raw: &str, base_dir: &Path) -> Result<FixturenetManifest, 
         group_key_y,
         relayer_sender,
         test_accounts,
+        wa_usdc,
     })
 }
 
@@ -316,6 +329,7 @@ mod manifest_parsing_tests {
             U256::from_str_radix("483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b", 16).unwrap()
         );
         assert_eq!(manifest.relayer_sender, "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".parse::<Address>().unwrap());
+        assert_eq!(manifest.wa_usdc, Some("0x0000000000000000000000000000000000004003".parse::<Address>().unwrap()));
         assert_eq!(manifest.test_accounts.len(), 2);
         assert_eq!(
             manifest.test_accounts[0].address,
@@ -337,6 +351,15 @@ mod manifest_parsing_tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn parses_manifest_with_no_assets_section_as_wa_usdc_none() {
+        let raw = edit(|v| {
+            v.as_object_mut().unwrap().remove("assets");
+        });
+        let manifest = parse_manifest(&raw, &fixture_dir()).expect("missing optional 'assets' section still parses");
+        assert_eq!(manifest.wa_usdc, None);
     }
 
     #[test]
@@ -1855,4 +1878,280 @@ fn two_daemons_eoa_and_hub_custodian_frost_peer_clear_live_pos_challenge() {
         );
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// Real `keccak256("transfer(address,uint256)")[0..4]` (`0xa9059cbb`) ERC-20
+/// `transfer` calldata encoder — this test's own `testAccounts[1] ->
+/// HubCustodianSol` USDC funding step, kept local to this module since no
+/// existing export in this crate is `pub` for a plain ERC-20 transfer.
+fn encode_erc20_transfer(to: Address, amount: U256) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + 64);
+    out.extend_from_slice(&[0xa9, 0x05, 0x9c, 0xbb]);
+    out.extend_from_slice(&[0u8; 12]);
+    out.extend_from_slice(to.as_slice());
+    out.extend_from_slice(&amount.to_be_bytes::<32>());
+    out
+}
+
+fn wait_for_real_confirmation(client: &HubCustodianRpcClient, tx_hash: B256, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match client.get_transaction_receipt_status(tx_hash).expect("eth_getTransactionReceipt") {
+            Some(receipt_status) => {
+                assert!(receipt_status.confirmed, "{what} transaction {tx_hash} reverted on-chain");
+                break;
+            }
+            None => {
+                if Instant::now() >= deadline {
+                    panic!("{what} transaction {tx_hash} did not confirm within 30s");
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
+/// Wave B1's 10th live PoS Rust E2E test: proves ADR-0017 Option 2
+/// (AC-040..AC-043) wired end-to-end against live PoS Geth + Lighthouse —
+/// `core_model::hub_swap_step` as the SOLE gate for Option 2 Hub FROST
+/// signing, a real `hub_vault::HubVaultClient` wrap/redeem against a real
+/// deployed Aave v3 `waUSDC`, and the AC-041 anti-bypass fail-closed
+/// rejection on `POST /channels/propose-turn` for a registered Option 2
+/// swap channel:
+///
+/// 1. Spawns the Hub Custodian FROST daemon (`--frost-shares`,
+///    `--hub-custodian`, `--wa-usdc`, `--wallet-signer testAccounts[1]`)
+///    and confirms `GET /config` reports `capabilities.hub_vault == true`
+///    and `contracts.wa_usdc == manifest.wa_usdc`.
+/// 2. Transfers 20 USDC from `testAccounts[1]` to the real deployed
+///    `HubCustodianSol`, then `POST /hub/vault/wrap` — a real FROST-signed
+///    `HubCustodianSol.execute()` depositing it into Aave v3 `waUSDC` —
+///    and confirms `GET /hub/inventory` shows the real minted
+///    `wa_usdc_balance`.
+/// 3. `POST /hub/vault/redeem` — a real FROST-signed `execute()` redeeming
+///    every minted share back into USDC.
+/// 4. Opens a real 2-participant Nitro channel `[alice, hubCustodianSol]`,
+///    registers it as an Option 2 swap channel (`POST /hub/swap/fund`),
+///    proves `POST /channels/propose-turn` now fails closed (AC-041), then
+///    runs the real `POST /hub/swap/quote` -> `POST /hub/swap/countersign`
+///    round trip and confirms the real 96-byte FROST signature plus the
+///    resulting `hub_swap_state == "HoldingYieldAsset"`.
+#[test]
+#[ignore]
+fn option2_hub_frost_wrap_redeem_and_gated_swap_on_pos() {
+    let (manifest, client) = live_client();
+    let rpc_url = live_rpc_url(&manifest);
+    let manifest_path = env_var_or_panic("ARMADA_FIXTURENET_MANIFEST");
+    let manifest_dir = Path::new(&manifest_path).parent().expect("manifest parent dir");
+    let share1 = manifest_dir.join("share-1");
+    let share2 = manifest_dir.join("share-2");
+    assert!(share1.exists() && share2.exists(), "missing FROST shares at {} / {}", share1.display(), share2.display());
+    let wa_usdc = manifest.wa_usdc.expect("ARMADA_FIXTURENET_MANIFEST must configure assets.waUSDC for this test");
+
+    let gas_account = &manifest.test_accounts[1];
+    let gas_signer_hex = format!("0x{}", armada_crypto::hex::encode(gas_account.private_key));
+
+    // --- 1. Spawn the Hub Custodian FROST daemon with the real Option 2 vault wired ---
+    let hub = FixturenetDaemon::spawn_from_args(&[
+        "--listen".to_string(),
+        "127.0.0.1:0".to_string(),
+        "--db".to_string(),
+        scratch_db_path("option2-hub").to_str().unwrap().to_string(),
+        "--evm-rpc-url".to_string(),
+        rpc_url.clone(),
+        "--hub-custodian".to_string(),
+        manifest.hub_custodian.to_string(),
+        "--wa-usdc".to_string(),
+        wa_usdc.to_string(),
+        "--chain-id".to_string(),
+        manifest.chain_id.to_string(),
+        "--usdc-address".to_string(),
+        manifest.usdc.to_string(),
+        "--pool".to_string(),
+        manifest.pool.to_string(),
+        "--adjudicator".to_string(),
+        manifest.adjudicator.to_string(),
+        "--relayer-sender".to_string(),
+        manifest.relayer_sender.to_string(),
+        "--wallet-signer".to_string(),
+        gas_signer_hex.clone(),
+        "--frost-shares".to_string(),
+        format!("{},{}", share1.display(), share2.display()),
+        "--poll-interval-ms".to_string(),
+        "0".to_string(),
+    ]);
+
+    let (st, cfg) = http_get(&hub.base_url, "/config");
+    assert_eq!(st, 200, "hub /config: {cfg}");
+    assert_eq!(cfg["capabilities"]["hub_vault"], Value::Bool(true), "{cfg}");
+    assert_eq!(cfg["contracts"]["wa_usdc"], Value::String(wa_usdc.to_string()), "{cfg}");
+    assert_eq!(cfg["peer_kind"], Value::String("hub_custodian_frost".to_string()), "{cfg}");
+
+    // --- 2. Transfer 20 USDC to HubCustodianSol, then wrap it into waUSDC ---
+    let gas_broadcaster = raw_tx::LocalSigner::from_private_key_hex(&gas_signer_hex).expect("gas broadcaster signer");
+    let twenty_usdc = U256::from(20_000_000u64);
+    let transfer_calldata = encode_erc20_transfer(manifest.hub_custodian, twenty_usdc);
+    let transfer_tx_hash = gas_broadcaster
+        .sign_and_send(&client, manifest.chain_id, manifest.usdc, &transfer_calldata, 200_000)
+        .unwrap_or_else(|e| panic!("USDC transfer to HubCustodianSol failed: {e}"));
+    wait_for_real_confirmation(&client, transfer_tx_hash, "USDC transfer");
+
+    let (st, wrap_resp) = http_post(&hub.base_url, "/hub/vault/wrap", r#"{"assets":"20000000","max_slippage_bps":200}"#);
+    assert_eq!(st, 200, "POST /hub/vault/wrap: {wrap_resp}");
+    let shares_minted: u64 =
+        wrap_resp["shares_minted"].as_str().expect("shares_minted").parse().expect("shares_minted is a decimal u64");
+    assert!(shares_minted >= 19_900_000, "expected >= 19_900_000 shares minted, got {shares_minted}: {wrap_resp}");
+
+    let (st, inventory) = http_get(&hub.base_url, "/hub/inventory");
+    assert_eq!(st, 200, "GET /hub/inventory: {inventory}");
+    let wa_usdc_balance: u64 =
+        inventory["wa_usdc_balance"].as_str().expect("wa_usdc_balance").parse().expect("decimal u64");
+    assert!(wa_usdc_balance >= 19_900_000, "GET /hub/inventory wa_usdc_balance too low: {inventory}");
+
+    // --- 3. Redeem every minted share back into USDC ---
+    let (st, redeem_resp) =
+        http_post(&hub.base_url, "/hub/vault/redeem", &format!(r#"{{"shares":"{shares_minted}","max_slippage_bps":200}}"#));
+    assert_eq!(st, 200, "POST /hub/vault/redeem: {redeem_resp}");
+    let assets_received: u64 =
+        redeem_resp["assets_received"].as_str().expect("assets_received").parse().expect("decimal u64");
+    assert!(assets_received >= 19_900_000, "expected >= 19_900_000 USDC redeemed, got {assets_received}: {redeem_resp}");
+
+    // --- 4. Open a real [alice, hubCustodianSol] Nitro channel, register it
+    // as an Option 2 swap channel, and prove the AC-041 anti-bypass gate ---
+    let alice_account = &manifest.test_accounts[0];
+    let alice_key_hex = format!("0x{}", armada_crypto::hex::encode(alice_account.private_key));
+    let alice = FixturenetDaemon::spawn_from_args(&[
+        "--listen".to_string(),
+        "127.0.0.1:0".to_string(),
+        "--db".to_string(),
+        scratch_db_path("option2-alice").to_str().unwrap().to_string(),
+        "--evm-rpc-url".to_string(),
+        rpc_url.clone(),
+        "--hub-custodian".to_string(),
+        manifest.hub_custodian.to_string(),
+        "--relayer-sender".to_string(),
+        manifest.relayer_sender.to_string(),
+        "--wallet-signer".to_string(),
+        alice_key_hex,
+        "--poll-interval-ms".to_string(),
+        "0".to_string(),
+    ]);
+
+    let channel_nonce: u64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("wall clock")
+        .as_secs()
+        % 1_000_000_000
+        + 1;
+    let fixed_part = nitro_abi::FixedPart {
+        participants: vec![alice_account.address, manifest.hub_custodian],
+        channel_nonce,
+        app_definition: manifest.consensus_app,
+        challenge_duration: 1000,
+    };
+    let wire_fp = nitro_peer::wire_fixed_part(&fixed_part);
+    let open_req = serde_json::json!({ "fixed_part": wire_fp, "initial_outcome": [], "kind": { "kind": "Ledger" } });
+    let (st, alice_open) = http_post(&alice.base_url, "/channels/open", &open_req.to_string());
+    assert_eq!(st, 200, "alice open: {alice_open}");
+    let channel_id_hex = alice_open["channel_id"].as_str().expect("channel_id").to_string();
+    let expected_channel_id = nitro_abi::channel_id_of(&fixed_part);
+    assert_eq!(channel_id_hex, expected_channel_id.to_string());
+
+    let hub_open_req = serde_json::json!({
+        "fixed_part": wire_fp,
+        "initial_outcome": [],
+        "kind": { "kind": "Ledger" },
+        "proposer": alice_account.address.to_string(),
+        "proposer_sig": alice_open["sig"],
+    });
+    let (st, hub_open) = http_post(&hub.base_url, "/channels/open", &hub_open_req.to_string());
+    assert_eq!(st, 200, "hub open: {hub_open}");
+
+    let sign0_req = serde_json::json!({
+        "channel_id": channel_id_hex,
+        "signer": manifest.hub_custodian.to_string(),
+        "sig": hub_open["sig"],
+    });
+    let (st, alice_sign0) = http_post(&alice.base_url, "/channels/sign-turn", &sign0_req.to_string());
+    assert_eq!(st, 200, "alice sign turn 0: {alice_sign0}");
+    assert_eq!(alice_sign0["status"], Value::String("unanimous".to_string()), "{alice_sign0}");
+
+    // Registers `channel_id` as an Option 2 swap channel on the HUB
+    // daemon's own `hub_option2_channels` table — `SwapFunded{user_usdc:
+    // 20_000_000, hub_wa_usdc: 20_000_000}`.
+    let fund_req = serde_json::json!({
+        "channel_id": channel_id_hex,
+        "channel_nonce": channel_nonce,
+        "user_usdc": "20000000",
+        "hub_wa_usdc": "20000000",
+    });
+    let (st, fund_resp) = http_post(&hub.base_url, "/hub/swap/fund", &fund_req.to_string());
+    assert_eq!(st, 200, "POST /hub/swap/fund: {fund_resp}");
+    assert_eq!(fund_resp["state"], Value::String("SwapFunded".to_string()), "{fund_resp}");
+
+    // AC-041: Alice proposes turn 1 on her own daemon (self-signed), then
+    // sends that proposal straight to the HUB daemon's `/channels/
+    // propose-turn` — this MUST fail closed now that the channel is a
+    // registered Option 2 swap channel.
+    let bypass_vp = nitro_abi::VariablePart { outcome: Vec::new(), app_data: Vec::new(), turn_num: 1, is_final: false };
+    let wire_bypass_vp = nitro_peer::wire_variable_part(&bypass_vp);
+    let alice_propose_req = serde_json::json!({ "channel_id": channel_id_hex, "variable_part": wire_bypass_vp });
+    let (st, alice_propose) = http_post(&alice.base_url, "/channels/propose-turn", &alice_propose_req.to_string());
+    assert_eq!(st, 200, "alice self-propose turn 1: {alice_propose}");
+
+    let bypass_req = serde_json::json!({
+        "channel_id": channel_id_hex,
+        "variable_part": wire_bypass_vp,
+        "proposer": alice_account.address.to_string(),
+        "proposer_sig": alice_propose["sig"],
+    });
+    let (st, bypass_resp) = http_post(&hub.base_url, "/channels/propose-turn", &bypass_req.to_string());
+    assert_eq!(st, 400, "expected AC-041 fail-closed rejection, got {st}: {bypass_resp}");
+    assert_eq!(
+        bypass_resp["error"],
+        Value::String("option2 swap channels must countersign via /hub/swap/countersign".to_string()),
+        "{bypass_resp}"
+    );
+
+    // --- The REAL Option 2 swap path: /hub/swap/quote -> /hub/swap/countersign ---
+    let quote_req = serde_json::json!({
+        "channel_id": channel_id_hex,
+        "direction": "usdc_to_wausdc",
+        "amount_in": "10000000",
+        "ttl_secs": 300,
+    });
+    let (st, quote_resp) = http_post(&hub.base_url, "/hub/swap/quote", &quote_req.to_string());
+    assert_eq!(st, 200, "POST /hub/swap/quote: {quote_resp}");
+    let amount_out: u64 = quote_resp["amount_out"].as_str().expect("amount_out").parse().expect("decimal u64");
+    assert!(amount_out > 0, "{quote_resp}");
+
+    let swap_balances = option2_swap::DualAssetBalances {
+        user_usdc: 20_000_000 - 10_000_000,
+        hub_usdc: 10_000_000,
+        user_wa_usdc: amount_out,
+        hub_wa_usdc: 20_000_000 - amount_out,
+    };
+    let user_dest = hub_option2::destination_of(alice_account.address);
+    let hub_dest = hub_option2::destination_of(manifest.hub_custodian);
+    let swap_outcome = option2_swap::build_dual_asset_outcome(manifest.usdc, wa_usdc, user_dest, hub_dest, swap_balances, 0);
+    let swap_vp = nitro_abi::VariablePart { outcome: swap_outcome, app_data: Vec::new(), turn_num: 2, is_final: false };
+    let wire_swap_vp = nitro_peer::wire_variable_part(&swap_vp);
+    let alice_swap_propose_req = serde_json::json!({ "channel_id": channel_id_hex, "variable_part": wire_swap_vp });
+    let (st, alice_swap_propose) = http_post(&alice.base_url, "/channels/propose-turn", &alice_swap_propose_req.to_string());
+    assert_eq!(st, 200, "alice self-propose the real swap turn 2: {alice_swap_propose}");
+
+    let countersign_req = serde_json::json!({
+        "channel_id": channel_id_hex,
+        "variable_part": wire_swap_vp,
+        "proposer": alice_account.address.to_string(),
+        "proposer_sig": alice_swap_propose["sig"],
+    });
+    let (st, countersign_resp) = http_post(&hub.base_url, "/hub/swap/countersign", &countersign_req.to_string());
+    assert_eq!(st, 200, "POST /hub/swap/countersign: {countersign_resp}");
+    assert_eq!(countersign_resp["hub_swap_state"], Value::String("HoldingYieldAsset".to_string()), "{countersign_resp}");
+    assert_eq!(
+        countersign_resp["sig"]["raw_hex"].as_str().map(str::len),
+        Some(194),
+        "expected a real 96-byte FROST EIP-1271 signature: {countersign_resp}"
+    );
 }

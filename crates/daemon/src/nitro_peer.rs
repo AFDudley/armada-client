@@ -59,6 +59,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use armada_crypto::rand_chacha::rand_core::SeedableRng as _;
 use armada_crypto::rand_chacha::ChaCha20Rng;
@@ -848,7 +849,12 @@ pub enum TurnOutcome {
 /// signature for an EOA unrepresentable by construction.
 pub enum PeerSigner {
     Eoa(PersonaSigningKey),
-    HubCustodianFrost { custodian: Address, group: FrostGroup },
+    /// `group` is `Arc`-wrapped so the SAME loaded 2-of-3 FROST shares can
+    /// also back `crate::hub_option2::HubVaultRuntime`'s own
+    /// `HubCustodianSol.execute()` signing without a second,
+    /// independently-deserialized copy of the key material (`lib.rs::run`
+    /// builds one `Arc<FrostGroup>` and clones the `Arc` into both).
+    HubCustodianFrost { custodian: Address, group: Arc<FrostGroup> },
 }
 
 impl PeerSigner {
@@ -918,7 +924,7 @@ impl NitroPeerManager {
     /// Constructs a `NitroPeerManager` whose participant identity is a live
     /// `HubCustodianSol` contract backed by a real 2-of-3 `FrostGroup` loaded
     /// from serialized `KeyPackage` shares (`--frost-shares`).
-    pub fn new_hub_custodian_frost(db_path: PathBuf, custodian: Address, group: FrostGroup) -> Result<Self, String> {
+    pub fn new_hub_custodian_frost(db_path: PathBuf, custodian: Address, group: Arc<FrostGroup>) -> Result<Self, String> {
         init(&db_path)?;
         let (gx, gy) = group.group_key();
         Ok(Self {
@@ -1560,7 +1566,11 @@ fn channel_record_to_json(record: &NitroChannelRecord) -> serde_json::Value {
     })
 }
 
-fn turn_outcome_to_json(outcome: &TurnOutcome) -> serde_json::Value {
+/// `pub(crate)`: reused verbatim by `crate::hub_option2::handle_swap_countersign`
+/// so an Option 2 swap channel's countersign response encodes
+/// `TurnOutcome` identically to every `/channels/*` route, never a second
+/// divergent encoding.
+pub(crate) fn turn_outcome_to_json(outcome: &TurnOutcome) -> serde_json::Value {
     match outcome {
         TurnOutcome::Partial { signer_count, participant_count } => {
             serde_json::json!({ "status": "partial", "signer_count": signer_count, "participant_count": participant_count })
@@ -2153,7 +2163,8 @@ mod tests {
         let alice_key = [0x44u8; 32];
         let mut alice = NitroPeerManager::new(scratch_db("frost-alice"), Zeroizing::new(alice_key)).unwrap();
         alice.set_trusted_frost_custodian(custodian, gx, gy);
-        let mut hub = NitroPeerManager::new_hub_custodian_frost(scratch_db("frost-hub"), custodian, hub_group).unwrap();
+        let mut hub =
+            NitroPeerManager::new_hub_custodian_frost(scratch_db("frost-hub"), custodian, Arc::new(hub_group)).unwrap();
 
         assert_eq!(alice.signer_kind_label(), "eoa");
         assert_eq!(hub.signer_kind_label(), "hub_custodian_frost");
