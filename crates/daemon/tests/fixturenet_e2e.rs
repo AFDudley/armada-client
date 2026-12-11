@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 
 use armada_crypto::{Address, PersonaSigningKey, Zeroizing, B256, U256};
 use armada_daemon::hub_custodian_rpc::HubCustodianRpcClient;
-use armada_daemon::{checkpoint_abi, nitro_abi, nitro_peer, pool_wallet, raw_tx};
+use armada_daemon::{checkpoint_abi, nitro_abi, nitro_peer, pool_wallet, poseidon_t3, raw_tx};
 use serde_json::Value;
 
 // ---------------------------------------------------------------------
@@ -563,7 +563,6 @@ impl FixturenetDaemon {
         deploy_block: u64,
         checkpoint_signer_hex: Option<&str>,
     ) -> Self {
-        let bin = env!("CARGO_BIN_EXE_armada-daemon");
         let mut args = vec![
             "--listen".to_string(),
             "127.0.0.1:0".to_string(),
@@ -592,8 +591,69 @@ impl FixturenetDaemon {
             args.push("--checkpoint-signer".to_string());
             args.push(hex_key.to_string());
         }
+        Self::spawn_from_args(&args)
+    }
+
+    /// W8 chunk E4a: spawns the real `armada-daemon` binary wired with
+    /// EVERY live PoS flag the 8th test needs on top of `spawn` above's
+    /// own set — `--wallet-signer` (this daemon's own real on-chain
+    /// broadcast identity, wiring `executor::LiveEvmExecutor` +
+    /// `nitro_peer::NitroPeerManager`), `--consensus-app`, and
+    /// `--circuits-dir` (`armada_prover::NativeGroth16Prover`, `POST
+    /// /prover/prove`). `db_path` is NEVER removed/recreated here —
+    /// the 8th test's own restart step spawns this twice against the
+    /// EXACT SAME `db_path` to prove SQLite persistence survives a real
+    /// process restart.
+    fn spawn_live_pos(
+        manifest: &FixturenetManifest,
+        rpc_url: &str,
+        db_path: &Path,
+        deploy_block: u64,
+        wallet_signer_hex: &str,
+        circuits_dir: &Path,
+    ) -> Self {
+        let args = vec![
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            db_path.to_str().expect("utf8 scratch db path").to_string(),
+            "--evm-rpc-url".to_string(),
+            rpc_url.to_string(),
+            "--chain-id".to_string(),
+            manifest.chain_id.to_string(),
+            "--usdc-address".to_string(),
+            manifest.usdc.to_string(),
+            "--pool".to_string(),
+            manifest.pool.to_string(),
+            "--adjudicator".to_string(),
+            manifest.adjudicator.to_string(),
+            "--hub-custodian".to_string(),
+            manifest.hub_custodian.to_string(),
+            "--consensus-app".to_string(),
+            manifest.consensus_app.to_string(),
+            "--relayer-sender".to_string(),
+            manifest.relayer_sender.to_string(),
+            "--wallet-signer".to_string(),
+            wallet_signer_hex.to_string(),
+            "--circuits-dir".to_string(),
+            circuits_dir.to_str().expect("utf8 circuits dir").to_string(),
+            "--poll-interval-ms".to_string(),
+            "1000".to_string(),
+            "--deploy-block".to_string(),
+            deploy_block.to_string(),
+        ];
+        Self::spawn_from_args(&args)
+    }
+
+    /// Shared subprocess-spawn + `BOUND_ADDR=` read loop for `spawn` and
+    /// `spawn_live_pos` above — the one place that actually launches
+    /// `env!("CARGO_BIN_EXE_armada-daemon")`, so the two callers' own
+    /// flag sets never drift on how the real binary is found or how its
+    /// real bound port is discovered.
+    fn spawn_from_args(args: &[String]) -> Self {
+        let bin = env!("CARGO_BIN_EXE_armada-daemon");
         let mut child = Command::new(bin)
-            .args(&args)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -1106,9 +1166,18 @@ fn watchtower_detects_live_challenge_and_submits_checkpoint_on_pos_fixturenet() 
 /// The same real `armada-circuits` release directory
 /// `crates/armada-prover/tests/real_release_proof.rs` proves against —
 /// this test reuses its committed `1x1_owned` fixture (below) rather
-/// than re-deriving a second witness fixture.
-const ARMADA_CIRCUITS_RELEASE_DIR: &str =
-    "/home/rix/code/git_puller/repos/armada-circuits/.worktrees/w1-circuits-owned-shapes/release/dev-20261209";
+/// than re-deriving a second witness fixture. `ARMADA_CIRCUITS_RELEASE_DIR`
+/// (W8 chunk E4a) makes the directory configurable — defaulting to the
+/// unified plain+owned release Chunk E1 produced — so this suite can
+/// point at a different release without editing source, mirroring
+/// `ARMADA_FIXTURENET_MANIFEST`/`ARMADA_FIXTURENET_RPC`'s own
+/// env-var-first convention.
+fn armada_circuits_release_dir() -> PathBuf {
+    PathBuf::from(env::var("ARMADA_CIRCUITS_RELEASE_DIR").unwrap_or_else(|_| {
+        "/home/rix/code/git_puller/repos/armada-circuits/.worktrees/w1-circuits-owned-shapes/release/dev-20261211-full"
+            .to_string()
+    }))
+}
 
 fn parse_decimal_u256(s: &str) -> ruint::aliases::U256 {
     ruint::aliases::U256::from_str_radix(s, 10).unwrap_or_else(|e| panic!("decimal field element '{s}': {e}"))
@@ -1206,8 +1275,9 @@ fn linux_daemon_pool_scanner_prover_and_nitro_peer_live_pos() {
     );
 
     // --- 2. NativeGroth16Prover against the real armada-circuits release ---
-    let prover = armada_prover::NativeGroth16Prover::from_release_dir(Path::new(ARMADA_CIRCUITS_RELEASE_DIR))
-        .unwrap_or_else(|e| panic!("NativeGroth16Prover::from_release_dir({ARMADA_CIRCUITS_RELEASE_DIR}): {e}"));
+    let circuits_dir = armada_circuits_release_dir();
+    let prover = armada_prover::NativeGroth16Prover::from_release_dir(&circuits_dir)
+        .unwrap_or_else(|e| panic!("NativeGroth16Prover::from_release_dir({}): {e}", circuits_dir.display()));
     let inputs = load_1x1_owned_inputs();
     let proof = prover.prove_shape("1x1_owned", &inputs).unwrap_or_else(|e| panic!("prove_shape(1x1_owned): {e}"));
     assert_eq!(proof.public_signals.len(), 5, "1x1_owned has exactly 5 public signals (merkleRoot, boundParamsHash, nullifier, commitmentOut, ownerField)");
@@ -1280,4 +1350,219 @@ fn linux_daemon_pool_scanner_prover_and_nitro_peer_live_pos() {
         stored_calldata_hex, registration.calldata_hex,
         "the persisted watchtower checkpoint calldata must match the real co-signed registration exactly"
     );
+}
+
+// --- Live shield + prover + receipt persistence across a real restart (Chunk E4a) ---
+
+/// `keccak256("balanceOf(address)")[0..4]` — EIP-20's own standard
+/// selector, computed here (never hand-transcribed), same discipline as
+/// `executor.rs`'s own `ALLOWANCE_SELECTOR`/`encode_erc20_approve`.
+fn balance_of_calldata(owner: Address) -> Vec<u8> {
+    let selector = armada_crypto::keccak256(b"balanceOf(address)".as_slice());
+    let mut data = Vec::with_capacity(36);
+    data.extend_from_slice(&selector[0..4]);
+    let mut word = [0u8; 32];
+    word[12..].copy_from_slice(owner.as_slice());
+    data.extend_from_slice(&word);
+    data
+}
+
+fn live_usdc_balance(client: &HubCustodianRpcClient, usdc: Address, owner: Address) -> U256 {
+    let ret = client.eth_call(usdc, &balance_of_calldata(owner)).unwrap_or_else(|e| panic!("USDC.balanceOf: {e}"));
+    assert!(ret.len() >= 32, "USDC.balanceOf: short return");
+    U256::from_be_slice(&ret[..32])
+}
+
+fn live_merkle_root(client: &HubCustodianRpcClient, pool: Address) -> B256 {
+    let ret = client
+        .eth_call(pool, &armada_crypto::generated::charter_abi::pool_sol::MERKLE_ROOT_SELECTOR)
+        .unwrap_or_else(|e| panic!("PoolSol.merkleRoot(): {e}"));
+    assert!(ret.len() >= 32, "PoolSol.merkleRoot(): short return");
+    B256::from_slice(&ret[..32])
+}
+
+fn live_next_leaf_index(client: &HubCustodianRpcClient, pool: Address) -> u64 {
+    let ret = client
+        .eth_call(pool, &armada_crypto::generated::charter_abi::pool_sol::NEXT_LEAF_INDEX_SELECTOR)
+        .unwrap_or_else(|e| panic!("PoolSol.nextLeafIndex(): {e}"));
+    assert!(ret.len() >= 32, "PoolSol.nextLeafIndex(): short return");
+    U256::from_be_slice(&ret[..32]).try_into().unwrap_or_else(|e| panic!("PoolSol.nextLeafIndex() does not fit a u64: {e}"))
+}
+
+/// Chunk E4a's 8th live PoS Rust E2E test: the full Chunk E2 daemon
+/// surface over real HTTP against the live PoS fixturenet — `GET
+/// /config`, a live `POST /action` `Shield` (with the daemon's own
+/// auto-approve pre-step and a real `PoolSol.shield` broadcast), `POST
+/// /pool/sync` + `POST /pool/merkle-proof` against the real on-chain
+/// Merkle tree, `POST /prover/prove` over real HTTP, and a real daemon
+/// kill + restart against the EXACT SAME SQLite db proving
+/// `core_model`/`action_receipts` both survive a real process restart —
+/// never anvil, never a mocked RPC peer, never a synthetic proof.
+#[test]
+#[ignore]
+fn linux_daemon_live_shield_prover_and_receipt_restart_on_pos() {
+    let (manifest, client) = live_client();
+    let rpc_url = live_rpc_url(&manifest);
+    let wallet_account = &manifest.test_accounts[0];
+    let wallet_signer_hex = format!("0x{}", armada_crypto::hex::encode(wallet_account.private_key));
+    let circuits_dir = armada_circuits_release_dir();
+    let chain_head = client.block_number().expect("eth_blockNumber");
+    let deploy_block = chain_head.saturating_sub(5);
+    let db_path = scratch_db_path("live-shield-prover-restart");
+
+    let daemon = FixturenetDaemon::spawn_live_pos(&manifest, &rpc_url, &db_path, deploy_block, &wallet_signer_hex, &circuits_dir);
+
+    // --- Step 1: GET /config --------------------------------------------
+    let (status, config) = http_get(&daemon.base_url, "/config");
+    assert_eq!(status, 200, "GET /config: {config}");
+    assert_eq!(config["chain_id"].as_u64(), Some(manifest.chain_id), "{config}");
+    assert_eq!(config["contracts"]["usdc"], Value::String(manifest.usdc.to_string()), "{config}");
+    assert_eq!(config["contracts"]["pool"], Value::String(manifest.pool.to_string()), "{config}");
+    assert_eq!(config["contracts"]["adjudicator"], Value::String(manifest.adjudicator.to_string()), "{config}");
+    assert_eq!(config["contracts"]["hub_custodian"], Value::String(manifest.hub_custodian.to_string()), "{config}");
+    assert_eq!(config["contracts"]["consensus_app"], Value::String(manifest.consensus_app.to_string()), "{config}");
+    assert_eq!(config["wallet_address"], Value::String(wallet_account.address.to_string()), "{config}");
+    assert_eq!(config["capabilities"]["live_executor"], Value::Bool(true), "{config}");
+    assert_eq!(config["capabilities"]["prover"], Value::Bool(true), "{config}");
+    assert_eq!(config["capabilities"]["pool_wallet"], Value::Bool(true), "{config}");
+    assert_eq!(config["capabilities"]["nitro_peer"], Value::Bool(true), "{config}");
+
+    // --- Step 2: pre-shield live state + initial pool sync --------------
+    let balance_before = live_usdc_balance(&client, manifest.usdc, wallet_account.address);
+    let next_leaf_index_before = live_next_leaf_index(&client, manifest.pool);
+
+    let (status, sync0) = http_post(&daemon.base_url, "/pool/sync", &format!(r#"{{"from_block":0,"to_block":{chain_head}}}"#));
+    assert_eq!(status, 200, "POST /pool/sync (initial): {sync0}");
+    assert_eq!(
+        sync0["merkle_root"],
+        Value::String(live_merkle_root(&client, manifest.pool).to_string()),
+        "POST /pool/sync merkle_root diverged from live PoolSol.merkleRoot(): {sync0}"
+    );
+
+    // --- Step 3: live POST /action Shield ---------------------------------
+    let gross: u128 = 2_000_000;
+    let net: u128 = 1_990_000;
+    let random_npk_entropy =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("real wall clock").as_nanos();
+    let npk = poseidon_t3::user_npk(U256::from(1u64), U256::from(random_npk_entropy));
+    let shield_request = pool_wallet::ShieldRequest {
+        preimage: pool_wallet::CommitmentPreimage {
+            npk,
+            token: pool_wallet::TokenData { token_type: pool_wallet::TokenType::Erc20, token_address: manifest.usdc, token_sub_id: U256::ZERO },
+            value: gross,
+        },
+        ciphertext: pool_wallet::ShieldCiphertext {
+            encrypted_bundle: [B256::from_slice(&[0x11; 32]), B256::from_slice(&[0x22; 32]), B256::from_slice(&[0x33; 32])],
+            shield_key: B256::from_slice(&[0x44; 32]),
+        },
+    };
+    let shield_calldata = pool_wallet::encode_pool_shield(&[shield_request], Address::ZERO);
+    let shield_calldata_hex = format!("0x{}", armada_crypto::hex::encode(&shield_calldata));
+
+    let (status, shield_resp) = http_post(
+        &daemon.base_url,
+        "/action",
+        &format!(r#"{{"type":"Shield","amount":{net},"calldata":"{shield_calldata_hex}"}}"#),
+    );
+    assert_eq!(status, 200, "POST /action Shield: {shield_resp}");
+    assert_eq!(shield_resp["accepted"], Value::Bool(true), "{shield_resp}");
+    assert_eq!(shield_resp["mode"]["type"], Value::String("Shielded".to_string()), "{shield_resp}");
+    assert_eq!(shield_resp["mode"]["balance"].as_u64(), Some(net as u64), "{shield_resp}");
+    let receipts = shield_resp["receipts"].as_array().unwrap_or_else(|| panic!("missing 'receipts' array: {shield_resp}"));
+    assert!(!receipts.is_empty(), "no receipts returned: {shield_resp}");
+    for receipt in receipts {
+        assert_eq!(receipt["status"], Value::Bool(true), "receipt did not mine successfully: {receipt}");
+        assert!(receipt["block_number"].as_u64().unwrap_or(0) > 0, "receipt had no real block number: {receipt}");
+        assert!(receipt["gas_used"].as_u64().unwrap_or(0) > 0, "receipt had no real gas used: {receipt}");
+        let tx_hash = receipt["tx_hash"].as_str().unwrap_or_else(|| panic!("receipt missing tx_hash: {receipt}"));
+        assert_ne!(tx_hash, format!("0x{}", "00".repeat(32)), "receipt tx_hash was the zero hash: {receipt}");
+    }
+    let shield_receipt = receipts
+        .iter()
+        .find(|r| r["effect_kind"] == Value::String("SubmitShield".to_string()))
+        .unwrap_or_else(|| panic!("no SubmitShield receipt in {shield_resp}"));
+    let shield_tx_hash = shield_receipt["tx_hash"].as_str().expect("SubmitShield receipt tx_hash").to_string();
+    let shield_block_number = shield_receipt["block_number"].as_u64().expect("SubmitShield receipt block_number");
+
+    let balance_after = live_usdc_balance(&client, manifest.usdc, wallet_account.address);
+    assert_eq!(
+        balance_before - balance_after,
+        U256::from(gross),
+        "USDC.balanceOf did not decrease by exactly the gross shield amount"
+    );
+
+    let new_chain_head = client.block_number().expect("eth_blockNumber");
+    let next_leaf_index_after = live_next_leaf_index(&client, manifest.pool);
+    assert_eq!(
+        next_leaf_index_after - next_leaf_index_before,
+        2,
+        "PoolSol.nextLeafIndex() did not advance by exactly 2 (user note + Ruling-15 treasury fee note)"
+    );
+
+    // --- Step 4: POST /pool/sync + POST /pool/merkle-proof ----------------
+    let (status, sync1) = http_post(
+        &daemon.base_url,
+        "/pool/sync",
+        &format!(r#"{{"from_block":{},"to_block":{new_chain_head}}}"#, chain_head + 1),
+    );
+    assert_eq!(status, 200, "POST /pool/sync (post-shield): {sync1}");
+    let live_root_after = live_merkle_root(&client, manifest.pool);
+    assert_eq!(sync1["merkle_root"], Value::String(live_root_after.to_string()), "{sync1}");
+    assert_eq!(sync1["next_leaf_index"].as_u64(), Some(next_leaf_index_after), "{sync1}");
+
+    let net_commitment = poseidon_t3::commitment_hash(npk, poseidon_t3::erc20_token_id(manifest.usdc), net);
+    let (status, proof_resp) =
+        http_post(&daemon.base_url, "/pool/merkle-proof", &format!(r#"{{"commitment":"{net_commitment}"}}"#));
+    assert_eq!(status, 200, "POST /pool/merkle-proof: {proof_resp}");
+    assert_eq!(proof_resp["merkle_root"], Value::String(live_root_after.to_string()), "{proof_resp}");
+    let path_elements = proof_resp["path_elements"].as_array().unwrap_or_else(|| panic!("missing 'path_elements': {proof_resp}"));
+    assert_eq!(path_elements.len(), 16, "{proof_resp}");
+    let leaf_index = proof_resp["leaf_index"].as_u64().unwrap_or_else(|| panic!("missing 'leaf_index': {proof_resp}"));
+    let path_vec: Vec<B256> =
+        path_elements.iter().map(|v| v.as_str().expect("path element string").parse().expect("valid B256 hex")).collect();
+    let proof = pool_wallet::MerkleProof16 {
+        leaf_index,
+        root: live_root_after,
+        path_elements: path_vec.clone().try_into().unwrap_or_else(|v: Vec<B256>| panic!("expected 16 path elements, got {}", v.len())),
+    };
+    assert!(pool_wallet::MerkleTree16::verify_proof(&proof, net_commitment), "local Merkle proof verification failed");
+
+    // --- Step 5: POST /prover/prove over HTTP ------------------------------
+    let inputs = load_1x1_owned_inputs();
+    let mut inputs_map = serde_json::Map::new();
+    for (name, values) in &inputs {
+        inputs_map.insert(name.clone(), Value::Array(values.iter().map(|v| Value::String(format!("0x{v:x}"))).collect()));
+    }
+    let mut prove_body_map = serde_json::Map::new();
+    prove_body_map.insert("shape".to_string(), Value::String("1x1_owned".to_string()));
+    prove_body_map.insert("inputs".to_string(), Value::Object(inputs_map));
+    let prove_body = Value::Object(prove_body_map).to_string();
+    let (status, prove_resp) = http_post(&daemon.base_url, "/prover/prove", &prove_body);
+    assert_eq!(status, 200, "POST /prover/prove: {prove_resp}");
+    let public_signals = prove_resp["public_signals"].as_array().unwrap_or_else(|| panic!("missing 'public_signals': {prove_resp}"));
+    assert_eq!(public_signals.len(), 5, "{prove_resp}");
+
+    let (status, health_after_prove) = http_get(&daemon.base_url, "/health");
+    assert_eq!(status, 200, "GET /health after proving: {health_after_prove}");
+
+    // --- Step 6: kill + restart; SQLite persistence ------------------------
+    drop(daemon);
+    let restarted = FixturenetDaemon::spawn_live_pos(&manifest, &rpc_url, &db_path, deploy_block, &wallet_signer_hex, &circuits_dir);
+
+    let (status, state) = http_get(&restarted.base_url, "/state");
+    assert_eq!(status, 200, "GET /state (restarted): {state}");
+    assert_eq!(state["mode"]["type"], Value::String("Shielded".to_string()), "{state}");
+    assert_eq!(state["mode"]["balance"].as_u64(), Some(net as u64), "{state}");
+    assert_eq!(state["history_count"].as_u64(), Some(1), "{state}");
+
+    let (status, receipts_resp) = http_get(&restarted.base_url, "/action/receipts");
+    assert_eq!(status, 200, "GET /action/receipts (restarted): {receipts_resp}");
+    let restarted_receipts =
+        receipts_resp["receipts"].as_array().unwrap_or_else(|| panic!("missing 'receipts': {receipts_resp}"));
+    let restarted_shield_receipt = restarted_receipts
+        .iter()
+        .find(|r| r["effect_kind"] == Value::String("SubmitShield".to_string()))
+        .unwrap_or_else(|| panic!("no persisted SubmitShield receipt after restart: {receipts_resp}"));
+    assert_eq!(restarted_shield_receipt["tx_hash"], Value::String(shield_tx_hash.clone()), "{receipts_resp}");
+    assert_eq!(restarted_shield_receipt["block_number"].as_u64(), Some(shield_block_number), "{receipts_resp}");
 }
