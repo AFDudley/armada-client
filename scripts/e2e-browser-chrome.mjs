@@ -419,6 +419,34 @@ async function waitForMode(cdp, predicate, timeoutMs = 8000) {
   );
 }
 
+/** Poll `#wasm-status`'s `data-state` attribute until it leaves the
+ * initial "(not checked)" state — mirrors `waitForMode`'s polling
+ * discipline (`#wasm-status`'s text is set asynchronously, after the
+ * real `fetch('/wasm/armada_wasm.wasm')` + `WebAssembly.instantiate`
+ * round trip `app.ts::checkWasmCore` drives). */
+async function waitForWasmStatus(cdp, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  let state = null;
+  let text = "";
+  while (Date.now() < deadline) {
+    state = await evalJson(
+      cdp,
+      "document.getElementById('wasm-status').dataset.state ?? null",
+    );
+    if (state !== null && state !== undefined) {
+      text = await evalJson(
+        cdp,
+        "document.getElementById('wasm-status').textContent",
+      );
+      return { state, text };
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(
+    `timed out waiting for #wasm-status to resolve; last text: ${text}`,
+  );
+}
+
 /**
  * Drives the exact flow `apps/web/src/app.ts` exposes, asserting
  * `#mode-display` after each click matches the SAME `core_model::step`
@@ -432,6 +460,17 @@ async function runFlow(cdp, baseUrl) {
     cdp,
     `document.getElementById('base-url').value = ${JSON.stringify(baseUrl)}`,
   );
+
+  await clickButton(cdp, "btn-wasm-check");
+  const wasmStatus = await waitForWasmStatus(cdp);
+  if (
+    wasmStatus.state !== "ready" ||
+    !wasmStatus.text.includes("armada-wasm/core-model")
+  ) {
+    throw new Error(
+      `#wasm-status did not report a real loaded armada_wasm.wasm: ${JSON.stringify(wasmStatus)}`,
+    );
+  }
 
   await clickButton(cdp, "btn-connect");
   await waitForMode(cdp, (m) => m.type === "Idle");

@@ -8,8 +8,9 @@ and `leveldown-nodejs-mobile` across all client surfaces (`apps/consumer`, `apps
 `nodejs-mobile-react-native` lacks a released Android 16 KB ELF page-size alignment fix and embeds a duplicate Node
 runtime alongside Hermes. In the unified framework:
 
-- **`apps/daemon`**: Continues running on pinned **Node 18.20.4** with `abstract-level` over `classic-level` (isolated
-  per-role directories) and shared workspace TS checks (`npm run check`).
+- **`crates/daemon`**: Post-Wave-7 consolidation replaced the Phase 1 Node
+  `apps/daemon` reference implementation with the standalone Rust daemon
+  (MSRV `1.86.0`); no Node pin applies to it.
 - **`apps/web`**: Targets modern browsers via `@armada/sdk`, `packages/core`, `packages/custody`, and `packages/ui`.
 - **`apps/consumer` & `apps/institutional`**: Run `@armada/sdk` directly inside **Expo 54 / React Native 0.81 (Hermes)**
   with `expo-sqlite` (`StorageAdapter`), `packages/enclave-module`, and `packages/rust-core`. There are **zero**

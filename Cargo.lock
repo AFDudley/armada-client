@@ -388,6 +388,8 @@ version = "0.1.0"
 dependencies = [
  "armada-core-model",
  "armada-crypto",
+ "armada-prover",
+ "ruint",
  "rusqlite",
  "rust-watcher",
  "serde",

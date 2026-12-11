@@ -26,6 +26,8 @@ path = "src/main.rs"
 rust-watcher = { path = "../rust-watcher" }
 core-model = { package = "armada-core-model", path = "../core-model" }
 armada-crypto = { path = "../armada-crypto" }
+armada-prover = { path = "../armada-prover" }
 rusqlite = "0.32"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ruint = { version = "=1.12.3", default-features = false }

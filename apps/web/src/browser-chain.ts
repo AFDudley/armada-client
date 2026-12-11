@@ -477,6 +477,47 @@ export type WasmCoreStatus =
   | { readonly state: "unavailable"; readonly reason: string };
 
 /**
+ * Builds the one WASM import `crates/armada-wasm`'s compiled module
+ * declares — `armada_wasm_host.fill_random`, satisfying `getrandom`'s
+ * custom backend (`crates/armada-wasm/Cargo.toml`'s comment) via
+ * `globalThis.crypto.getRandomValues`, the exact same contract
+ * `packages/wasm-core/src/index.ts`'s own `loadArmadaWasm` wires. This
+ * module never calls anything that actually triggers it (every export
+ * `tryLoadArmadaWasm`'s own callers use — `wasm_version` — never touches
+ * `getrandom`), but the symbol must resolve for `WebAssembly.instantiate`
+ * to link at all; a module compiled with zero imports (this file's own
+ * unit test fixture) simply never calls it either.
+ */
+function buildArmadaWasmImports(): {
+  importObject: WebAssembly.Imports;
+  bind: (instance: WebAssembly.Instance) => void;
+} {
+  const state: { instance?: WebAssembly.Instance } = {};
+  const importObject: WebAssembly.Imports = {
+    armada_wasm_host: {
+      fill_random: (ptr: number, len: number): void => {
+        if (!state.instance) {
+          throw new Error(
+            "armada-wasm: fill_random called before instantiation completed",
+          );
+        }
+        const exports = state.instance.exports as unknown as {
+          memory: WebAssembly.Memory;
+        };
+        const view = new Uint8Array(exports.memory.buffer, ptr, len);
+        globalThis.crypto.getRandomValues(view);
+      },
+    },
+  };
+  return {
+    importObject,
+    bind: (instance) => {
+      state.instance = instance;
+    },
+  };
+}
+
+/**
  * Attempts to fetch and instantiate `wasmUrl`. Resolves to `"unavailable"`
  * (never throws) on any fetch or instantiation failure, so the UI can
  * render an honest status badge instead of crashing the page — standalone
@@ -495,11 +536,43 @@ export async function tryLoadArmadaWasm(
       };
     }
     const bytes = await res.arrayBuffer();
-    const { instance, module } = await WebAssembly.instantiate(bytes, {});
+    const { importObject, bind } = buildArmadaWasmImports();
+    const { instance, module } = await WebAssembly.instantiate(
+      bytes,
+      importObject,
+    );
+    bind(instance);
     return { state: "ready", instance, module };
   } catch (err) {
     return { state: "unavailable", reason: String(err) };
   }
+}
+
+/**
+ * Reads `wasm_version()` off an already-`tryLoadArmadaWasm`-instantiated
+ * `armada_wasm.wasm` module via its `alloc`/`last_result_ptr`/
+ * `last_result_len` C-ABI (`crates/armada-wasm/src/lib.rs`) — the real
+ * `"armada-wasm/core-model"` identity string, never a hardcoded guess.
+ * Throws if `instance` does not export that surface (e.g. the trivial
+ * zero-export module `tryLoadArmadaWasm`'s own unit test instantiates).
+ */
+export function readArmadaWasmVersion(instance: WebAssembly.Instance): string {
+  const exports = instance.exports as unknown as {
+    memory: WebAssembly.Memory;
+    wasm_version(): number;
+    last_result_ptr(): number;
+    last_result_len(): number;
+  };
+  const status = exports.wasm_version();
+  if (status !== 0) {
+    throw new Error(
+      `armada-wasm: wasm_version returned non-zero status ${status}`,
+    );
+  }
+  const ptr = exports.last_result_ptr();
+  const len = exports.last_result_len();
+  const bytes = new Uint8Array(exports.memory.buffer, ptr, len).slice();
+  return new TextDecoder().decode(bytes);
 }
 
 // ---------------------------------------------------------------------------

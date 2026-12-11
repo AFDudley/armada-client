@@ -32,7 +32,7 @@ This plan organizes `armada-client` delivery into waves W0–W5 executed by isol
 
 ### W1 — Core SDK, Daemon & SQLite Storage Adapter (45 pts)
 - `P1-02..P1-10` daemon pipeline (`packages/config`, `vendor/armada-sdk`, `packages/contracts`, `packages/wallet`,
-  `packages/relay`, `apps/daemon`, fixturenet e2e relay gate) — 33 pts.
+  `packages/relay`, `crates/daemon`, fixturenet e2e relay gate) — 33 pts.
 - `packages/core` `expo-sqlite` `StorageAdapter` with chain-state-only reset on namespace mismatch (`AC-007`) and
   SHA-256 verified `ArtifactSource` manifest loader (`AC-028`) — 12 pts.
 

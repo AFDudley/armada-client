@@ -38,7 +38,6 @@ Built around a single formally verified **`#![no_std]` + `alloc`** Rust state-ma
 | `apps/web/` | Zero-Node browser client driving `armada-daemon` |
 | `apps/consumer/` | Expo 54 / RN 0.81 consumer mobile app shell |
 | `apps/institutional/` | Expo 54 / RN 0.81 institutional MPC mobile app shell |
-| `apps/daemon/` | Phase 1 Node reference daemon (deprecated in production in favor of `crates/daemon`) |
 | `e2e/maestro/` | Maestro mobile E2E flows for consumer and institutional apps |
 | `stack/` | Multi-stage zero-Node Rust container (`Dockerfile.rust`) and laconic stack-orchestrator integration |
 | `scripts/` | Verification orchestrator (`test.mjs`, `verify-mobile.mjs`), Lean emitter (`emit_core_model.py`), and zero-Node Linux release packager (`package-rust-linux.mjs`) |

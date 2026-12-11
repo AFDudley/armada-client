@@ -41,6 +41,7 @@ import {
   Eip1193RpcAdapter,
   getPoolTreeStatus,
   tryLoadArmadaWasm,
+  readArmadaWasmVersion,
 } from "./browser-chain.js";
 
 function requireElement<T extends HTMLElement>(id: string): T {
@@ -652,9 +653,19 @@ class App {
     const badge = requireElement<HTMLElement>("wasm-status");
     const wasmUrl = requireElement<HTMLInputElement>("wasm-url").value;
     const status = await tryLoadArmadaWasm(wasmUrl);
-    badge.dataset.state = status.state;
-    badge.textContent =
-      status.state === "ready" ? "ready" : `unavailable: ${status.reason}`;
+    if (status.state !== "ready") {
+      badge.dataset.state = "unavailable";
+      badge.textContent = `unavailable: ${status.reason}`;
+      return;
+    }
+    try {
+      const version = readArmadaWasmVersion(status.instance);
+      badge.dataset.state = "ready";
+      badge.textContent = `ready: ${version}`;
+    } catch (err) {
+      badge.dataset.state = "unavailable";
+      badge.textContent = `unavailable: ${String(err)}`;
+    }
   }
 
   // -------------------------------------------------------------------------

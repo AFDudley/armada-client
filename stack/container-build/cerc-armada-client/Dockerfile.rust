@@ -15,9 +15,10 @@
 #      checks this file stays multi-stage and that the final stage stays
 #      Node-free.
 #
-# This replaces `Dockerfile` (the Node 22.20.0 `armada-client` image, P1-09)
-# for production deployment; `Dockerfile` is unchanged and still used by the
-# `armada-e2e-relay` job (stack/README.md).
+# Post-Wave-7 consolidation: the Node 22.20.0 `armada-client` image
+# (`Dockerfile`, P1-09) and its `armada-e2e-relay` job (the deprecated
+# Node `apps/daemon` reference implementation) have been deleted; this
+# is now the sole production image.
 
 FROM rust:1.86-slim-bookworm AS rust-builder
 WORKDIR /workspace

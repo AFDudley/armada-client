@@ -15,7 +15,7 @@
     { "path": "packages/ui" },
     { "path": "packages/wallet" },
     { "path": "packages/relay" },
-    { "path": "apps/daemon" },
+    { "path": "packages/wasm-core" },
     { "path": "apps/web" },
     { "path": "apps/consumer" },
     { "path": "apps/institutional" }

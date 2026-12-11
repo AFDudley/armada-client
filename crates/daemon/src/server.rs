@@ -10,8 +10,9 @@
 //! does not otherwise claim.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use core_model::{step, ClientMode};
+use core_model::ClientMode;
 
 use crate::dto;
 use crate::http::{Request, Response};
@@ -29,6 +30,17 @@ pub struct HubCustodianConfig {
     pub custodian: armada_crypto::Address,
 }
 
+/// W7 consolidation: a real `PoolScanner` plus the dedicated RPC
+/// connection and pool address `/pool/sync` needs to drive
+/// `PoolScanner::sync_from_rpc` — `PoolScanner` itself keeps `chain_id`/
+/// `pool` private (it only needs them internally), so this state
+/// carries the one copy `server.rs`'s own routes need.
+pub struct PoolWalletState {
+    pub scanner: crate::pool_wallet::PoolScanner,
+    pub rpc: crate::hub_custodian_rpc::HubCustodianRpcClient,
+    pub pool: armada_crypto::Address,
+}
+
 pub struct AppState {
     pub db_path: PathBuf,
     pub relayer_enabled: bool,
@@ -42,6 +54,26 @@ pub struct AppState {
     /// `404` via `handle`'s catch-all — set once from `lib.rs::run` when
     /// `--static-dir <path>` was given (requirement 3).
     pub static_dir: Option<PathBuf>,
+    /// W7: a real `LiveEvmExecutor`, wired once from `lib.rs::run` when
+    /// `--wallet-signer` and `--evm-rpc-url` are both configured —
+    /// `None` (the default) keeps `POST /action` in its historical pure
+    /// state-machine mode (see `executor::execute_action_request`).
+    /// `Arc`-wrapped so `handle`'s `/action` arm can clone a reference
+    /// out before calling a function that also takes `&mut AppState`
+    /// (the two borrows would otherwise conflict on the same struct).
+    pub executor: Option<Arc<crate::executor::LiveEvmExecutor>>,
+    /// W7: a real `NativeGroth16Prover`, wired once from `lib.rs::run`
+    /// when `--circuits-dir <path>` is configured — `None` means
+    /// `POST /prover/prove` answers `404`.
+    pub prover: Option<Arc<armada_prover::NativeGroth16Prover>>,
+    /// W7: a real, SQLite-backed Nitro P2P co-signing identity, wired
+    /// once from `lib.rs::run` when `--wallet-signer` is configured —
+    /// `None` means every `/channels/*` route answers `404`.
+    pub nitro_peer: Option<crate::nitro_peer::NitroPeerManager>,
+    /// W7: a real `PoolSol` Merkle scanner, wired once from
+    /// `lib.rs::run` when `--pool` and `--evm-rpc-url` are both
+    /// configured — `None` means `/pool/*` routes answer `404`.
+    pub pool_wallet: Option<PoolWalletState>,
     mode: ClientMode,
     history_count: u64,
 }
@@ -66,6 +98,10 @@ impl AppState {
             transport: crate::transport::InMemoryRouter::default(),
             hub_custodian: None,
             static_dir: None,
+            executor: None,
+            prover: None,
+            nitro_peer: None,
+            pool_wallet: None,
             mode,
             history_count,
         })
@@ -88,15 +124,50 @@ impl AppState {
         self.static_dir = Some(dir);
     }
 
+    /// Wires a real `LiveEvmExecutor` into this `AppState` — called once
+    /// from `lib.rs::run` when `--wallet-signer` and `--evm-rpc-url` are
+    /// both configured; a fresh `AppState` otherwise keeps `executor:
+    /// None` for the whole process lifetime (`POST /action` stays in
+    /// pure state-machine mode).
+    pub fn set_executor(&mut self, executor: crate::executor::LiveEvmExecutor) {
+        self.executor = Some(Arc::new(executor));
+    }
+
+    /// Wires a real `NativeGroth16Prover` into this `AppState` — called
+    /// once from `lib.rs::run` when `--circuits-dir <path>` is
+    /// configured; a fresh `AppState` otherwise keeps `prover: None`
+    /// (`POST /prover/prove` stays `404`).
+    pub fn set_prover(&mut self, prover: armada_prover::NativeGroth16Prover) {
+        self.prover = Some(Arc::new(prover));
+    }
+
+    /// Wires a real `NitroPeerManager` into this `AppState` — called once
+    /// from `lib.rs::run` when `--wallet-signer` is configured; a fresh
+    /// `AppState` otherwise keeps `nitro_peer: None` (every `/channels/*`
+    /// route stays `404`).
+    pub fn set_nitro_peer(&mut self, mgr: crate::nitro_peer::NitroPeerManager) {
+        self.nitro_peer = Some(mgr);
+    }
+
+    /// Wires a real `PoolScanner` (plus its dedicated RPC connection and
+    /// pool address) into this `AppState` — called once from
+    /// `lib.rs::run` when `--pool` and `--evm-rpc-url` are both
+    /// configured; a fresh `AppState` otherwise keeps `pool_wallet: None`
+    /// (every `/pool/*` route stays `404`).
+    pub fn set_pool_wallet(&mut self, pool_wallet: PoolWalletState) {
+        self.pool_wallet = Some(pool_wallet);
+    }
+
     /// Current `core_model::ClientMode` — `watcher.rs`'s `ChallengeRegistered`
-    /// replay reads this through the same pipeline `post_action` uses,
-    /// never a second copy of the state machine.
+    /// replay reads this through the same pipeline `executor::execute_action_request`
+    /// uses, never a second copy of the state machine.
     pub(crate) fn mode(&self) -> ClientMode {
         self.mode
     }
 
     /// Set after a successful `core_model::step` + `store::append`, bumping
-    /// `history_count` exactly the way `post_action` does inline.
+    /// `history_count` exactly the way `executor::execute_action_request`'s
+    /// pure-mode branch does inline.
     pub(crate) fn set_mode(&mut self, mode: ClientMode) {
         self.mode = mode;
         self.history_count += 1;
@@ -113,7 +184,11 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/health") => health(state),
         ("GET", "/state") => get_state(state),
-        ("POST", "/action") => post_action(state, &request.body),
+        ("GET", "/action/receipts") => crate::executor::get_action_receipts(&state.db_path),
+        ("POST", "/action") => {
+            let executor = state.executor.clone();
+            crate::executor::execute_action_request(state, executor.as_deref(), &request.body)
+        }
         ("GET", "/fees") => {
             if !state.relayer_enabled {
                 relayer_disabled()
@@ -211,6 +286,38 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
             Some(config) => crate::routes::hub_custodian_sync_logs(config),
             None => hub_custodian_disabled(),
         },
+        ("POST", "/channels/open") => match state.nitro_peer.as_mut() {
+            Some(mgr) => crate::nitro_peer::handle_open_channel(mgr, &request.body),
+            None => nitro_peer_disabled(),
+        },
+        ("POST", "/channels/propose-turn") => match state.nitro_peer.as_mut() {
+            Some(mgr) => crate::nitro_peer::handle_propose_turn(mgr, &request.body),
+            None => nitro_peer_disabled(),
+        },
+        ("POST", "/channels/sign-turn") => match state.nitro_peer.as_mut() {
+            Some(mgr) => crate::nitro_peer::handle_sign_turn(mgr, &request.body),
+            None => nitro_peer_disabled(),
+        },
+        ("POST", "/channels/poll") => match state.nitro_peer.as_ref() {
+            Some(mgr) => crate::nitro_peer::handle_poll_peer_messages(mgr, &request.query),
+            None => nitro_peer_disabled(),
+        },
+        ("GET", "/channels") => match state.nitro_peer.as_ref() {
+            Some(mgr) => crate::nitro_peer::handle_list_channels(mgr),
+            None => nitro_peer_disabled(),
+        },
+        ("GET", "/pool/status") => match &state.pool_wallet {
+            Some(pw) => pool_status(pw),
+            None => pool_disabled(),
+        },
+        ("POST", "/pool/sync") => match state.pool_wallet.as_mut() {
+            Some(pw) => pool_sync(pw, &request.body),
+            None => pool_disabled(),
+        },
+        ("POST", "/prover/prove") => match &state.prover {
+            Some(prover) => prover_prove(prover, &request.body),
+            None => prover_disabled(),
+        },
         _ if request.method == "GET" && request.path.starts_with("/v2/quick-sync/") => {
             let chain_id_path = request.path.trim_start_matches("/v2/quick-sync/");
             crate::watcher::get_quick_sync(state, chain_id_path, &request.query)
@@ -227,6 +334,13 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 relay::cctp_status(&state.relay, &request.path)
             } else {
                 relayer_disabled()
+            }
+        }
+        _ if request.method == "GET" && request.path.starts_with("/channels/") => {
+            let channel_id_hex = request.path.trim_start_matches("/channels/");
+            match state.nitro_peer.as_ref() {
+                Some(mgr) => crate::nitro_peer::handle_get_channel(mgr, channel_id_hex),
+                None => nitro_peer_disabled(),
             }
         }
         // Requirement 3 (`--static-dir`): every non-API `GET`/`HEAD` that
@@ -409,7 +523,55 @@ fn get_state(state: &AppState) -> Response {
     Response::json(200, body.to_json())
 }
 
-fn post_action(state: &mut AppState, body: &[u8]) -> Response {
+fn relayer_disabled() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("relayer_disabled".to_string()))]).to_json())
+}
+
+fn hub_custodian_disabled() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("hub_custodian_disabled".to_string()))]).to_json())
+}
+
+fn nitro_peer_disabled() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("nitro_peer_disabled".to_string()))]).to_json())
+}
+
+fn pool_disabled() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("pool_disabled".to_string()))]).to_json())
+}
+
+fn prover_disabled() -> Response {
+    Response::json(404, Value::obj(vec![("error", Value::String("prover_disabled".to_string()))]).to_json())
+}
+
+/// `GET /pool/status`: the real `PoolScanner`'s own in-memory Merkle tree
+/// position — `tree_number`/`next_leaf_index`/`merkle_root` mirror
+/// `PoolSol`'s own `treeNumber()`/`nextLeafIndex()`/`merkleRoot()`,
+/// `tracked_notes` is this wallet's own currently-unspent note count
+/// (`PoolScanner::unspent_notes`).
+fn pool_status(pool_wallet: &PoolWalletState) -> Response {
+    let tree = pool_wallet.scanner.tree();
+    let tracked_notes = match pool_wallet.scanner.unspent_notes() {
+        Ok(notes) => notes.len(),
+        Err(e) => return internal_error(&e.to_string()),
+    };
+    Response::json(
+        200,
+        Value::obj(vec![
+            ("tree_number", Value::Number(tree.tree_number() as i64)),
+            ("next_leaf_index", Value::Number(tree.next_leaf_index() as i64)),
+            ("merkle_root", Value::String(tree.root().to_string())),
+            ("tracked_notes", Value::Number(tracked_notes as i64)),
+        ])
+        .to_json(),
+    )
+}
+
+/// `POST /pool/sync`: body `{"from_block": u64, "to_block": u64}` — syncs
+/// `pool_wallet`'s real `PoolScanner` against its dedicated RPC
+/// connection over exactly that block range (`PoolScanner::sync_from_rpc`),
+/// returning the same status shape as `pool_status` plus `ingested` (the
+/// number of real logs just applied).
+fn pool_sync(pool_wallet: &mut PoolWalletState, body: &[u8]) -> Response {
     let text = match core::str::from_utf8(body) {
         Ok(t) => t,
         Err(_) => return bad_request("request body is not valid UTF-8"),
@@ -418,40 +580,115 @@ fn post_action(state: &mut AppState, body: &[u8]) -> Response {
         Ok(v) => v,
         Err(e) => return bad_request(&e),
     };
-    let event = match dto::parse_event(&value) {
-        Ok(e) => e,
-        Err(e) => return bad_request(&e.to_string()),
+    let from_block = match value.get("from_block").and_then(Value::as_u64) {
+        Some(v) => v,
+        None => return bad_request("missing or invalid 'from_block'"),
     };
+    let to_block = match value.get("to_block").and_then(Value::as_u64) {
+        Some(v) => v,
+        None => return bad_request("missing or invalid 'to_block'"),
+    };
+    let ingested = match pool_wallet.scanner.sync_from_rpc(&pool_wallet.rpc, pool_wallet.pool, from_block, to_block) {
+        Ok(n) => n,
+        Err(e) => return internal_error(&e.to_string()),
+    };
+    let tree = pool_wallet.scanner.tree();
+    let tracked_notes = match pool_wallet.scanner.unspent_notes() {
+        Ok(notes) => notes.len(),
+        Err(e) => return internal_error(&e.to_string()),
+    };
+    Response::json(
+        200,
+        Value::obj(vec![
+            ("ingested", Value::Number(ingested as i64)),
+            ("tree_number", Value::Number(tree.tree_number() as i64)),
+            ("next_leaf_index", Value::Number(tree.next_leaf_index() as i64)),
+            ("merkle_root", Value::String(tree.root().to_string())),
+            ("tracked_notes", Value::Number(tracked_notes as i64)),
+        ])
+        .to_json(),
+    )
+}
 
-    let (next_mode, effect) = step(state.mode, event);
-    let accepted = !core_model::effect_is_reject(&effect);
+fn encode_u256_hex(v: ruint::aliases::U256) -> Value {
+    Value::String(format!("0x{v:x}"))
+}
 
-    let event_json = dto::encode_event(&event).to_json();
-    let effect_json = dto::encode_effect(&effect).to_json();
-    let mode_json = dto::encode_mode(&next_mode).to_json();
-    if let Err(e) = store::append(&state.db_path, &event_json, &effect_json, &mode_json) {
-        return internal_error(&e.to_string());
+fn encode_verified_proof(proof: &armada_prover::VerifiedProof) -> Value {
+    let a = &proof.proof.a;
+    let b = &proof.proof.b;
+    let c = &proof.proof.c;
+    Value::obj(vec![
+        (
+            "proof",
+            Value::obj(vec![
+                ("a", Value::obj(vec![("x", encode_u256_hex(a.x)), ("y", encode_u256_hex(a.y))])),
+                (
+                    "b",
+                    Value::obj(vec![
+                        ("x", Value::Array(vec![encode_u256_hex(b.x[0]), encode_u256_hex(b.x[1])])),
+                        ("y", Value::Array(vec![encode_u256_hex(b.y[0]), encode_u256_hex(b.y[1])])),
+                    ]),
+                ),
+                ("c", Value::obj(vec![("x", encode_u256_hex(c.x)), ("y", encode_u256_hex(c.y))])),
+            ]),
+        ),
+        (
+            "public_signals",
+            Value::Array(proof.public_signals.iter().map(|v| encode_u256_hex(*v)).collect()),
+        ),
+    ])
+}
+
+/// `POST /prover/prove`: body `{"shape": "<name>", "inputs": {"<signal>":
+/// ["0x...", ...], ...}}` — every signal value an array of `0x`-prefixed
+/// hex BN254 scalar-field elements (an array signal supplies more than
+/// one, in index order). Runs the real compiled Circom 2 wasm witness
+/// calculator and real BN254 Groth16 proving
+/// (`NativeGroth16Prover::prove_shape`), self-verified against the
+/// shape's own `vkey.json` before this ever returns `200`.
+fn prover_prove(prover: &armada_prover::NativeGroth16Prover, body: &[u8]) -> Response {
+    let text = match core::str::from_utf8(body) {
+        Ok(t) => t,
+        Err(_) => return bad_request("request body is not valid UTF-8"),
+    };
+    let value = match crate::json::parse(text) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+    let shape = match value.get("shape").and_then(Value::as_str) {
+        Some(s) => s,
+        None => return bad_request("missing 'shape'"),
+    };
+    let inputs_entries = match value.get("inputs") {
+        Some(Value::Object(entries)) => entries,
+        _ => return bad_request("missing or invalid 'inputs' object"),
+    };
+    let mut inputs: armada_prover::CircuitInputs = std::collections::HashMap::new();
+    for (name, values_value) in inputs_entries {
+        let values_array = match values_value.as_array() {
+            Some(a) => a,
+            None => return bad_request(&format!("'inputs.{name}' must be an array")),
+        };
+        let mut values = Vec::with_capacity(values_array.len());
+        for v in values_array {
+            let hex_str = match v.as_str() {
+                Some(s) => s,
+                None => return bad_request(&format!("'inputs.{name}' entries must be hex strings")),
+            };
+            let digits = hex_str.strip_prefix("0x").unwrap_or(hex_str);
+            let parsed = match ruint::aliases::U256::from_str_radix(digits, 16) {
+                Ok(v) => v,
+                Err(e) => return bad_request(&format!("'inputs.{name}': invalid hex field element: {e}")),
+            };
+            values.push(parsed);
+        }
+        inputs.insert(name.clone(), values);
     }
-
-    state.mode = next_mode;
-    state.history_count += 1;
-
-    let status = if accepted { 200 } else { 422 };
-    let body = Value::obj(vec![
-        ("accepted", Value::Bool(accepted)),
-        ("mode", dto::encode_mode(&next_mode)),
-        ("effect", dto::encode_effect(&effect)),
-    ]);
-    Response::json(status, body.to_json())
-}
-
-
-fn relayer_disabled() -> Response {
-    Response::json(404, Value::obj(vec![("error", Value::String("relayer_disabled".to_string()))]).to_json())
-}
-
-fn hub_custodian_disabled() -> Response {
-    Response::json(404, Value::obj(vec![("error", Value::String("hub_custodian_disabled".to_string()))]).to_json())
+    match prover.prove_shape(shape, &inputs) {
+        Ok(proof) => Response::json(200, encode_verified_proof(&proof).to_json()),
+        Err(e) => internal_error(&e.to_string()),
+    }
 }
 
 fn bad_request(message: &str) -> Response {
@@ -489,6 +726,9 @@ const STATIC_EXCLUDED_PREFIXES: &[&str] = &[
     "/watchtower/",
     "/transport/",
     "/metalex/",
+    "/channels",
+    "/pool/",
+    "/prover/",
 ];
 
 fn is_api_path(path: &str) -> bool {

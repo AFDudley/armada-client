@@ -1,7 +1,7 @@
 # armada-client — specification
 
 One TypeScript codebase for three roles — shielded **wallet**, channel **watchtower**, transaction **relayer** — shipped
-as a Linux daemon (`apps/daemon`), a browser web client (`apps/web`), and iOS/Android mobile apps (`apps/consumer`,
+as a Linux daemon (`crates/daemon`), a browser web client (`apps/web`), and iOS/Android mobile apps (`apps/consumer`,
 `apps/institutional`). Mobile apps run `@armada/sdk` directly inside Expo 54 / React Native 0.81 (Hermes) backed by
 `expo-sqlite` and `packages/rust-core` without `nodejs-mobile` (see [mobile-framework-plan.md](mobile-framework-plan.md)).
 Tasks are executed by `exophial` workers (`exophial intake` → `exophial dispatch` → `exophial integrate` onto
@@ -48,7 +48,6 @@ armada-client/
   packages/ui/            @armada-client/ui             — shared React / React Native UI components
   packages/wallet/        @armada-client/wallet         — armada-sdk wrapper
   packages/relay/         @armada-client/relay          — relay pipeline + HTTP handlers
-  apps/daemon/            @armada-client/daemon         — `armada-client` CLI (now deprecated; the daemon is the standalone `crates/daemon`)
   apps/web/               @armada-client/web            — browser web wallet client
   apps/consumer/          @armada-client/consumer       — Expo 54 / RN 0.81 consumer mobile app
   apps/institutional/     @armada-client/institutional  — Expo 54 / RN 0.81 institutional MPC mobile app

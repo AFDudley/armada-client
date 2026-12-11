@@ -49,7 +49,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use armada_crypto::{Address, B256};
+use armada_crypto::{Address, Zeroizing, B256};
 use std::time::Duration;
 
 /// Parsed `armada-daemon` CLI flags — see `main.rs` for the raw `--flag`
@@ -153,6 +153,17 @@ pub struct Config {
     /// observer never starts (no behavior change for a daemon that never
     /// passes this flag).
     pub cctp_message_transmitters: Vec<(u64, Address)>,
+    /// W7 consolidation: a raw `0x`-prefixed secp256k1 private key hex —
+    /// when configured, wires a real `executor::LiveEvmExecutor` (`POST
+    /// /action` broadcasts real on-chain transactions instead of staying
+    /// in pure state-machine mode) AND a real `nitro_peer::NitroPeerManager`
+    /// identity (every `/channels/*` route). `None` (the default) leaves
+    /// both disabled.
+    pub wallet_signer: Option<String>,
+    /// W7 consolidation: an `armada-circuits` release directory — when
+    /// configured, wires a real `armada_prover::NativeGroth16Prover`
+    /// (`POST /prover/prove`). `None` (the default) leaves it `404`.
+    pub circuits_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -200,6 +211,8 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut client_chains: Vec<relay::ClientChainConfig> = Vec::new();
     let mut metalex_targets: Vec<Address> = Vec::new();
     let mut cctp_message_transmitters: Vec<(u64, Address)> = Vec::new();
+    let mut wallet_signer: Option<String> = None;
+    let mut circuits_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -344,6 +357,16 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 cctp_message_transmitters.push((cctp_chain_id, parse_address_flag("--cctp-message-transmitter", addr_str)?));
                 i += 2;
             }
+            "--wallet-signer" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--wallet-signer requires a value".to_string()))?;
+                wallet_signer = Some(value.clone());
+                i += 2;
+            }
+            "--circuits-dir" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--circuits-dir requires a value".to_string()))?;
+                circuits_dir = Some(PathBuf::from(value));
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -380,6 +403,8 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         client_chains,
         metalex_targets,
         cctp_message_transmitters,
+        wallet_signer,
+        circuits_dir,
     })
 }
 
@@ -468,6 +493,69 @@ pub fn run(config: Config) -> std::io::Result<()> {
 
     if let Some(dir) = &config.static_dir {
         state.set_static_dir(dir.clone());
+    }
+
+    // W7 consolidation: `--wallet-signer <hex-privkey>` wires this node's
+    // real on-chain broadcast identity (`executor::LiveEvmExecutor`, only
+    // when `--evm-rpc-url` is also configured — `POST /action` otherwise
+    // stays in its historical pure state-machine mode) AND its real Nitro
+    // P2P co-signing identity (`nitro_peer::NitroPeerManager`, every
+    // `/channels/*` route). Both share the same raw key material, parsed
+    // independently here: `raw_tx::LocalSigner` never exposes its own key
+    // bytes once constructed (see its own doc comment), so this is the
+    // one place both consumers are built from the same `--wallet-signer`
+    // string.
+    if let Some(wallet_signer_hex) = &config.wallet_signer {
+        if let Some(rpc_url) = &config.evm_rpc_url {
+            let signer = raw_tx::LocalSigner::from_private_key_hex(wallet_signer_hex)
+                .map_err(|e| std::io::Error::other(format!("--wallet-signer: {e}")))?;
+            let contracts = executor::DeployedContracts {
+                usdc: config.usdc_address.unwrap_or(relay_defaults.usdc),
+                pool: config.pool.unwrap_or(relay_defaults.pool),
+                adjudicator: config.adjudicator.unwrap_or(relay_defaults.adjudicator),
+                hub_custodian: config.hub_custodian.unwrap_or(Address::ZERO),
+                // Not a target of any of the five `ClientEffect::Submit*`
+                // variants `execute_and_commit_action` routes (see
+                // `executor.rs`'s own `DeployedContracts` doc comment) —
+                // no CLI flag names a `ConsensusApp` deployment in this
+                // consolidation, so there is nothing real to default to.
+                consensus_app: Address::ZERO,
+            };
+            let executor = executor::LiveEvmExecutor::new(rpc_url, signer, chain_id, contracts, db_path.clone())
+                .map_err(|e| std::io::Error::other(format!("--wallet-signer: {e}")))?;
+            state.set_executor(executor);
+        }
+
+        let digits = wallet_signer_hex
+            .strip_prefix("0x")
+            .ok_or_else(|| std::io::Error::other("--wallet-signer: private key must start with 0x".to_string()))?;
+        let key_bytes = armada_crypto::hex::decode(digits)
+            .map_err(|e| std::io::Error::other(format!("--wallet-signer: private key is not valid hex: {e}")))?;
+        let key_material: [u8; 32] = key_bytes.try_into().map_err(|b: Vec<u8>| {
+            std::io::Error::other(format!("--wallet-signer: private key must be 32 bytes, got {}", b.len()))
+        })?;
+        let nitro_peer = nitro_peer::NitroPeerManager::new(db_path.clone(), Zeroizing::new(key_material))
+            .map_err(|e| std::io::Error::other(format!("--wallet-signer: {e}")))?;
+        state.set_nitro_peer(nitro_peer);
+    }
+
+    // W7 consolidation: `--circuits-dir <path>` wires a real
+    // `armada_prover::NativeGroth16Prover` (`POST /prover/prove`).
+    if let Some(dir) = &config.circuits_dir {
+        let prover = armada_prover::NativeGroth16Prover::from_release_dir(dir)
+            .map_err(|e| std::io::Error::other(format!("--circuits-dir: {e}")))?;
+        state.set_prover(prover);
+    }
+
+    // W7 consolidation: `--pool <0xaddr>` together with `--evm-rpc-url`
+    // wires a real `pool_wallet::PoolScanner` (`GET /pool/status`,
+    // `POST /pool/sync`) against its own dedicated RPC connection.
+    if let (Some(pool_addr), Some(rpc_url)) = (config.pool, &config.evm_rpc_url) {
+        let scanner = pool_wallet::PoolScanner::open(&db_path, chain_id, pool_addr)
+            .map_err(|e| std::io::Error::other(format!("--pool: {e}")))?;
+        let rpc = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
+            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+        state.set_pool_wallet(server::PoolWalletState { scanner, rpc, pool: pool_addr });
     }
 
     let listener = TcpListener::bind(&config.listen)?;

@@ -15,7 +15,7 @@ Canonical domain vocabulary shared across `docs/SPEC.md`, `docs/mobile-framework
 | `config` | Typed runtime configuration derived from network deployment manifests and validated at startup (`AC-005`, `AC-009`). |
 | `custodian` | `HubCustodian` smart contract validating EIP-1271 signatures from the institutional secp256k1 FROST threshold key (`AC-021`, `AC-027`). |
 | `custody-provider` | Isolated key custody boundary (`packages/custody`) ensuring raw spend keys and MPC shares never cross into `@armada/sdk` or JS/TS memory (`AC-013..AC-018`). |
-| `daemon` | Linux background service (`apps/daemon`) running on Node 22.20.0 with `classic-level` storage (`SPEC D1`, `D8`). |
+| `daemon` | Standalone native Linux daemon (`crates/daemon`) serving `armada-core-model::step` over HTTP/1.1 with SQLite persistence via `rusqlite` (`SPEC D1`, `D8`). |
 | `device-attestation` | Hardware key attestation verification for GrapheneOS Pixel Titan M2 StrongBox in `SELF_SIGNED` mode checking pinned `verifiedBootKey`, `deviceLocked`, and pinned APK digest (`AC-025`). |
 | `encrypted-backup` | AES-256-GCM AEAD encrypted wallet backup payload with versioned `CipherSuiteId` header and web–mobile parity with `armada-interface` (`AC-019`, `AC-020`). |
 | `fee-schedule` | Static raw-USDC per-operation fee table loaded from config without dynamic price feeds (`AC-005`). |
