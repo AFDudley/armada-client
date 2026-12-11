@@ -1,0 +1,48 @@
+# W7: native pure-Rust BN254 Groth16 prover for the zero-Node Linux
+# armada-daemon. See `CLAUDE.md` for the crate's scope and `src/CLAUDE.md`
+# for the module layout.
+#
+# Zero Node in production: witness calculation runs the real Circom 2
+# `main_<shape>.wasm` through `wasmi` (a pure-Rust wasm *interpreter*, no
+# JIT/codegen toolchain, no C dependency) instead of `ark-circom`, which
+# pulls `wasmer` (a JIT compiler runtime with cranelift/singlepass
+# backends) unconditionally even when only its zkey reader is used. The
+# snarkjs `.zkey` binary parser and the Groth16 proof are our own code
+# against `ark-groth16`/`ark-bn254` directly, so this crate's only large
+# dependencies are the `ark-*` 0.4.x family already resolvable alongside
+# this workspace's pinned `ruint = "=1.12.3"` (via its `ark-ff-04` Fr<->U256
+# conversion feature — no second, divergent big-integer type for the same
+# 256-bit values `crates/armada-crypto` already standardizes on) and
+# `wasmi`.
+[package]
+name = "armada-prover"
+version = "0.1.0"
+edition = "2021"
+description = "Native pure-Rust BN254 Groth16 prover: real Circom 2 wasm witness calculation, snarkjs .zkey parsing, and EVM-ready proof generation/verification for the zero-Node armada-daemon."
+
+[dependencies]
+armada-crypto = { path = "../armada-crypto" }
+ruint = { version = "=1.12.3", features = ["ark-ff-04"] }
+wasmi = { version = "0.31", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand_chacha = "0.3"
+rand_core = { version = "0.6", features = ["std"] }
+
+ark-bn254 = { version = "0.4.0", default-features = false, features = ["curve", "std"] }
+ark-ec = { version = "0.4.2", default-features = false, features = ["std"] }
+ark-ff = { version = "0.4.2", default-features = false, features = ["std"] }
+ark-poly = { version = "0.4.2", default-features = false, features = ["std"] }
+ark-relations = { version = "0.4.0", default-features = false, features = ["std"] }
+ark-serialize = { version = "0.4.2", default-features = false, features = ["std"] }
+ark-std = { version = "0.4.0", default-features = false, features = ["std"] }
+ark-groth16 = { version = "0.4.0", default-features = false, features = ["std"] }
+
+# `ark_std`'s `cfg_iter!`/`cfg_into_iter!` macros check the *expanding*
+# crate's own `parallel` feature (see rustc's "using a cfg inside a
+# macro" note) — declared here, unwired to any dependency's own
+# `parallel` feature, purely so `rustc`'s `unexpected_cfgs` lint
+# recognizes the name; this crate never enables it (no `rayon`
+# dependency, see the top comment above for why).
+[features]
+parallel = []

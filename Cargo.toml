@@ -20,4 +20,4 @@
 # test`/`cargo build` runs on the host target.
 [workspace]
 resolver = "2"
-members = ["crates/core-model", "crates/daemon", "crates/armada-crypto", "packages/rust-core", "crates/rust-watcher-core-model", "crates/rust-watcher"]
+members = ["crates/core-model", "crates/daemon", "crates/armada-crypto", "packages/rust-core", "crates/rust-watcher-core-model", "crates/rust-watcher", "crates/armada-prover"]
