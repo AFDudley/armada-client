@@ -1104,7 +1104,13 @@ impl PoolScanner {
     /// `ingest_log` in the order the node returned them (ascending
     /// block/log-index, the same order the real contract emitted them)
     /// — then records `to_block` as this pair's synced-through height.
-    /// Returns the number of logs ingested.
+    ///
+    /// Idempotent by construction: if SQLite already recorded
+    /// `synced_through_block = H`, the effective start block is clamped to
+    /// `from_block.max(H.saturating_add(1))` so overlapping or repeated
+    /// sync requests from multiple callers (or browser reloads) never
+    /// re-ingest already-inserted commitments. Returns the number of newly
+    /// ingested logs.
     pub fn sync_from_rpc(
         &mut self,
         rpc: &HubCustodianRpcClient,
@@ -1112,6 +1118,13 @@ impl PoolScanner {
         from_block: u64,
         to_block: u64,
     ) -> Result<u64, PoolWalletError> {
+        let effective_from = match self.synced_through_block()? {
+            Some(already_synced) => from_block.max(already_synced.saturating_add(1)),
+            None => from_block,
+        };
+        if effective_from > to_block {
+            return Ok(0);
+        }
         let topics = [
             B256::new(pool_abi::SHIELD_TOPIC0),
             B256::new(pool_abi::TRANSACT_TOPIC0),
@@ -1119,14 +1132,14 @@ impl PoolScanner {
             B256::new(pool_abi::NULLIFIED_TOPIC0),
             B256::new(pool_abi::PREIMAGE_RECORDED_TOPIC0),
         ];
-        let logs = rpc.get_logs(pool, from_block, to_block, Some(&topics))?;
+        let logs = rpc.get_logs(pool, effective_from, to_block, Some(&topics))?;
         for log in &logs {
             self.ingest_log(log)?;
         }
         let conn = store::open(&self.db_path)?;
         conn.execute(
             "INSERT INTO pool_sync_progress (chain_id, pool, synced_through_block) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (chain_id, pool) DO UPDATE SET synced_through_block = excluded.synced_through_block",
+             ON CONFLICT (chain_id, pool) DO UPDATE SET synced_through_block = MAX(pool_sync_progress.synced_through_block, excluded.synced_through_block)",
             params![self.chain_id as i64, self.pool.to_string(), to_block as i64],
         )?;
         Ok(logs.len() as u64)
@@ -1317,5 +1330,31 @@ mod tests {
         let mut applied = MerkleTree16::new();
         applied.insert_leaf_group(&commitments).expect("apply same batch");
         assert_eq!(applied.root(), predicted_root, "prediction must match the real post-insert root");
+    }
+
+    #[test]
+    fn sync_from_rpc_is_idempotent_when_range_is_already_synced() {
+        let db_path = std::env::temp_dir().join(format!(
+            "armada-pool-sync-idempotent-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        let pool = Address::repeat_byte(0xAA);
+        let mut scanner = PoolScanner::open(&db_path, 31337, pool).expect("open scanner");
+        // Seed synced_through_block = 25 directly into SQLite (simulating an earlier
+        // caller that already synced [0..=25]).
+        let conn = store::open(&db_path).expect("open db");
+        conn.execute(
+            "INSERT INTO pool_sync_progress (chain_id, pool, synced_through_block) VALUES (?1, ?2, ?3)",
+            params![31337i64, pool.to_string(), 25i64],
+        )
+        .expect("seed sync progress");
+        // Even with an unreachable RPC endpoint, re-syncing [0..=25] must clamp
+        // effective_from = 26 > 25 and return Ok(0) without querying or re-ingesting.
+        let rpc = HubCustodianRpcClient::new("http://127.0.0.1:1").expect("rpc client");
+        let ingested = scanner.sync_from_rpc(&rpc, pool, 0, 25).expect("idempotent resync");
+        assert_eq!(ingested, 0);
+        assert_eq!(scanner.synced_through_block().expect("read"), Some(25));
+        let _ = std::fs::remove_file(&db_path);
     }
 }

@@ -1,5 +1,4 @@
 import * as assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -96,24 +95,42 @@ describe("@armada-client/invariants", () => {
     );
   });
 
-  it("stamps invariants_gen.ts provenance against .exophial/invariants.ir.json", () => {
+  it("matches .exophial/invariants.ir.json 1-to-1 with zero drift", () => {
     const testDir = dirname(fileURLToPath(import.meta.url));
     const repoRoot = resolve(testDir, "../../..");
-    const irRaw = readFileSync(
-      resolve(repoRoot, ".exophial/invariants.ir.json"),
-      "utf8",
-    );
-    const expectedSha = createHash("sha256")
-      .update(irRaw, "utf8")
-      .digest("hex");
+    const ir = JSON.parse(
+      readFileSync(resolve(repoRoot, ".exophial/invariants.ir.json"), "utf8"),
+    ) as {
+      records: ReadonlyArray<{
+        id: InvariantId;
+        ace: string;
+        parent: InvariantId | null;
+        rung: string;
+        stage: string;
+        module: string;
+        proof_ref: string | null;
+      }>;
+    };
     const genHeader = readFileSync(
       resolve(repoRoot, "packages/invariants/src/invariants_gen.ts"),
       "utf8",
     )
       .split(/\r?\n/)
-      .slice(0, 10)
+      .slice(0, 4)
       .join("\n");
-    assert.match(genHeader, /source_target=npm:@armada-client\/core/);
-    assert.match(genHeader, new RegExp(`provenance_sha256=${expectedSha}`));
+    assert.match(
+      genHeader,
+      new RegExp(`root=AC-000, count=${ir.records.length}`),
+    );
+    assert.equal(INVARIANT_IDS.length, ir.records.length);
+    for (const rec of ir.records) {
+      const bound = lookupInvariantById(rec.id);
+      assert.equal(bound.ace, rec.ace);
+      assert.equal(bound.parent, rec.parent);
+      assert.equal(bound.rung, rec.rung);
+      assert.equal(bound.stage, rec.stage);
+      assert.equal(bound.module, rec.module);
+      assert.equal(bound.proofRef, rec.proof_ref);
+    }
   });
 });

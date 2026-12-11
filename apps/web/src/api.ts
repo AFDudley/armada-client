@@ -1094,6 +1094,8 @@ export interface HubSwapCountersignRequest {
   readonly variable_part: WireVariablePart;
   readonly proposer: string;
   readonly proposer_sig: WireChannelSignature;
+  /** Optional 32-byte SHIELD settlement `npk` for final close turns (`is_final: true`). */
+  readonly user_dest?: string;
 }
 
 export interface HubSwapCountersignResponse {

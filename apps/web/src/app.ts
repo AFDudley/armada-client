@@ -307,6 +307,7 @@ class App {
     readonly turnNum: number;
     readonly isFinal: boolean;
     readonly registerWatchtower?: boolean;
+    readonly userDest?: string;
   }): Promise<{
     readonly channelId: string;
     readonly sigs: readonly AdjudicatorChannelSignature[];
@@ -343,6 +344,7 @@ class App {
       variable_part: wireVp,
       proposer: aliceAddr,
       proposer_sig: aliceProp.sig,
+      ...(params.userDest !== undefined ? { user_dest: params.userDest } : {}),
     });
     const aliceOutcome = await signTurn(this.baseUrl(), {
       channel_id: channelId,
@@ -962,6 +964,7 @@ class App {
       turnNum: 3,
       isFinal: true,
       registerWatchtower: false,
+      userDest: settleNpkHex,
     });
     this.appendLog(
       `HubCustodian FROST final SHIELD settlement co-signed (turn 3, Option 2) hub_swap_state=${coSigned.hubSwapState}`,
@@ -1260,10 +1263,13 @@ class App {
         isFinal: false,
         registerWatchtower: true,
       });
-      const delta = Number(BigInt(quote.amount_out));
+      // Option 2 swap changes Alice's asset from USDC to waUSDC at the live
+      // ERC-4626 rate; yield accrues on-chain via waUSDC.convertToAssets()
+      // rather than by inflating core_model's scalar principal. Pass delta=0
+      // so core_model advances turn_num (1 -> 2) without doubling balance.
       const response = await postAction(this.baseUrl(), {
         type: "AccrueYield",
-        delta,
+        delta: 0,
       });
       this.liveOption2Balances = after;
       this.appendLog(

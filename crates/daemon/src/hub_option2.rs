@@ -796,6 +796,13 @@ struct SwapCountersignRequest {
     variable_part: WireVariablePart,
     proposer: String,
     proposer_sig: WireChannelSignature,
+    /// Optional 32-byte user settlement destination (e.g. a shielded `npk`
+    /// for `AllocationType.SHIELD`). Permitted ONLY on final close turns
+    /// (`variable_part.is_final == true`), after `verify_user_signed_first`
+    /// proves the user signed that exact outcome; must be non-zero and
+    /// distinct from the Hub custodian's own destination.
+    #[serde(default)]
+    user_dest: Option<String>,
 }
 
 /// `POST /hub/swap/countersign` — the SOLE gate (AC-041) for Option 2 Hub
@@ -846,8 +853,23 @@ pub fn handle_swap_countersign(rt: &HubVaultRuntime, mgr: &mut NitroPeerManager,
         return bad_request(&e.to_string());
     }
 
-    let user_dest = destination_of(proposer);
     let hub_dest = destination_of(custodian);
+    let user_dest = match &req.user_dest {
+        None => destination_of(proposer),
+        Some(raw) => {
+            if !vp.is_final {
+                return bad_request("custom 'user_dest' is only permitted on final close turns (is_final=true)");
+            }
+            let parsed: B256 = match raw.parse() {
+                Ok(v) => v,
+                Err(e) => return bad_request(&format!("malformed 'user_dest': {e}")),
+            };
+            if parsed == B256::ZERO || parsed == hub_dest {
+                return bad_request("'user_dest' must be non-zero and distinct from hub_dest");
+            }
+            parsed
+        }
+    };
     let after = match option2_swap::parse_dual_asset_outcome(&rt.allow_list, user_dest, hub_dest, &vp.outcome) {
         Ok(b) => b,
         Err(e) => return bad_request(&e.to_string()),

@@ -386,9 +386,10 @@ export interface PerAssetShieldTransferPlan {
  * `masterPublicKey` — the exact same `1x1_owned` `proveOwnedTransaction`
  * pipeline as `./wallet-flow.ts::buildLiveConcludeAndTransferTxs`, with
  * `assetAddress`/`assetIndex` as parameters instead of hardcoded to USDC/
- * `0n`. `indices: [0n]` selects the user's own allocation index inside
- * `outcome[assetIndex].allocations` (index `0` — matches
- * `buildDualAssetOutcome`'s own `[userDest, hubDest]` ordering above).
+ * `0n`. Passes `indices: []` because `AdjudicatorSol.transfer` requires an
+ * empty `indices` array and pays out all non-zero allocations of
+ * `outcome[assetIndex]` (in Option 2 direct `waUSDC` exit, Alice holds the
+ * sole non-zero `waUSDC` allocation and `remainder == 0`).
  */
 export async function buildPerAssetShieldTransferTx(
   wallet: BrowserWallet,
@@ -489,7 +490,7 @@ export async function buildPerAssetShieldTransferTx(
     params.channelId,
     outcomeBytes,
     stateHashHex,
-    [0n],
+    [],
     0n,
     transactions,
   ]);

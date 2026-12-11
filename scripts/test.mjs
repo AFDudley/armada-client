@@ -15,7 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { extractTarGz } from "./tar-mini.mjs";
 
-const EXPECTED_COUNT = 36;
+const EXPECTED_COUNT = 40;
 const EXPECTED_ROOT_ID = "AC-000";
 const REQUIRED_DOCS = [
   "docs/SPEC.md",
@@ -31,7 +31,7 @@ const PURE_SVO_LINE_PATTERN =
 const FORBIDDEN_PREP_OR_CONJ =
   /\b(in|on|at|from|to|with|for|by|under|before|after|when|and|or)\b/;
 
-function renderInvariantsTs(rootId, records, provenanceSha) {
+function renderInvariantsTs(rootId, records) {
   const ids = records.map((r) => `  ${JSON.stringify(r.id)},`).join("\n");
   const entries = records
     .map((r) => {
@@ -55,8 +55,6 @@ function renderInvariantsTs(rootId, records, provenanceSha) {
   return [
     `// Generated from canonical InvariantIRRegistry (root=${rootId}, count=${records.length}).`,
     "// Do not hand-edit.",
-    "// source_target=npm:@armada-client/core",
-    `// provenance_sha256=${provenanceSha}`,
     "",
     "export const INVARIANT_IDS = [",
     ids,
@@ -149,10 +147,7 @@ function validateIrAndEmitter() {
   }
 
   const actualGen = readFileSync(genPath, "utf8");
-  const provenanceSha = createHash("sha256")
-    .update(irRaw, "utf8")
-    .digest("hex");
-  const expectedGen = renderInvariantsTs(rootId, records, provenanceSha);
+  const expectedGen = renderInvariantsTs(rootId, records);
   const emitterOk = actualGen === expectedGen;
   const irOk = records.length === EXPECTED_COUNT && emitterOk;
 

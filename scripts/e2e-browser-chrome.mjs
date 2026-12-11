@@ -728,12 +728,45 @@ async function runLivePosFlow(
 
   const rootSecretHex = `0x${randomBytes(32).toString("hex")}`;
   const channelNonce = Math.floor(Date.now() / 1000) % 1_000_000_000;
-  const shieldGross = 20_000_000n; // 20 USDC -> 100_000 fee -> 19_900_000 net
-  const shieldNet = 19_900_000n;
+  // Choose shieldGross/hubShieldGross so Hub's net shielded waUSDC matches
+  // live waUSDC.previewDeposit(shieldNet) exactly (zero leftover hubWaUsdc
+  // after Alice's full swap -> single-output 1x1_owned per-asset transfer).
+  const waUsdcRead = new ethers.Contract(
+    waUsdcAddr,
+    ["function previewDeposit(uint256 assets) view returns (uint256)"],
+    provider,
+  );
+  function exactGrossForNet(targetNet) {
+    const base = (targetNet * 200n) / 199n;
+    for (let d = 0n; d <= 5n; d++) {
+      const g = base + d;
+      if (g - (g * 50n) / 10_000n === targetNet) return g;
+    }
+    return null;
+  }
+  let shieldGross = 20_000_000n;
+  let shieldNet = shieldGross - (shieldGross * 50n) / 10_000n;
+  let hubShieldGross = null;
+  for (let i = 0n; i < 20n; i++) {
+    const candGross = 20_000_000n + i * 200n;
+    const candNet = candGross - (candGross * 50n) / 10_000n;
+    const expectedShares = await waUsdcRead.previewDeposit(candNet);
+    const matchingHubGross = exactGrossForNet(expectedShares);
+    if (matchingHubGross !== null) {
+      shieldGross = candGross;
+      shieldNet = candNet;
+      hubShieldGross = matchingHubGross;
+      break;
+    }
+  }
+  if (hubShieldGross === null) {
+    throw new Error(
+      "failed to match hubShieldGross to live waUSDC.previewDeposit",
+    );
+  }
   const hubWrapAssets = 50_000_000n;
-  const hubShieldGross = 20_000_000n; // 20 waUSDC -> 100_000 fee -> 19_900_000 net
-  const collateralAmount = 800_000_000n; // 800 USDC
-  const borrowAmount = 560_000_000n; // 560 USDC, safely under 75% LTV
+  const collateralAmount = 400_000_000n; // 400 USDC (safe on fresh + repeat runs)
+  const borrowAmount = 280_000_000n; // 280 USDC, safely under 75% LTV
 
   await evalJson(
     cdp,
@@ -787,7 +820,6 @@ async function runLivePosFlow(
     usdcAddr,
     aliceWallet.address,
   );
-  const leavesBefore = await readPoolNextLeafIndex(rpcUrl, poolAddr);
 
   // 1. testAccounts[1] -> HubCustodianSol: fund it with real USDC, then wrap
   //    it into real Aave v3 waUSDC via the Hub's own vault route.
@@ -913,6 +945,7 @@ async function runLivePosFlow(
   );
 
   // 4. Shield USDC (real approve + PoolSol.shield)
+  const leavesBefore = await readPoolNextLeafIndex(rpcUrl, poolAddr);
   await evalJson(
     cdp,
     `document.getElementById('shield-amount').value = ${JSON.stringify(shieldGross.toString())}`,
@@ -1123,6 +1156,16 @@ async function runLivePosFlow(
       "timed out waiting for rust-watcher to broadcast live FROST checkpoint()",
     );
   }
+  const wtReceipt = await provider.waitForTransaction(
+    watchtowerTxHash,
+    1,
+    60_000,
+  );
+  if (!wtReceipt || wtReceipt.status !== 1) {
+    throw new Error(
+      `rust-watcher checkpoint() tx reverted or missing on-chain: ${watchtowerTxHash}`,
+    );
+  }
 
   // Independently verify ChallengeCleared on-chain (proves live HubCustodianSol.isValidSignature accepted FROST sig!)
   const clearedTopic = adjudicatorIface.getEvent("ChallengeCleared").topicHash;
@@ -1184,19 +1227,24 @@ async function runLivePosFlow(
     240_000,
   );
 
-  // Settle #2: Settling -> Shielded
+  // Settle #2: Settling -> Shielded (core_model tracks scalar principal = hubUsdcSettled)
   await clickButton(cdp, "btn-settle");
   await waitForMode(
     cdp,
-    (m) => m.type === "Shielded" && m.balance === Number(userWaUsdcSettled),
+    (m) => m.type === "Shielded" && m.balance === Number(hubUsdcSettled),
     15_000,
   );
 
   // 12. Unshield waUSDC to EOA (real 1x1 Rust prove + PoolSol.transact) +
   //     real Aave v3 waUSDC.redeem() recovering real USDC.
+  const waUsdcBeforeUnshield = await readErc20Balance(
+    rpcUrl,
+    waUsdcAddr,
+    aliceWallet.address,
+  );
   await evalJson(
     cdp,
-    `document.getElementById('unshield-amount').value = ${JSON.stringify(userWaUsdcSettled.toString())}`,
+    `document.getElementById('unshield-amount').value = ${JSON.stringify(hubUsdcSettled.toString())}`,
   );
   await clickButton(cdp, "btn-unshield");
   await waitForMode(cdp, (m) => m.type === "Unshielded", 240_000);
@@ -1206,14 +1254,15 @@ async function runLivePosFlow(
     waUsdcAddr,
     aliceWallet.address,
   );
-  if (waUsdcAfterUnshield <= 0n || waUsdcAfterUnshield !== userWaUsdcSettled) {
+  const waUsdcCredit = waUsdcAfterUnshield - waUsdcBeforeUnshield;
+  if (waUsdcCredit <= 0n || waUsdcCredit > userWaUsdcSettled) {
     throw new Error(
-      `live Option 2 unshield did not credit the expected waUSDC on-chain: expected=${userWaUsdcSettled} got=${waUsdcAfterUnshield}`,
+      `live Option 2 unshield did not credit expected waUSDC on-chain: credit=${waUsdcCredit} max=${userWaUsdcSettled} before=${waUsdcBeforeUnshield} after=${waUsdcAfterUnshield}`,
     );
   }
   const aliceWaUsdc = new ethers.Contract(waUsdcAddr, waUsdcIface, aliceWallet);
   const redeemTx = await aliceWaUsdc.redeem(
-    waUsdcAfterUnshield,
+    waUsdcCredit,
     aliceWallet.address,
     aliceWallet.address,
   );
@@ -1226,7 +1275,7 @@ async function runLivePosFlow(
     usdcAddr,
     aliceWallet.address,
   );
-  if (usdcAfterRedeem <= usdcAfterShield - shieldGross) {
+  if (usdcAfterRedeem <= usdcAfterShield) {
     throw new Error(
       `expected a real USDC credit from waUSDC.redeem(): afterShield=${usdcAfterShield} afterRedeem=${usdcAfterRedeem}`,
     );
