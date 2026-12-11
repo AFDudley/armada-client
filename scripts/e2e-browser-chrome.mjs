@@ -58,18 +58,21 @@ const CHROME_BIN = "/usr/bin/google-chrome";
 
 function parseArgs(argv) {
   let bin = null;
+  let webDir = null;
   let manifest = null;
   let rpc = null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--bin" && argv[i + 1] !== undefined) {
       bin = argv[++i];
+    } else if (argv[i] === "--web-dir" && argv[i + 1] !== undefined) {
+      webDir = argv[++i];
     } else if (argv[i] === "--manifest" && argv[i + 1] !== undefined) {
       manifest = argv[++i];
     } else if (argv[i] === "--rpc" && argv[i + 1] !== undefined) {
       rpc = argv[++i];
     }
   }
-  return { bin, manifest, rpc };
+  return { bin, webDir, manifest, rpc };
 }
 
 function findReleaseRoot(extractDir) {
@@ -124,17 +127,23 @@ function packFreshRelease(cwd) {
   };
 }
 
-/** `--bin <path>` must be a standard release's `bin/armada-daemon` — its
- * sibling `web/` (`<root>/web/index.html`) is the static tree it serves. */
+/** `--bin <path>` must be a standard release's `bin/armada-daemon` —
+ * its sibling `web/` (`<root>/web/index.html`) is the static tree it
+ * serves, unless `--web-dir <path>` names one explicitly. */
 function resolveDaemon(cwd, args) {
   if (args.bin === null) return packFreshRelease(cwd);
 
   const binPath = isAbsolute(args.bin) ? args.bin : join(cwd, args.bin);
   if (!existsSync(binPath)) throw new Error(`--bin ${args.bin}: not found`);
-  const webDir = join(dirname(dirname(binPath)), "web");
+  const webDir =
+    args.webDir === null
+      ? join(dirname(dirname(binPath)), "web")
+      : isAbsolute(args.webDir)
+        ? args.webDir
+        : join(cwd, args.webDir);
   if (!existsSync(join(webDir, "index.html"))) {
     throw new Error(
-      `--bin ${args.bin}: expected a standard release layout (sibling 'web/index.html' next to 'bin/armada-daemon'), found none`,
+      `--bin ${args.bin}: expected a standard release layout (sibling 'web/index.html' next to 'bin/armada-daemon'), found none at ${webDir}`,
     );
   }
   return { binPath, webDir, cleanup: null };
@@ -525,26 +534,29 @@ async function runFlow(cdp, baseUrl) {
 }
 
 /** Live PoS fixturenet mode: the daemon was given `--evm-rpc-url`/
- * `--hub-custodian` pointed at the manifest's deployed `HubCustodian`;
+ * `--hub-custodian` pointed at the manifest's deployed
+ * `charterHubCustodian.hubCustodianSol` (the Charter manifest shape —
+ * see `crates/daemon/tests/fixturenet_e2e.rs`'s own doc comment on the
+ * Wave 3 cutover away from the legacy `armadaNitro` manifest key);
  * assert its HTTP API is actually answering off the real chain. */
 async function checkLivePos(baseUrl, manifest) {
   const statusRes = await fetch(`${baseUrl}/hub-custodian/status`);
   const status = statusRes.ok ? await statusRes.json() : null;
-  const custodian = manifest.armadaNitro.hubCustodian.toLowerCase();
+  const custodian = manifest.charterHubCustodian.hubCustodianSol.toLowerCase();
   let hubCustodianOk =
     status !== null &&
     status.enabled === true &&
     status.custodian.toLowerCase() === custodian;
-  if (hubCustodianOk && manifest.armadaNitro.groupKeyXHex) {
+  if (hubCustodianOk && manifest.charterHubCustodian.groupKeyX) {
     hubCustodianOk =
       status.group_key_x_hex.toLowerCase() ===
-      manifest.armadaNitro.groupKeyXHex.toLowerCase();
+      manifest.charterHubCustodian.groupKeyX.toLowerCase();
   }
-  if (hubCustodianOk && manifest.armadaNitro.groupKeyYHex) {
+  if (hubCustodianOk && manifest.charterHubCustodian.groupKeyY) {
     hubCustodianOk =
       hubCustodianOk &&
       status.group_key_y_hex.toLowerCase() ===
-        manifest.armadaNitro.groupKeyYHex.toLowerCase();
+        manifest.charterHubCustodian.groupKeyY.toLowerCase();
   }
 
   const health = await (await fetch(`${baseUrl}/health`)).json();
@@ -573,9 +585,9 @@ async function main(argv) {
       ? args.manifest
       : join(cwd, args.manifest);
     manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    if (!manifest.armadaNitro?.hubCustodian) {
+    if (!manifest.charterHubCustodian?.hubCustodianSol) {
       process.stderr.write(
-        "e2e-browser-chrome.mjs: --manifest has no armadaNitro.hubCustodian\n",
+        "e2e-browser-chrome.mjs: --manifest has no charterHubCustodian.hubCustodianSol\n",
       );
       process.exit(1);
     }
@@ -601,11 +613,19 @@ async function main(argv) {
       resolved.webDir,
     ];
     if (manifest !== null) {
+      const relayerSender = manifest.testAccounts?.[0]?.address;
+      if (!relayerSender) {
+        throw new Error(
+          "--manifest has no testAccounts[0].address (needed for --relayer-sender against a real PoS node with no unlocked eth_accounts())",
+        );
+      }
       daemonArgs.push(
         "--evm-rpc-url",
         args.rpc,
         "--hub-custodian",
-        manifest.armadaNitro.hubCustodian,
+        manifest.charterHubCustodian.hubCustodianSol,
+        "--relayer-sender",
+        relayerSender,
       );
     }
     daemon = await spawnDaemon(resolved.binPath, daemonArgs);

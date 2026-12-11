@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 
 use armada_crypto::{Address, PersonaSigningKey, Zeroizing, B256, U256};
 use armada_daemon::hub_custodian_rpc::HubCustodianRpcClient;
-use armada_daemon::{checkpoint_abi, nitro_abi, raw_tx};
+use armada_daemon::{checkpoint_abi, nitro_abi, nitro_peer, pool_wallet, raw_tx};
 use serde_json::Value;
 
 // ---------------------------------------------------------------------
@@ -1099,4 +1099,185 @@ fn watchtower_detects_live_challenge_and_submits_checkpoint_on_pos_fixturenet() 
         }
         other => panic!("expected ChallengeCleared, decoded {other:?}"),
     }
+}
+
+// --- Pool scanner + native Groth16 prover + Nitro peer co-sign (W7 consolidation) ---
+
+/// The same real `armada-circuits` release directory
+/// `crates/armada-prover/tests/real_release_proof.rs` proves against —
+/// this test reuses its committed `1x1_owned` fixture (below) rather
+/// than re-deriving a second witness fixture.
+const ARMADA_CIRCUITS_RELEASE_DIR: &str =
+    "/home/rix/code/git_puller/repos/armada-circuits/.worktrees/w1-circuits-owned-shapes/release/dev-20261209";
+
+fn parse_decimal_u256(s: &str) -> ruint::aliases::U256 {
+    ruint::aliases::U256::from_str_radix(s, 10).unwrap_or_else(|e| panic!("decimal field element '{s}': {e}"))
+}
+
+/// Reads `crates/armada-prover/tests/fixtures/1x1_owned.json` (committed
+/// alongside this crate's own `Cargo.toml`) and converts its `input`
+/// object into `armada_prover::CircuitInputs` — the SAME real witness
+/// `real_release_proof.rs`'s own `proves_and_verifies_a_real_1x1_owned_transaction`
+/// proves against, never a second, independently-fabricated input set.
+fn load_1x1_owned_inputs() -> armada_prover::CircuitInputs {
+    let fixture_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../armada-prover/tests/fixtures/1x1_owned.json");
+    let raw = std::fs::read_to_string(fixture_path).unwrap_or_else(|e| panic!("{fixture_path}: {e}"));
+    let v: Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{fixture_path}: malformed JSON: {e}"));
+    let input = v.get("input").and_then(Value::as_object).unwrap_or_else(|| panic!("{fixture_path}: missing 'input' object"));
+    let mut inputs: armada_prover::CircuitInputs = std::collections::HashMap::new();
+    for (name, value) in input {
+        let values: Vec<ruint::aliases::U256> = match value {
+            Value::String(s) => vec![parse_decimal_u256(s)],
+            Value::Array(items) => {
+                items.iter().map(|x| parse_decimal_u256(x.as_str().unwrap_or_else(|| panic!("{name}: expected a decimal string")))).collect()
+            }
+            other => panic!("{fixture_path}: unexpected input shape for '{name}': {other:?}"),
+        };
+        inputs.insert(name.clone(), values);
+    }
+    inputs
+}
+
+/// W7 consolidation acceptance: the three newly-wired Wave-7 modules,
+/// each proven against the SAME live PoS fixturenet this whole suite
+/// drives against — never anvil, never a mocked RPC peer, never a
+/// synthetic circuit.
+///
+/// 1. `pool_wallet::PoolScanner::sync_from_rpc` ingests every real
+///    `PoolSol` log from genesis to `latest`; its own in-memory
+///    `MerkleTree16` root/next-leaf-index must equal the real deployed
+///    `PoolSol.merkleRoot()`/`nextLeafIndex()` view calls — the one
+///    check that actually proves the scanner's own incremental tree
+///    construction matches the real on-chain tree, not just its own
+///    internal bookkeeping.
+/// 2. `armada_prover::NativeGroth16Prover::prove_shape("1x1_owned", ..)`
+///    against the real `armada-circuits` release directory: a real
+///    compiled Circom 2 wasm witness calculation, a real parsed
+///    snarkjs `.zkey`, and a real BN254 Groth16 proof, self-verified
+///    against the shape's own `vkey.json` before `prove_shape` ever
+///    returns `Ok` (see that method's own doc comment) — nothing here
+///    re-verifies it; a failed self-verification would already be an
+///    `Err`.
+/// 3. `nitro_peer::NitroPeerManager` (two independent SQLite-backed
+///    peer identities, each one of the manifest's own funded
+///    `testAccounts`) proposes and unanimously co-signs a real Nitro
+///    channel turn whose `FixedPart.app_definition` is the manifest's
+///    own real deployed `charterConsensusApp.consensusAppSol` (its
+///    real deployed bytecode is confirmed via `eth_getCode` first),
+///    then arms the resulting real checkpoint calldata into
+///    `watchtower_checkpoint_payload` via `persist_watchtower_checkpoint`
+///    — read back afterward to prove it is genuinely stored, not just
+///    returned.
+#[test]
+#[ignore]
+fn linux_daemon_pool_scanner_prover_and_nitro_peer_live_pos() {
+    let (manifest, client) = live_client();
+
+    // --- 1. PoolScanner::sync_from_rpc against the live PoolSol --------
+    let scanner_db = scratch_db_path("pool-scanner-live");
+    let mut scanner =
+        pool_wallet::PoolScanner::open(&scanner_db, manifest.chain_id, manifest.pool).unwrap_or_else(|e| panic!("PoolScanner::open: {e}"));
+    let to_block = client.block_number().expect("eth_blockNumber");
+    scanner.sync_from_rpc(&client, manifest.pool, 0, to_block).unwrap_or_else(|e| panic!("PoolScanner::sync_from_rpc: {e}"));
+
+    let merkle_root_ret = client
+        .eth_call(manifest.pool, &armada_crypto::generated::charter_abi::pool_sol::MERKLE_ROOT_SELECTOR)
+        .unwrap_or_else(|e| panic!("PoolSol.merkleRoot() eth_call: {e}"));
+    assert!(merkle_root_ret.len() >= 32, "PoolSol.merkleRoot(): short return");
+    let live_merkle_root = B256::from_slice(&merkle_root_ret[..32]);
+
+    let next_leaf_index_ret = client
+        .eth_call(manifest.pool, &armada_crypto::generated::charter_abi::pool_sol::NEXT_LEAF_INDEX_SELECTOR)
+        .unwrap_or_else(|e| panic!("PoolSol.nextLeafIndex() eth_call: {e}"));
+    assert!(next_leaf_index_ret.len() >= 32, "PoolSol.nextLeafIndex(): short return");
+    let live_next_leaf_index: u64 = U256::from_be_slice(&next_leaf_index_ret[..32])
+        .try_into()
+        .unwrap_or_else(|e| panic!("PoolSol.nextLeafIndex() does not fit a u64: {e}"));
+
+    assert_eq!(
+        scanner.tree().root(),
+        live_merkle_root,
+        "PoolScanner's locally-reconstructed Merkle root diverged from the live on-chain PoolSol.merkleRoot()"
+    );
+    assert_eq!(
+        scanner.tree().next_leaf_index(),
+        live_next_leaf_index,
+        "PoolScanner's locally-reconstructed next_leaf_index diverged from the live on-chain PoolSol.nextLeafIndex()"
+    );
+
+    // --- 2. NativeGroth16Prover against the real armada-circuits release ---
+    let prover = armada_prover::NativeGroth16Prover::from_release_dir(Path::new(ARMADA_CIRCUITS_RELEASE_DIR))
+        .unwrap_or_else(|e| panic!("NativeGroth16Prover::from_release_dir({ARMADA_CIRCUITS_RELEASE_DIR}): {e}"));
+    let inputs = load_1x1_owned_inputs();
+    let proof = prover.prove_shape("1x1_owned", &inputs).unwrap_or_else(|e| panic!("prove_shape(1x1_owned): {e}"));
+    assert_eq!(proof.public_signals.len(), 5, "1x1_owned has exactly 5 public signals (merkleRoot, boundParamsHash, nullifier, commitmentOut, ownerField)");
+
+    // --- 3. NitroPeerManager co-signs a live channel turn targeting the real ConsensusAppSol ---
+    assert!(
+        manifest.test_accounts.len() >= 2,
+        "this test needs >= 2 funded testAccounts (2 Nitro channel participants) — manifest has {}",
+        manifest.test_accounts.len()
+    );
+    assert!(
+        client.has_code(manifest.consensus_app).unwrap_or_else(|e| panic!("eth_getCode(consensus_app): {e}")),
+        "manifest.consensus_app must be a real deployed ConsensusAppSol"
+    );
+    let participant_0 = &manifest.test_accounts[0];
+    let participant_1 = &manifest.test_accounts[1];
+
+    let mut peer0 = nitro_peer::NitroPeerManager::new(scratch_db_path("nitro-peer-0"), Zeroizing::new(participant_0.private_key))
+        .unwrap_or_else(|e| panic!("NitroPeerManager::new (peer0): {e}"));
+    let mut peer1 = nitro_peer::NitroPeerManager::new(scratch_db_path("nitro-peer-1"), Zeroizing::new(participant_1.private_key))
+        .unwrap_or_else(|e| panic!("NitroPeerManager::new (peer1): {e}"));
+    assert_eq!(peer0.address, participant_0.address, "peer0's derived address must match testAccounts[0]");
+    assert_eq!(peer1.address, participant_1.address, "peer1's derived address must match testAccounts[1]");
+
+    // A fresh, unique channelNonce so repeated runs against a long-lived
+    // shared fixturenet never collide on the same on-chain channelId.
+    let channel_nonce =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("real wall clock").as_nanos() as u64;
+    let fixed_part = nitro_abi::FixedPart {
+        participants: vec![peer0.address, peer1.address],
+        channel_nonce,
+        app_definition: manifest.consensus_app,
+        challenge_duration: 300,
+    };
+
+    let (channel_id, peer0_sig, outcome0) = peer0
+        .propose_channel(fixed_part.clone(), vec![], nitro_peer::ChannelKind::Ledger)
+        .unwrap_or_else(|e| panic!("peer0.propose_channel: {e}"));
+    match outcome0 {
+        nitro_peer::TurnOutcome::Partial { signer_count: 1, participant_count: 2 } => {}
+        other => panic!("expected a Partial(1, 2) outcome from propose_channel, got {other:?}"),
+    }
+
+    let (channel_id_echo, _peer1_sig, outcome1) = peer1
+        .accept_channel(fixed_part, vec![], nitro_peer::ChannelKind::Ledger, peer0.address, peer0_sig)
+        .unwrap_or_else(|e| panic!("peer1.accept_channel: {e}"));
+    assert_eq!(channel_id_echo, channel_id, "both peers must derive the same channel_id from the same FixedPart");
+    let registration = match outcome1 {
+        nitro_peer::TurnOutcome::Unanimous { registration } => registration,
+        other => panic!("expected an Unanimous turn-0 registration from accept_channel (2-of-2), got {other:?}"),
+    };
+    assert_eq!(registration.channel_id, channel_id);
+    assert_eq!(registration.channel_nonce, channel_nonce);
+    assert_eq!(registration.held_turn, 0);
+
+    nitro_peer::persist_watchtower_checkpoint(&peer1.db_path, &registration)
+        .unwrap_or_else(|e| panic!("persist_watchtower_checkpoint: {e}"));
+
+    // Read back: the watchtower checkpoint payload is genuinely armed in
+    // SQLite, not just a value this test happens to hold in memory.
+    let conn = rusqlite::Connection::open(&peer1.db_path).expect("open peer1's own db");
+    let stored_calldata_hex: String = conn
+        .query_row(
+            "SELECT calldata_hex FROM watchtower_checkpoint_payload WHERE channel_id = ?1",
+            rusqlite::params![channel_nonce as i64],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|e| panic!("watchtower_checkpoint_payload row for channel_nonce {channel_nonce}: {e}"));
+    assert_eq!(
+        stored_calldata_hex, registration.calldata_hex,
+        "the persisted watchtower checkpoint calldata must match the real co-signed registration exactly"
+    );
 }
