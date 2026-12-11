@@ -2,12 +2,9 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "src",
-    "outDir": "dist"
+    "outDir": "dist",
+    "skipLibCheck": true
   },
   "include": ["src/**/*.ts"],
-  "references": [
-    { "path": "../config" },
-    { "path": "../contracts" },
-    { "path": "../core" }
-  ]
+  "references": [{ "path": "../config" }, { "path": "../contracts" }]
 }

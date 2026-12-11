@@ -34,6 +34,23 @@ export interface BuildUnshieldResult {
 }
 
 /**
+ * Result of a real `buildDeposit` build (held==0 and held>0 both land here) — the real adapter's
+ * ONLY way to hand back a deposit-shaped `Transaction`/`transactOwned Transaction` pair, since a
+ * plain `buildUnshield` cannot express a contract-owned, stays-shielded output (Ruling 6's SDK gap,
+ * see `sdk-adapter.ts`'s module doc comment). Optional on `ShieldedSdkPort` so the test/gate `FakePort`
+ * (which has no funds to spend) keeps working unmodified via `ClientWalletImpl`'s fallback path.
+ */
+export interface DepositNoteBuildResult {
+  /** The plain `transact()` Transaction producing the deposit's contract-owned output. */
+  readonly transaction: unknown;
+  /** The `transactOwned()` Transaction merging the prior channel note with this deposit (held>0 only). */
+  readonly mergeTransaction?: unknown;
+  readonly notesSpent: readonly NoteRef[];
+  readonly depositRandom: bigint;
+  readonly mergedRandom: bigint;
+}
+
+/**
  * Port over a shielded SDK (instance: `sync`, `balances`, `planTransfer`,
  * `prove`, `transactionToTuple`). Implementations wrap the unmodified SDK
  * boundary (AC-002); tests and the `--verify-wallet` gate inject a fake port.
@@ -50,6 +67,18 @@ export interface ShieldedSdkPort {
     adaptParams: Addr;
     fee: bigint;
   }): Promise<BuildUnshieldResult>;
+  /**
+   * Real channel-deposit construction (held==0 plain-transact + held>0 transactOwned merge) — see
+   * `DepositNoteBuildResult`. Optional: a fake/no-funds port omits it and `ClientWalletImpl` falls
+   * back to its pre-existing `buildUnshield`-based construction.
+   */
+  buildDeposit?(p: {
+    channelId: Addr;
+    expectedHeld: bigint;
+    amount: bigint;
+    adaptContract: Addr;
+    adaptParams: Addr;
+  }): Promise<DepositNoteBuildResult>;
   close(): Promise<void>;
 }
 
@@ -72,7 +101,11 @@ export interface ClientWallet {
    * actually unshielded into, never a channel deposit's own `adaptContract`
    * framing.
    */
-  unshieldToCleanAddress(p: { amount: bigint; cleanAddress: Addr; fee?: bigint }): Promise<BuildUnshieldResult>;
+  unshieldToCleanAddress(p: {
+    amount: bigint;
+    cleanAddress: Addr;
+    fee?: bigint;
+  }): Promise<BuildUnshieldResult>;
   /**
    * Builds the `gaslessShield` return calldata (AC-038's outbound half):
    * signs an `ArmadaGaslessShield` v1 `ShieldIntent` plus an EIP-2612
@@ -82,7 +115,9 @@ export interface ClientWallet {
    * `POST /relay` exactly like any other allow-listed hub target, never a
    * second submission path.
    */
-  gaslessShieldReturn(p: GaslessShieldReturnParams): Promise<GaslessShieldReturnResult>;
+  gaslessShieldReturn(
+    p: GaslessShieldReturnParams,
+  ): Promise<GaslessShieldReturnResult>;
   release(callId: string): Promise<void>;
   close(): Promise<void>;
 }
