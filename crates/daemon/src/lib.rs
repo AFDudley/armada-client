@@ -16,6 +16,7 @@ pub mod cctp;
 pub mod channels;
 pub mod checkpoint_abi;
 pub mod dto;
+pub mod executor;
 pub mod http;
 pub mod hub_custodian_rpc;
 pub mod json;
