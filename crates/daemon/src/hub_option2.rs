@@ -67,6 +67,15 @@ pub struct HubVaultRuntime {
     pub broadcaster: LocalSigner,
     pub frost_group: Arc<armada_crypto::FrostGroup>,
     pub allow_list: Option2AssetAllowList,
+    /// Worker W10-2 (hub self-funding): the deployed
+    /// `ArmadaNitroAdjudicator` address (`--adjudicator`, the SAME
+    /// resolved address `GET /config`'s own `contracts.adjudicator`
+    /// reports) — `POST /hub/vault/deposit-wausdc`'s one broadcast
+    /// target, a plain `rt.broadcaster.sign_and_send(...)` call (never a
+    /// FROST-signed `HubCustodian.execute()`: the Hub's own gas
+    /// broadcaster EOA calls `depositFromNote()` directly, exactly as any
+    /// other depositor would).
+    pub adjudicator: Address,
 }
 
 // =====================================================================
@@ -81,12 +90,29 @@ CREATE TABLE IF NOT EXISTS hub_option2_channels (
 );
 ";
 
-/// Idempotent: create this module's table if absent. Safe to call on
+/// Worker W10-2 (hub self-funding): the Hub's own publicly-held note
+/// metadata for `POST /hub/vault/deposit-wausdc` — one row per Option 2
+/// swap channel, recording exactly what `GET /hub/swap/channel/<id>`
+/// needs to let a browser recover the held note's identity (never its
+/// secret opening — `deposit_random_hex` here is the Hub's OWN random,
+/// not a user secret) after a page reload or daemon restart.
+const HELD_NOTE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS hub_option2_held_notes (
+  channel_id TEXT PRIMARY KEY,
+  deposit_random_hex TEXT NOT NULL,
+  deposit_commitment_hex TEXT NOT NULL,
+  value_u64 INTEGER NOT NULL,
+  deposit_tx_hash TEXT NOT NULL
+);
+";
+
+/// Idempotent: create this module's tables if absent. Safe to call on
 /// every daemon startup, alongside `store::init`/`watcher::init`/
 /// `nitro_peer::init`.
 pub fn init(db_path: &Path) -> Result<(), String> {
     let conn = store::open(db_path).map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    conn.execute_batch(HELD_NOTE_SCHEMA).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -139,6 +165,80 @@ fn db_save_state(db_path: &Path, channel_id: B256, state: &HubSwapState) -> Resu
 
 fn db_save_state_and_quote(db_path: &Path, channel_id: B256, state: &HubSwapState, quote: &SwapQuote) -> Result<(), String> {
     db_upsert(db_path, channel_id, state, Some(quote))
+}
+
+// =====================================================================
+// SQLite persistence: the Hub's own held `waUSDC`-backing note, one row
+// per Option 2 swap channel (worker W10-2, hub self-funding)
+// =====================================================================
+
+/// The Hub's own public held-note metadata for one Option 2 swap channel
+/// — `deposit_random_hex`/`deposit_commitment_hex` are the note's own
+/// public identity (never a secret the Hub itself does not already hold;
+/// this IS the Hub's own deposit), `value` the deposited USDC amount, and
+/// `deposit_tx_hash` the real `depositFromNote()` broadcast that created
+/// it. `GET /hub/swap/channel/<id>` reports this verbatim so a browser
+/// client recovers it after a reload or daemon restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldNote {
+    pub deposit_random_hex: String,
+    pub deposit_commitment_hex: String,
+    pub value: u64,
+    pub deposit_tx_hash: B256,
+}
+
+fn held_note_db_load(db_path: &Path, channel_id: B256) -> Result<Option<HeldNote>, String> {
+    let conn = store::open(db_path).map_err(|e| e.to_string())?;
+    conn.execute_batch(HELD_NOTE_SCHEMA).map_err(|e| e.to_string())?;
+    let row: Option<(String, String, i64, String)> = conn
+        .query_row(
+            "SELECT deposit_random_hex, deposit_commitment_hex, value_u64, deposit_tx_hash \
+             FROM hub_option2_held_notes WHERE channel_id = ?1",
+            params![channel_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((deposit_random_hex, deposit_commitment_hex, value_u64, deposit_tx_hash_str)) = row else {
+        return Ok(None);
+    };
+    let deposit_tx_hash: B256 =
+        deposit_tx_hash_str.parse().map_err(|e| format!("malformed persisted deposit_tx_hash: {e}"))?;
+    let value = u64::try_from(value_u64).map_err(|_| "negative persisted held-note value_u64".to_string())?;
+    Ok(Some(HeldNote { deposit_random_hex, deposit_commitment_hex, value, deposit_tx_hash }))
+}
+
+fn held_note_db_upsert(db_path: &Path, channel_id: B256, note: &HeldNote) -> Result<(), String> {
+    let conn = store::open(db_path).map_err(|e| e.to_string())?;
+    conn.execute_batch(HELD_NOTE_SCHEMA).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO hub_option2_held_notes \
+         (channel_id, deposit_random_hex, deposit_commitment_hex, value_u64, deposit_tx_hash) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(channel_id) DO UPDATE SET \
+           deposit_random_hex = excluded.deposit_random_hex, \
+           deposit_commitment_hex = excluded.deposit_commitment_hex, \
+           value_u64 = excluded.value_u64, \
+           deposit_tx_hash = excluded.deposit_tx_hash",
+        params![
+            channel_id.to_string(),
+            note.deposit_random_hex,
+            note.deposit_commitment_hex,
+            note.value as i64,
+            note.deposit_tx_hash.to_string(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn encode_held_note(note: &HeldNote) -> serde_json::Value {
+    serde_json::json!({
+        "deposit_random_hex": note.deposit_random_hex,
+        "deposit_commitment_hex": note.deposit_commitment_hex,
+        "value": note.value.to_string(),
+        "deposit_tx_hash": note.deposit_tx_hash.to_string(),
+    })
 }
 
 /// `true` iff `channel_id` is a registered Option 2 swap channel —
@@ -288,6 +388,35 @@ fn balances_of(state: &HubSwapState) -> DualAssetBalances {
     }
 }
 
+/// `HubSwapState`'s own internal `channel_id` field (a per-channel turn
+/// NONCE, distinct from the B256 Nitro channel identifier every
+/// `hub_option2_channels`/`hub_option2_held_notes` row is keyed by) — `GET
+/// /hub/swap/channel/<id>` reports this as `channel_nonce` to avoid ever
+/// confusing the two. `SwapIdle` (no channel funded yet) is `0`.
+fn channel_nonce_of(state: &HubSwapState) -> u64 {
+    match *state {
+        HubSwapState::SwapIdle => 0,
+        HubSwapState::SwapFunded { channel_id, .. }
+        | HubSwapState::EntryQuoted { channel_id, .. }
+        | HubSwapState::HoldingYieldAsset { channel_id, .. }
+        | HubSwapState::ExitQuoted { channel_id, .. }
+        | HubSwapState::Settled { channel_id, .. } => channel_id,
+    }
+}
+
+/// `HubSwapState`'s own `turn_num` — `SwapIdle` (no channel funded yet) is
+/// `0`.
+fn turn_num_of(state: &HubSwapState) -> u64 {
+    match *state {
+        HubSwapState::SwapIdle => 0,
+        HubSwapState::SwapFunded { turn_num, .. }
+        | HubSwapState::EntryQuoted { turn_num, .. }
+        | HubSwapState::HoldingYieldAsset { turn_num, .. }
+        | HubSwapState::ExitQuoted { turn_num, .. }
+        | HubSwapState::Settled { turn_num, .. } => turn_num,
+    }
+}
+
 fn direction_label(d: SwapDirection) -> &'static str {
     match d {
         SwapDirection::UsdcToWaUsdc => "usdc_to_wausdc",
@@ -365,6 +494,24 @@ fn parse_amount_u64(field: &str, s: &str) -> Result<u64, String> {
     u256_to_u64(field, parse_decimal_u256(field, s)?)
 }
 
+/// Decodes `calldata_hex` (`0x`-prefixed), failing closed (`Err`, never a
+/// best-effort partial parse) unless it is at least 4 bytes and starts
+/// with the real compiled `ArmadaNitroAdjudicator.depositFromNote()`
+/// selector — mirrors `executor.rs::decode_validated_calldata`'s own
+/// discipline (that helper is private to `executor.rs`; this is the one
+/// place this module needs the identical check against the SAME real
+/// constant, `crate::transact_abi::DEPOSIT_FROM_NOTE_SELECTOR`).
+fn validate_deposit_from_note_calldata(calldata_hex: &str) -> Result<Vec<u8>, String> {
+    let hex_body = calldata_hex.strip_prefix("0x").ok_or_else(|| "'deposit_calldata' must start with 0x".to_string())?;
+    let bytes = armada_crypto::hex::decode(hex_body).map_err(|e| format!("'deposit_calldata' is not valid hex: {e}"))?;
+    if bytes.len() < 4 || bytes[0..4] != crate::transact_abi::DEPOSIT_FROM_NOTE_SELECTOR {
+        return Err(
+            "'deposit_calldata' must start with the real ArmadaNitroAdjudicator.depositFromNote() selector".to_string()
+        );
+    }
+    Ok(bytes)
+}
+
 fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> {
     serde_json::from_slice(body).map_err(|e| format!("malformed request body: {e}"))
 }
@@ -383,6 +530,10 @@ fn internal_error(message: &str) -> Response {
 
 fn hub_vault_disabled() -> Response {
     json_response(404, &serde_json::json!({ "error": "hub_vault_disabled" }))
+}
+
+fn not_found_channel() -> Response {
+    json_response(404, &serde_json::json!({ "error": "unknown option2 swap channel" }))
 }
 
 /// Runs `core_model::hub_swap_step`'s own `ExecuteVaultOp` arm (deliberately
@@ -589,6 +740,147 @@ pub fn vault_shield_unlocked(state: &Arc<Mutex<crate::server::AppState>>, body: 
         Some(rt) => handle_vault_shield(&rt, body),
         None => hub_vault_disabled(),
     }
+}
+
+// =====================================================================
+// POST /hub/vault/deposit-wausdc (lock-free: see
+// `vault_deposit_wausdc_unlocked` below) — worker W10-2, hub self-funding
+// =====================================================================
+
+#[derive(Deserialize)]
+struct VaultDepositWaUsdcRequest {
+    channel_id: String,
+    deposit_calldata: String,
+    deposit_random_hex: String,
+    deposit_commitment_hex: String,
+    value: String,
+}
+
+/// `POST /hub/vault/deposit-wausdc` — the Hub funds its OWN side of an
+/// Option 2 swap channel directly: validates `deposit_calldata` starts
+/// with the real `ArmadaNitroAdjudicator.depositFromNote()` selector
+/// (fail-closed `400` on mismatch), broadcasts it to `rt.adjudicator` via
+/// `rt.broadcaster.sign_and_send` (a plain Hub-originated call, NOT a
+/// FROST-signed `HubCustodian.execute()`), polls for a real mined receipt
+/// (fail-closed on revert/timeout), and persists the Hub's own public
+/// held-note identity in `hub_option2_held_notes` so `GET /hub/swap/
+/// channel/<id>` can report it back after a reload/restart.
+pub fn handle_vault_deposit_wausdc(rt: &HubVaultRuntime, db_path: &Path, body: &[u8]) -> Response {
+    let req: VaultDepositWaUsdcRequest = match parse_body(body) {
+        Ok(r) => r,
+        Err(e) => return bad_request(&e),
+    };
+    let channel_id: B256 = match req.channel_id.parse() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("malformed 'channel_id': {e}")),
+    };
+    let value = match parse_amount_u64("value", &req.value) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+    let calldata = match validate_deposit_from_note_calldata(&req.deposit_calldata) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+
+    let gas_limit = match rt.vault.rpc.estimate_gas(rt.broadcaster.address, rt.adjudicator, &calldata) {
+        Ok(estimate) => estimate.saturating_mul(6) / 5,
+        Err(e) => return internal_error(&e.to_string()),
+    };
+    let (tx_hash, block_number) = match rt.vault.broadcast_and_wait(&rt.broadcaster, rt.adjudicator, &calldata, gas_limit) {
+        Ok(v) => v,
+        Err(e) => return internal_error(&e),
+    };
+
+    let note = HeldNote {
+        deposit_random_hex: req.deposit_random_hex,
+        deposit_commitment_hex: req.deposit_commitment_hex,
+        value,
+        deposit_tx_hash: tx_hash,
+    };
+    if let Err(e) = held_note_db_upsert(db_path, channel_id, &note) {
+        return internal_error(&e);
+    }
+    json_response(
+        200,
+        &serde_json::json!({
+            "tx_hash": tx_hash.to_string(),
+            "block_number": block_number,
+            "channel_id": channel_id.to_string(),
+            "deposit_random_hex": note.deposit_random_hex,
+            "deposit_commitment_hex": note.deposit_commitment_hex,
+            "value": value.to_string(),
+        }),
+    )
+}
+
+fn clone_hub_vault_and_db_path(state: &Arc<Mutex<crate::server::AppState>>) -> (Option<Arc<HubVaultRuntime>>, std::path::PathBuf) {
+    let guard = match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    (guard.hub_vault.clone(), guard.db_path.clone())
+}
+
+/// `POST /hub/vault/deposit-wausdc`'s non-blocking live-HTTP-server
+/// entrypoint — see `vault_wrap_unlocked`'s own doc comment: the real
+/// `depositFromNote()` broadcast + receipt poll must never hold the
+/// shared `Arc<Mutex<AppState>>`.
+pub fn vault_deposit_wausdc_unlocked(state: &Arc<Mutex<crate::server::AppState>>, body: &[u8]) -> Response {
+    let (hub_vault, db_path) = clone_hub_vault_and_db_path(state);
+    match hub_vault {
+        Some(rt) => handle_vault_deposit_wausdc(&rt, &db_path, body),
+        None => hub_vault_disabled(),
+    }
+}
+
+// =====================================================================
+// GET /hub/swap/channel/<channel_id> — worker W10-2, hub self-funding
+// =====================================================================
+
+/// `GET /hub/swap/channel/<channel_id>` — the persisted Option 2 swap
+/// state (`state`/`channel_nonce`/the four `DualAssetBalances` fields/
+/// `turn_num`) AND any persisted `hub_wa_usdc_held_note` (`null` when the
+/// Hub has never self-funded this channel via `POST /hub/vault/
+/// deposit-wausdc`) — lets a browser client recover everything cleanly
+/// after a page reload or daemon restart. `404` on a channel never
+/// registered via `POST /hub/swap/fund`.
+pub fn handle_swap_get_channel(db_path: &Path, channel_id: B256) -> Response {
+    let state = match db_load(db_path, channel_id) {
+        Ok(Some((state, _))) => state,
+        Ok(None) => return not_found_channel(),
+        Err(e) => return internal_error(&e),
+    };
+    let held_note = match held_note_db_load(db_path, channel_id) {
+        Ok(v) => v,
+        Err(e) => return internal_error(&e),
+    };
+    let balances = balances_of(&state);
+    json_response(
+        200,
+        &serde_json::json!({
+            "channel_id": channel_id.to_string(),
+            "state": state_label(&state),
+            "channel_nonce": channel_nonce_of(&state),
+            "user_usdc": balances.user_usdc.to_string(),
+            "hub_usdc": balances.hub_usdc.to_string(),
+            "user_wa_usdc": balances.user_wa_usdc.to_string(),
+            "hub_wa_usdc": balances.hub_wa_usdc.to_string(),
+            "turn_num": turn_num_of(&state),
+            "hub_wa_usdc_held_note": held_note.as_ref().map(encode_held_note),
+        }),
+    )
+}
+
+/// `server.rs`'s own `GET /hub/swap/channel/<id>` route dispatch parses
+/// the path's trailing `channel_id_hex` segment and hands it to
+/// `handle_swap_get_channel` — `400` on malformed hex, never a panic.
+pub fn handle_swap_get_channel_route(db_path: &Path, channel_id_hex: &str) -> Response {
+    let channel_id: B256 = match channel_id_hex.parse() {
+        Ok(v) => v,
+        Err(e) => return bad_request(&format!("malformed channel_id: {e}")),
+    };
+    handle_swap_get_channel(db_path, channel_id)
 }
 
 // =====================================================================
@@ -989,4 +1281,181 @@ pub fn propose_turn_targets_option2_channel(db_path: &Path, body: &[u8]) -> bool
 /// blind-sign a registered Option 2 swap channel's turn directly.
 pub fn option2_propose_turn_gate_rejected() -> Response {
     bad_request("option2 swap channels must countersign via /hub/swap/countersign")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use armada_crypto::rand_chacha::rand_core::SeedableRng as _;
+    use armada_crypto::rand_chacha::ChaCha20Rng;
+    use armada_crypto::FrostGroup;
+    use core::str::FromStr;
+
+    fn scratch_db_dir() -> std::path::PathBuf {
+        std::env::var("CARGO_TARGET_TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("hub-option2-tests")
+    }
+
+    fn scratch_db(name: &str) -> std::path::PathBuf {
+        let dir = scratch_db_dir();
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        let db = dir.join(format!("{name}.sqlite3"));
+        let _ = std::fs::remove_file(&db);
+        db
+    }
+
+    fn addr(hex_str: &str) -> Address {
+        Address::from_str(hex_str).expect("valid address")
+    }
+
+    /// A `HubVaultRuntime` whose `rpc` is never actually dialed by any
+    /// test that uses it — every test below only exercises paths that
+    /// fail validation BEFORE any real network call.
+    fn runtime_with_undialed_rpc() -> HubVaultRuntime {
+        let usdc = addr("0x1111111111111111111111111111111111111111");
+        let wa_usdc = addr("0x2222222222222222222222222222222222222222");
+        let mut rng = ChaCha20Rng::seed_from_u64(11);
+        HubVaultRuntime {
+            vault: HubVaultClient {
+                rpc: crate::hub_custodian_rpc::HubCustodianRpcClient::new("http://127.0.0.1:1").expect("parses"),
+                chain_id: 31337,
+                custodian: addr("0x3333333333333333333333333333333333333333"),
+                usdc,
+                wa_usdc,
+                pool: addr("0x4444444444444444444444444444444444444444"),
+            },
+            broadcaster: LocalSigner::from_private_key_hex(
+                "0x0000000000000000000000000000000000000000000000000000000000000001",
+            )
+            .expect("valid private key"),
+            frost_group: Arc::new(FrostGroup::keygen_2_of_3(&mut rng).expect("keygen")),
+            allow_list: Option2AssetAllowList { usdc, wa_usdc, weth: None, wst_eth: None },
+            adjudicator: addr("0x5555555555555555555555555555555555555555"),
+        }
+    }
+
+    #[test]
+    fn vault_deposit_wausdc_rejects_a_wrong_selector_without_ever_dialing_the_chain() {
+        let rt = runtime_with_undialed_rpc();
+        let db_path = scratch_db("deposit-wausdc-wrong-selector");
+        let body = serde_json::json!({
+            "channel_id": format!("0x{:064x}", 1),
+            "deposit_calldata": "0xdeadbeef",
+            "deposit_random_hex": "0xaa",
+            "deposit_commitment_hex": format!("0x{:064x}", 2),
+            "value": "19900000",
+        })
+        .to_string();
+        let resp = handle_vault_deposit_wausdc(&rt, &db_path, body.as_bytes());
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
+        assert!(resp.body.contains("depositFromNote"), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn vault_deposit_wausdc_rejects_malformed_hex_calldata() {
+        let rt = runtime_with_undialed_rpc();
+        let db_path = scratch_db("deposit-wausdc-malformed-hex");
+        let body = serde_json::json!({
+            "channel_id": format!("0x{:064x}", 1),
+            "deposit_calldata": "not-hex",
+            "deposit_random_hex": "0xaa",
+            "deposit_commitment_hex": format!("0x{:064x}", 2),
+            "value": "19900000",
+        })
+        .to_string();
+        let resp = handle_vault_deposit_wausdc(&rt, &db_path, body.as_bytes());
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn held_note_db_round_trip_persists_and_reloads_exactly() {
+        let db_path = scratch_db("held-note-round-trip");
+        let channel_id = B256::from_str(&format!("0x{:064x}", 7)).expect("valid B256");
+        assert_eq!(held_note_db_load(&db_path, channel_id).expect("load"), None);
+
+        let note = HeldNote {
+            deposit_random_hex: "0xabc123".to_string(),
+            deposit_commitment_hex: format!("0x{:064x}", 99),
+            value: 19_900_000,
+            deposit_tx_hash: B256::from_str(&format!("0x{:064x}", 42)).expect("valid B256"),
+        };
+        held_note_db_upsert(&db_path, channel_id, &note).expect("upsert");
+        let loaded = held_note_db_load(&db_path, channel_id).expect("load").expect("row present");
+        assert_eq!(loaded, note);
+
+        // Upsert again with a different value — overwrites, never a
+        // second row (the real self-funding flow may legitimately retry).
+        let updated = HeldNote { value: 1, ..note.clone() };
+        held_note_db_upsert(&db_path, channel_id, &updated).expect("re-upsert");
+        assert_eq!(held_note_db_load(&db_path, channel_id).expect("load"), Some(updated));
+    }
+
+    #[test]
+    fn swap_get_channel_404s_on_an_unregistered_channel() {
+        let db_path = scratch_db("get-channel-unregistered");
+        let channel_id = B256::from_str(&format!("0x{:064x}", 123)).expect("valid B256");
+        let resp = handle_swap_get_channel(&db_path, channel_id);
+        assert_eq!(resp.status, 404, "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn swap_get_channel_round_trips_state_and_null_held_note_when_never_self_funded() {
+        let db_path = scratch_db("get-channel-no-held-note");
+        let channel_id = B256::from_str(&format!("0x{:064x}", 5)).expect("valid B256");
+        let state = HubSwapState::SwapFunded {
+            channel_id: 1,
+            user_usdc: 1_000_000,
+            hub_usdc: 0,
+            user_wa_usdc: 0,
+            hub_wa_usdc: 19_900_000,
+            turn_num: 1,
+        };
+        db_save_state(&db_path, channel_id, &state).expect("save state");
+
+        let resp = handle_swap_get_channel(&db_path, channel_id);
+        assert_eq!(resp.status, 200, "body was: {}", resp.body);
+        assert!(resp.body.contains("\"state\":\"SwapFunded\""), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"channel_nonce\":1"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"user_usdc\":\"1000000\""), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"hub_wa_usdc\":\"19900000\""), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"turn_num\":1"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"hub_wa_usdc_held_note\":null"), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn swap_get_channel_round_trips_the_persisted_held_note_after_self_funding() {
+        let db_path = scratch_db("get-channel-with-held-note");
+        let channel_id = B256::from_str(&format!("0x{:064x}", 6)).expect("valid B256");
+        let state = HubSwapState::SwapFunded {
+            channel_id: 1,
+            user_usdc: 1_000_000,
+            hub_usdc: 0,
+            user_wa_usdc: 0,
+            hub_wa_usdc: 19_900_000,
+            turn_num: 1,
+        };
+        db_save_state(&db_path, channel_id, &state).expect("save state");
+        let note = HeldNote {
+            deposit_random_hex: "0xabc123".to_string(),
+            deposit_commitment_hex: format!("0x{:064x}", 99),
+            value: 19_900_000,
+            deposit_tx_hash: B256::from_str(&format!("0x{:064x}", 42)).expect("valid B256"),
+        };
+        held_note_db_upsert(&db_path, channel_id, &note).expect("upsert held note");
+
+        let resp = handle_swap_get_channel(&db_path, channel_id);
+        assert_eq!(resp.status, 200, "body was: {}", resp.body);
+        assert!(resp.body.contains("\"deposit_random_hex\":\"0xabc123\""), "body was: {}", resp.body);
+        assert!(resp.body.contains(&format!("\"deposit_commitment_hex\":\"0x{:064x}\"", 99)), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"value\":\"19900000\""), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn swap_get_channel_route_rejects_malformed_channel_id_hex() {
+        let db_path = scratch_db("get-channel-malformed-id");
+        let resp = handle_swap_get_channel_route(&db_path, "not-hex");
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
+    }
 }

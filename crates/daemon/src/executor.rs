@@ -50,7 +50,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use armada_crypto::{hex, Address, B256, U256};
+use armada_crypto::{aave_vault, hex, Address, B256, U256};
 use core_model::{effect_is_reject, step, ClientEffect, ClientEvent, ClientMode};
 use rusqlite::{params, OptionalExtension};
 use serde_json::json;
@@ -112,6 +112,18 @@ pub struct TxReceiptRecord {
     pub block_number: u64,
     pub gas_used: u64,
     pub status: bool,
+}
+
+/// The real outcome of `LiveEvmExecutor::redeem_wausdc` (worker W10-2, hub
+/// self-funding): `assets_received` is Alice's own real `usdc.balanceOf`
+/// delta across the broadcast — see that method's own doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RedeemWaUsdcOutcome {
+    pub tx_hash: B256,
+    pub block_number: u64,
+    pub gas_used: u64,
+    pub shares: U256,
+    pub assets_received: U256,
 }
 
 /// A fully-assembled, not-yet-signed transaction: real target, real
@@ -443,6 +455,13 @@ pub struct LiveEvmExecutor {
     chain_id: u64,
     contracts: DeployedContracts,
     db_path: PathBuf,
+    /// Worker W10-2 (hub self-funding): the deployed Aave v3 `StataToken`
+    /// (`waUSDC`) address — `None` (the default every `LiveEvmExecutor::
+    /// new` constructs with) means `POST /wallet/redeem-wausdc` answers
+    /// `404`; `with_wa_usdc` wires it in as a builder step, so every
+    /// pre-existing `LiveEvmExecutor::new` caller (including every
+    /// `tests/executor_tests.rs` fixture) is completely unaffected.
+    wa_usdc: Option<Address>,
 }
 
 impl LiveEvmExecutor {
@@ -467,7 +486,7 @@ impl LiveEvmExecutor {
         let (host, port_str) =
             rest.split_once(':').ok_or_else(|| ExecutorError(format!("RPC URL missing port: '{rpc_url}'")))?;
         let port: u16 = port_str.parse().map_err(|e| ExecutorError(format!("bad RPC port '{port_str}': {e}")))?;
-        Ok(Self { rpc, rpc_host: host.to_string(), rpc_port: port, signer, chain_id, contracts, db_path })
+        Ok(Self { rpc, rpc_host: host.to_string(), rpc_port: port, signer, chain_id, contracts, db_path, wa_usdc: None })
     }
 
     /// Every deployed contract address this executor was configured
@@ -481,6 +500,22 @@ impl LiveEvmExecutor {
     /// every transaction it signs and sends comes from.
     pub fn signer_address(&self) -> Address {
         self.signer.address
+    }
+
+    /// Wires `--wa-usdc` into this executor (worker W10-2, hub
+    /// self-funding) — builder-style so `lib.rs::run` can chain it onto
+    /// `LiveEvmExecutor::new` without changing that constructor's own
+    /// signature. See this struct's own `wa_usdc` field doc comment.
+    pub fn with_wa_usdc(mut self, wa_usdc: Address) -> Self {
+        self.wa_usdc = Some(wa_usdc);
+        self
+    }
+
+    /// `Some` iff `--wa-usdc` was wired via `with_wa_usdc` — the one gate
+    /// `wallet_redeem_wausdc_unlocked` checks before calling
+    /// `redeem_wausdc` at all.
+    pub fn wa_usdc(&self) -> Option<Address> {
+        self.wa_usdc
     }
 
     /// Resolves `(effect, payload)` into a real target/calldata, then
@@ -644,6 +679,53 @@ impl LiveEvmExecutor {
 
     fn put_receipt(&self, record: &TxReceiptRecord) -> Result<(), ExecutorError> {
         put_receipt(&self.db_path, record)
+    }
+
+    /// Real `IERC20.balanceOf(account)` against `token` — mirrors
+    /// `hub_vault::HubVaultClient::read_balance`'s own discipline, scoped
+    /// to this executor's own `rpc` (worker W10-2, hub self-funding).
+    fn read_token_balance(&self, token: Address, account: Address) -> Result<U256, ExecutorError> {
+        let ret = self.rpc.eth_call(token, &aave_vault::encode_erc20_balance_of(account))?;
+        aave_vault::decode_u256(&ret).ok_or_else(|| ExecutorError("balanceOf: short return".to_string()))
+    }
+
+    /// Real ERC-4626 `waUSDC.redeem(shares, self.signer.address,
+    /// self.signer.address)` (worker W10-2, hub self-funding): this live
+    /// EOA daemon redeeming its OWN `waUSDC` shares for real USDC — no
+    /// FROST/custodian involved, a plain ERC-4626 call this signer's own
+    /// key authorizes directly. Reads Alice's own real `usdc.balanceOf`
+    /// before/after the broadcast (`assets_received` is the real delta,
+    /// never `previewRedeem` echoed back — the same "observe, never
+    /// preview-echo" discipline as `hub_vault::HubVaultClient::
+    /// redeem_wausdc_to_usdc`'s own I7 check), preflights + signs +
+    /// broadcasts + polls via `submit_and_wait`, and records the receipt
+    /// in `action_receipts` (`effect_kind: "RedeemWaUsdc"`). Fails closed
+    /// (`Err`) on an on-chain revert — never returns a success shape for
+    /// one.
+    pub fn redeem_wausdc(&self, shares: U256) -> Result<RedeemWaUsdcOutcome, ExecutorError> {
+        let wa_usdc =
+            self.wa_usdc.ok_or_else(|| ExecutorError("wa_usdc not configured (pass --wa-usdc)".to_string()))?;
+        let data = aave_vault::encode_erc4626_redeem(shares, self.signer.address, self.signer.address);
+        let gas_limit = self.estimate_gas_buffered(wa_usdc, &data, "RedeemWaUsdc")?;
+        let prepared = PreparedTx { to: wa_usdc, value: U256::ZERO, data, gas_limit, effect_kind: "RedeemWaUsdc".to_string() };
+
+        let before = self.read_token_balance(self.contracts.usdc, self.signer.address)?;
+        let receipt = self.submit_and_wait(&prepared)?;
+        self.put_receipt(&receipt)?;
+        if !receipt.status {
+            return Err(ExecutorError(format!("waUSDC.redeem() reverted on-chain: tx {}", receipt.tx_hash)));
+        }
+        let after = self.read_token_balance(self.contracts.usdc, self.signer.address)?;
+        let assets_received =
+            after.checked_sub(before).ok_or_else(|| ExecutorError("usdc balance decreased across a redeem".to_string()))?;
+
+        Ok(RedeemWaUsdcOutcome {
+            tx_hash: receipt.tx_hash,
+            block_number: receipt.block_number,
+            gas_used: receipt.gas_used,
+            shares,
+            assets_received,
+        })
     }
 
     fn persist_history(&self, event: &ClientEvent, effect: &ClientEffect, mode: &ClientMode) -> Result<(), ExecutorError> {
@@ -1398,6 +1480,76 @@ pub fn get_action_receipts(db_path: &Path) -> crate::http::Response {
     }
 }
 
+fn wallet_wausdc_disabled() -> crate::http::Response {
+    json_error(404, "wallet_wausdc_disabled")
+}
+
+/// `POST /wallet/redeem-wausdc`: body `{"shares": "<decimal u256>"}` —
+/// see `LiveEvmExecutor::redeem_wausdc`'s own doc comment for the real
+/// on-chain flow this runs (worker W10-2, hub self-funding). `404` when
+/// `executor` was never wired with `--wa-usdc` (`LiveEvmExecutor::
+/// with_wa_usdc`); `400` on malformed JSON or a zero/malformed `shares`.
+fn handle_wallet_redeem_wausdc(executor: &LiveEvmExecutor, body: &[u8]) -> crate::http::Response {
+    if executor.wa_usdc().is_none() {
+        return wallet_wausdc_disabled();
+    }
+    let text = match core::str::from_utf8(body) {
+        Ok(t) => t,
+        Err(_) => return json_error(400, "request body is not valid UTF-8"),
+    };
+    let value = match crate::json::parse(text) {
+        Ok(v) => v,
+        Err(e) => return json_error(400, e),
+    };
+    let shares_str = match value.get("shares").and_then(crate::json::Value::as_str) {
+        Some(s) => s,
+        None => return json_error(400, "missing or invalid 'shares'"),
+    };
+    let shares = match shares_str.parse::<U256>() {
+        Ok(v) => v,
+        Err(e) => return json_error(400, format!("malformed 'shares' ('{shares_str}'): {e}")),
+    };
+    if shares.is_zero() {
+        return json_error(400, "'shares' must be > 0");
+    }
+    match executor.redeem_wausdc(shares) {
+        Ok(outcome) => crate::http::Response::json(
+            200,
+            crate::json::Value::obj(vec![
+                ("tx_hash", crate::json::Value::String(outcome.tx_hash.to_string())),
+                ("block_number", crate::json::Value::Number(outcome.block_number as i64)),
+                ("gas_used", crate::json::Value::Number(outcome.gas_used as i64)),
+                ("shares", crate::json::Value::String(outcome.shares.to_string())),
+                ("assets_received", crate::json::Value::String(outcome.assets_received.to_string())),
+            ])
+            .to_json(),
+        ),
+        Err(e) => json_error(502, format!("live wa_usdc redeem RPC failure: {}", e.0)),
+    }
+}
+
+/// `POST /wallet/redeem-wausdc`'s non-blocking live-HTTP-server
+/// entrypoint (worker W10-2, hub self-funding): called directly from
+/// `lib.rs::run`'s accept loop, BEFORE `server::handle` — mirrors
+/// `execute_action_live_unlocked`'s own doc comment: a real broadcast must
+/// never hold the shared `Arc<Mutex<AppState>>`.
+pub fn wallet_redeem_wausdc_unlocked(
+    state: &std::sync::Arc<std::sync::Mutex<crate::server::AppState>>,
+    body: &[u8],
+) -> crate::http::Response {
+    let executor = {
+        let guard = match state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.executor.clone()
+    };
+    match executor {
+        Some(executor) => handle_wallet_redeem_wausdc(&executor, body),
+        None => wallet_wausdc_disabled(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1660,5 +1812,60 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    fn local_signer_one() -> LocalSigner {
+        LocalSigner::from_private_key_hex("0x0000000000000000000000000000000000000000000000000000000000000001")
+            .expect("valid private key")
+    }
+
+    /// `LiveEvmExecutor::new` only parses `rpc_url` into `(host, port)` —
+    /// it never actually dials — so this is safe to construct in a test
+    /// that must never touch the network.
+    fn undialed_executor(label: &str) -> LiveEvmExecutor {
+        LiveEvmExecutor::new("http://127.0.0.1:1", local_signer_one(), 31337, contracts(), test_db_path(label))
+            .expect("constructs without dialing the chain")
+    }
+
+    #[test]
+    fn wallet_redeem_wausdc_unlocked_404s_when_no_executor_is_configured() {
+        let db_path = test_db_path("redeem-wausdc-no-executor");
+        let state = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::server::AppState::open(db_path, false).expect("open"),
+        ));
+        let resp = wallet_redeem_wausdc_unlocked(&state, br#"{"shares":"1"}"#);
+        assert_eq!(resp.status, 404, "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn handle_wallet_redeem_wausdc_404s_when_wa_usdc_was_never_configured() {
+        let executor = undialed_executor("redeem-wausdc-no-wa-usdc");
+        assert!(executor.wa_usdc().is_none());
+        let resp = handle_wallet_redeem_wausdc(&executor, br#"{"shares":"1"}"#);
+        assert_eq!(resp.status, 404, "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn handle_wallet_redeem_wausdc_400s_on_zero_shares() {
+        let executor = undialed_executor("redeem-wausdc-zero-shares").with_wa_usdc(Address::from_slice(&[0x66; 20]));
+        let resp = handle_wallet_redeem_wausdc(&executor, br#"{"shares":"0"}"#);
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
+        assert!(resp.body.contains("must be > 0"), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn handle_wallet_redeem_wausdc_400s_on_malformed_shares() {
+        let executor =
+            undialed_executor("redeem-wausdc-malformed-shares").with_wa_usdc(Address::from_slice(&[0x66; 20]));
+        let resp = handle_wallet_redeem_wausdc(&executor, br#"{"shares":"not-a-number"}"#);
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn handle_wallet_redeem_wausdc_400s_on_missing_shares_field() {
+        let executor =
+            undialed_executor("redeem-wausdc-missing-shares").with_wa_usdc(Address::from_slice(&[0x66; 20]));
+        let resp = handle_wallet_redeem_wausdc(&executor, br#"{}"#);
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
     }
 }

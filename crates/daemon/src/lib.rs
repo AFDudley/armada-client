@@ -193,6 +193,12 @@ pub struct Config {
     /// `/hub/*` route `404`. Rejected at parse time if it is the zero
     /// address — a real deployment address is never actually zero.
     pub wa_usdc: Option<Address>,
+    /// Worker W10-2 (hub self-funding): the Hub's own peer daemon HTTP
+    /// base URL (e.g. `http://127.0.0.1:8081`) — reported verbatim by
+    /// `GET /config`'s own `hub_peer_url` so a browser client auto-
+    /// populates its `hubPeerUrl` with zero manual pasting. `None` (the
+    /// default) when the flag is absent.
+    pub hub_peer_url: Option<String>,
 }
 
 #[derive(Debug)]
@@ -245,6 +251,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut consensus_app: Option<Address> = None;
     let mut frost_shares: Option<Vec<PathBuf>> = None;
     let mut wa_usdc: Option<Address> = None;
+    let mut hub_peer_url: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -434,6 +441,11 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 wa_usdc = Some(addr);
                 i += 2;
             }
+            "--hub-peer-url" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--hub-peer-url requires a value".to_string()))?;
+                hub_peer_url = Some(value.clone());
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -482,6 +494,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         consensus_app,
         frost_shares,
         wa_usdc,
+        hub_peer_url,
     })
 }
 
@@ -548,6 +561,8 @@ pub fn run(config: Config) -> std::io::Result<()> {
         hub_custodian: config.hub_custodian,
         consensus_app: config.consensus_app,
         wa_usdc: config.wa_usdc,
+        hub_peer_url: config.hub_peer_url.clone(),
+        rpc_url: config.evm_rpc_url.clone(),
     });
 
     if let Some(rpc_url) = &config.evm_rpc_url {
@@ -626,8 +641,15 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 // executor-internal copy), `Address::ZERO` otherwise.
                 consensus_app: config.consensus_app.unwrap_or(Address::ZERO),
             };
-            let executor = executor::LiveEvmExecutor::new(rpc_url, signer, chain_id, contracts, db_path.clone())
+            let mut executor = executor::LiveEvmExecutor::new(rpc_url, signer, chain_id, contracts, db_path.clone())
                 .map_err(|e| std::io::Error::other(format!("--wallet-signer: {e}")))?;
+            // Worker W10-2 (hub self-funding): wires `POST /wallet/
+            // redeem-wausdc` when `--wa-usdc` is also configured — the
+            // live EOA daemon's own real ERC-4626 `waUSDC.redeem()`,
+            // distinct from the Hub's own FROST-signed vault actions.
+            if let Some(wa_usdc) = config.wa_usdc {
+                executor = executor.with_wa_usdc(wa_usdc);
+            }
             state.set_executor(executor);
         }
 
@@ -734,6 +756,11 @@ pub fn run(config: Config) -> std::io::Result<()> {
             broadcaster,
             frost_group: Arc::clone(frost_group),
             allow_list,
+            // Worker W10-2 (hub self-funding): the SAME resolved
+            // adjudicator address `GET /config`'s own
+            // `contracts.adjudicator` reports — `POST /hub/vault/
+            // deposit-wausdc`'s one broadcast target.
+            adjudicator: config.adjudicator.unwrap_or(relay_defaults.adjudicator),
         });
     }
 
@@ -935,7 +962,14 @@ pub fn run(config: Config) -> std::io::Result<()> {
             // `HubCustodianSol.execute()` and wait for a real mined
             // receipt (`POST /hub/vault/wrap`/`redeem`/`shield-wausdc`) —
             // `hub_option2::vault_*_unlocked` apply the exact same
-            // brief-lock/unlocked-work/brief-relock pattern.
+            // brief-lock/unlocked-work/brief-relock pattern. Worker W10-2
+            // (hub self-funding) adds two more: `POST /hub/vault/
+            // deposit-wausdc` (the Hub's own plain `depositFromNote()`
+            // broadcast) and `POST /wallet/redeem-wausdc` (a live EOA
+            // daemon's own real ERC-4626 `waUSDC.redeem()`) —
+            // `hub_option2::vault_deposit_wausdc_unlocked`/
+            // `executor::wallet_redeem_wausdc_unlocked` apply the same
+            // pattern again.
             let response = if request.method == "POST" && request.path == "/relay" {
                 relay::relay_live(&state, &request.body)
             } else if request.method == "POST" && request.path == "/prover/prove" {
@@ -948,6 +982,10 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 hub_option2::vault_redeem_unlocked(&state, &request.body)
             } else if request.method == "POST" && request.path == "/hub/vault/shield-wausdc" {
                 hub_option2::vault_shield_unlocked(&state, &request.body)
+            } else if request.method == "POST" && request.path == "/hub/vault/deposit-wausdc" {
+                hub_option2::vault_deposit_wausdc_unlocked(&state, &request.body)
+            } else if request.method == "POST" && request.path == "/wallet/redeem-wausdc" {
+                executor::wallet_redeem_wausdc_unlocked(&state, &request.body)
             } else {
                 let mut guard = match state.lock() {
                     Ok(guard) => guard,
@@ -1138,6 +1176,28 @@ mod tests {
         assert!(config.adjudicator.is_none());
         assert!(config.broadcaster_address.is_none());
         assert!(config.relayer_sender.is_none());
+    }
+
+    /// Worker W10-2 (hub self-funding): `--hub-peer-url` defaults to
+    /// `None` and is parsed verbatim when given — `GET /config`'s own
+    /// `hub_peer_url` field reads this straight through (`server.rs`'s
+    /// own serialization tests cover that half).
+    #[test]
+    fn parse_args_accepts_hub_peer_url_and_defaults_to_none() {
+        let config = parse_args(&["--listen".to_string(), "127.0.0.1:0".to_string(), "--db".to_string(), "x.sqlite3".to_string()])
+            .expect("parses");
+        assert!(config.hub_peer_url.is_none());
+
+        let config = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--hub-peer-url".to_string(),
+            "http://127.0.0.1:8081".to_string(),
+        ])
+        .expect("parses");
+        assert_eq!(config.hub_peer_url.as_deref(), Some("http://127.0.0.1:8081"));
     }
 
     #[test]

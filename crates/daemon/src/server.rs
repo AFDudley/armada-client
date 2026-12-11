@@ -46,6 +46,16 @@ pub struct ConfigContracts {
     /// Wave B1 (ADR-0017 Option 2, AC-040..AC-043): the deployed Aave v3
     /// `StataToken` (`waUSDC`) ERC-4626 vault address (`--wa-usdc`).
     pub wa_usdc: Option<armada_crypto::Address>,
+    /// Worker W10-2 (hub self-funding): `--hub-peer-url`, the Hub's own
+    /// peer daemon HTTP base URL — lets a browser client auto-populate
+    /// its `hubPeerUrl` with zero manual pasting. `None` (the default)
+    /// when the flag is absent.
+    pub hub_peer_url: Option<String>,
+    /// Worker W10-2 (hub self-funding): this daemon's own configured
+    /// `--evm-rpc-url`, reported verbatim so a browser client can
+    /// auto-populate its `rpcUrl`. `None` (the default) when no
+    /// `--evm-rpc-url` was given.
+    pub rpc_url: Option<String>,
 }
 
 /// W7 consolidation: a real `PoolScanner` plus the dedicated RPC
@@ -439,6 +449,16 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
                 None => nitro_peer_disabled(),
             }
         }
+        // Worker W10-2 (hub self-funding): lets a browser recover the
+        // persisted Option 2 swap state + Hub held-note metadata after a
+        // reload/restart.
+        _ if request.method == "GET" && request.path.starts_with("/hub/swap/channel/") => {
+            let channel_id_hex = request.path.trim_start_matches("/hub/swap/channel/");
+            match &state.hub_vault {
+                Some(_) => crate::hub_option2::handle_swap_get_channel_route(&state.db_path, channel_id_hex),
+                None => hub_vault_disabled(),
+            }
+        }
         // Requirement 3 (`--static-dir`): every non-API `GET`/`HEAD` that
         // fell through every route above — `serve_static` applies its own
         // `/health`, `/v2/`, `/contracts/`, ... exclusion list so a typo'd
@@ -725,6 +745,7 @@ fn get_config(state: &AppState) -> Response {
         .as_ref()
         .map(|p| Value::String(p.signer_kind_label().to_string()))
         .unwrap_or(Value::Null);
+    let string_or_null = |s: &Option<String>| s.clone().map(Value::String).unwrap_or(Value::Null);
     Response::json(
         200,
         Value::obj(vec![
@@ -743,6 +764,10 @@ fn get_config(state: &AppState) -> Response {
             ("wallet_address", wallet_address),
             ("peer_address", peer_address),
             ("peer_kind", peer_kind),
+            // Worker W10-2 (hub self-funding): lets a browser auto-populate
+            // its own `hubPeerUrl`/`rpcUrl` with zero manual pasting.
+            ("hub_peer_url", string_or_null(&c.hub_peer_url)),
+            ("rpc_url", string_or_null(&c.rpc_url)),
             (
                 "capabilities",
                 Value::obj(vec![
@@ -1287,6 +1312,8 @@ mod tests {
             hub_custodian: None,
             consensus_app: None,
             wa_usdc: None,
+            hub_peer_url: None,
+            rpc_url: None,
         });
         let resp = handle(&mut state, &req("GET", "/config", ""));
         assert_eq!(resp.status, 200);
@@ -1298,6 +1325,34 @@ mod tests {
         assert!(resp.body.contains("\"live_executor\":false"), "body was: {}", resp.body);
         assert!(resp.body.contains("\"prover\":false"), "body was: {}", resp.body);
         assert!(resp.body.contains("\"relayer\":true"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"hub_peer_url\":null"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"rpc_url\":null"), "body was: {}", resp.body);
+    }
+
+    /// Worker W10-2 (hub self-funding): a browser's auto-configuration
+    /// relies on `GET /config` serializing BOTH `--hub-peer-url` and the
+    /// daemon's own `--evm-rpc-url` verbatim.
+    #[test]
+    fn get_config_serializes_hub_peer_url_and_rpc_url_when_configured() {
+        let mut state = AppState::open(scratch_db("get-config-hub-peer-url"), false).expect("open");
+        state.set_config_contracts(ConfigContracts {
+            chain_id: 31337,
+            hub_peer_url: Some("http://127.0.0.1:8081".to_string()),
+            rpc_url: Some("http://127.0.0.1:8545".to_string()),
+            ..ConfigContracts::default()
+        });
+        let resp = handle(&mut state, &req("GET", "/config", ""));
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.contains("\"hub_peer_url\":\"http://127.0.0.1:8081\""), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"rpc_url\":\"http://127.0.0.1:8545\""), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn hub_swap_get_channel_404s_when_hub_vault_is_disabled() {
+        let mut state = AppState::open(scratch_db("hub-swap-get-channel-disabled"), false).expect("open");
+        let resp = handle(&mut state, &req("GET", &format!("/hub/swap/channel/0x{:064x}", 1), ""));
+        assert_eq!(resp.status, 404, "body was: {}", resp.body);
+        assert!(resp.body.contains("hub_vault_disabled"), "body was: {}", resp.body);
     }
 
     #[test]

@@ -152,14 +152,36 @@ impl HubVaultClient {
         Ok(tx_hash)
     }
 
+    /// Signs and broadcasts `calldata` to `target` from `self`'s own gas
+    /// broadcaster identity (`broadcaster`) — NOT a FROST-signed
+    /// `HubCustodian.execute()` call, but a plain external-contract call
+    /// the Hub itself originates directly (e.g. ADR-0017 Option 2
+    /// self-funding's `ArmadaNitroAdjudicator.depositFromNote()`), then
+    /// polls for a real mined receipt via `wait_for_confirmation`. Fails
+    /// closed (`Err`, never `Ok`) on an on-chain revert or a poll timeout
+    /// — mirrors `execute_frost_step`'s own confirmation discipline minus
+    /// the FROST signing step.
+    pub fn broadcast_and_wait(
+        &self,
+        broadcaster: &LocalSigner,
+        target: Address,
+        calldata: &[u8],
+        gas_limit: u64,
+    ) -> Result<(B256, u64), String> {
+        let tx_hash = broadcaster.sign_and_send(&self.rpc, self.chain_id, target, calldata, gas_limit)?;
+        let block_number = self.wait_for_confirmation(tx_hash)?;
+        Ok((tx_hash, block_number))
+    }
+
     /// Bounded poll of `HubCustodianRpcClient::get_transaction_receipt_status`
     /// until mined — `Err` on a real on-chain revert (fail closed, I7) or on
     /// the poll exceeding `CONFIRMATION_TIMEOUT` before any receipt appears.
-    fn wait_for_confirmation(&self, tx_hash: B256) -> Result<(), String> {
+    /// `Ok` carries the real mined `blockNumber`.
+    fn wait_for_confirmation(&self, tx_hash: B256) -> Result<u64, String> {
         let deadline = Instant::now() + CONFIRMATION_TIMEOUT;
         loop {
             match self.rpc.get_transaction_receipt_status(tx_hash) {
-                Ok(Some(status)) if status.confirmed => return Ok(()),
+                Ok(Some(status)) if status.confirmed => return Ok(status.block_number),
                 Ok(Some(_)) => return Err(format!("HubCustodian execute() reverted on-chain: tx {tx_hash}")),
                 Ok(None) => {
                     if Instant::now() >= deadline {
@@ -530,6 +552,21 @@ mod tests {
             .shield_wausdc_from_custodian(&broadcaster(), &frost_group(), U256::from(42u64), vec![0xde, 0xad])
             .expect("shield plan executes");
         assert_eq!(tx_hashes.len(), 3);
+    }
+
+    #[test]
+    fn broadcast_and_wait_signs_directly_with_the_gas_broadcaster_and_returns_the_real_block_number() {
+        let wa_usdc = addr("0x2222222222222222222222222222222222222222");
+        let usdc = addr("0x1111111111111111111111111111111111111111");
+        let mock = spawn_mock_chain(wa_usdc, usdc, U256::ZERO, U256::ZERO);
+
+        let client = client_for(&mock, wa_usdc, usdc);
+        let adjudicator = addr("0x5555555555555555555555555555555555555555");
+        let (tx_hash, block_number) = client
+            .broadcast_and_wait(&broadcaster(), adjudicator, &[0xde, 0xad, 0xbe, 0xef], 3_000_000)
+            .expect("broadcast_and_wait succeeds");
+        assert_ne!(tx_hash, B256::ZERO);
+        assert_eq!(block_number, 1);
     }
 
 }
