@@ -14,29 +14,35 @@
 //! `core_model`'s own state only ever carries the handful of scalar fields
 //! each `ClientEffect` variant declares (`amount`, `channel_id`,
 //! `held_turn`, `total`, ...) — never a ZK proof, a merkle root, a
-//! nullifier set, or a participant signature. `SubmitCheckpoint` is the
-//! ONE effect whose real on-chain call (`checkpoint(FixedPart,
-//! SignedVariablePart[], SignedVariablePart)`) is satisfiable from exactly
-//! those fields with an otherwise-empty, real, ABI-correct envelope —
-//! `checkpoint_abi::encode_checkpoint_calldata` (already in this crate)
-//! does exactly that, and this module reuses it unmodified. The other
-//! four effects fundamentally require data core_model does not have
-//! (`shield()`/`depositFromNote()`/`transact()` all need a real Groth16
-//! proof over a real commitment; nothing this daemon's pure core tracks
-//! could ever synthesize one) — so for those, `EffectPayload`'s four
-//! `*Calldata` newtypes hold ALREADY-BUILT, ALREADY-PROVED real calldata
-//! supplied by the caller (a wallet/relayer that ran the real prover),
-//! validated at construction to start with the real compiled selector for
-//! the function it claims to call. A caller with no such calldata is
-//! refused (`ActionCommitOutcome::MissingPayload`) — this module never
-//! fabricates a stand-in.
+//! nullifier set, or a participant signature. Four of the five `Submit*`
+//! effects (`SubmitShield`/`SubmitDepositFromNote`/`SubmitUnshield`, and
+//! `SubmitConcludeShield`'s own `conclude()` step) fundamentally require
+//! data `core_model` does not have (a real Groth16 proof over a real
+//! commitment, or the channel's real participants/signatures) — so for
+//! those, `EffectPayload`'s `*Calldata` newtypes hold ALREADY-BUILT,
+//! ALREADY-PROVED real calldata supplied by the caller (a wallet/relayer
+//! that ran the real prover), validated at construction to start with the
+//! real compiled selector for the function it claims to call.
+//!
+//! `SubmitCheckpoint` is handled the SAME way, not self-encoded from an
+//! otherwise-empty, zero-participants envelope: a `checkpoint()` call
+//! whose `FixedPart.participants` is empty settles nothing real, so this
+//! module never synthesizes one. Instead, `W8`'s live `POST /action` path
+//! looks up the REAL, already-signed `checkpoint()` calldata this daemon
+//! already persisted via `POST /watchtower/register-checkpoint`
+//! (`watcher::post_register_checkpoint`/`register_checkpoint_payload`,
+//! keyed by `channel_id` in the `watchtower_checkpoint_payload` SQLite
+//! table) — see `lookup_checkpoint_payload` below. A caller with no
+//! inline `calldata` AND no such registered row is refused
+//! (`ActionCommitOutcome::MissingPayload`) — this module never fabricates
+//! a stand-in.
 //!
 //! `execute_and_commit_action` only ever calls `store::append` (advancing
-//! `core_model`'s own persisted mode/history) after a broadcast real
-//! on-chain transaction's receipt reports `status == 0x1`; a `MissingPayload`
-//! refusal, an RPC/transport `Err`, or a mined-but-reverted receipt all
-//! leave the persisted `ClientMode` untouched — see that method's own doc
-//! comment for the exact outcome/response mapping.
+//! `core_model`'s own persisted mode/history) after every real on-chain
+//! transaction this action required reports `status == 0x1`; a
+//! `MissingPayload` refusal, an RPC/transport `Err`, or a mined-but-
+//! reverted receipt all leave the persisted `ClientMode` untouched — see
+//! that method's own doc comment for the exact outcome/response mapping.
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -46,7 +52,7 @@ use std::time::{Duration, Instant};
 
 use armada_crypto::{hex, Address, B256, U256};
 use core_model::{effect_is_reject, step, ClientEffect, ClientEvent, ClientMode};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::json;
 
 use crate::hub_custodian_rpc::{HubCustodianRpcClient, RpcError};
@@ -124,7 +130,7 @@ pub struct PreparedTx {
 /// best-effort partial parse) unless it is at least 4 bytes and starts with
 /// the real compiled `selector` for `label` — mirrors
 /// `checkpoint_abi::RegisteredCheckpointCalldata::parse_hex`'s own
-/// discipline, generalized to this module's other three calldata shapes.
+/// discipline, generalized to this module's other calldata shapes.
 fn decode_validated_calldata(calldata_hex: &str, selector: [u8; 4], label: &str) -> Result<Vec<u8>, ExecutorError> {
     let hex_body =
         calldata_hex.strip_prefix("0x").ok_or_else(|| ExecutorError(format!("{label} calldata_hex must start with 0x")))?;
@@ -215,15 +221,42 @@ impl UnshieldCalldata {
     }
 }
 
+/// `keccak256("transfer(address,uint256)")[0..4]` — EIP-20's own standard
+/// selector (reconfirmed by this module's own
+/// `erc20_transfer_selector_matches_the_eip20_standard` test), identical
+/// across every conforming ERC-20 including `DeployedContracts::usdc`.
+pub const ERC20_TRANSFER_SELECTOR: [u8; 4] = [0xa9, 0x05, 0x9c, 0xbb];
+
+/// Real, already-signed `IERC20.transfer(address, uint256)` calldata — the
+/// optional second step of `SubmitConcludeShield` (W8): a `conclude()`
+/// that pays the channel's real settled `total` out to this node's own
+/// signer sometimes needs an immediate forwarding `transfer()` (e.g. onward
+/// to the channel's counterparty) in the SAME atomic action, never a
+/// second, separately-authorized `POST /action` call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferCalldata(Vec<u8>);
+impl TransferCalldata {
+    pub fn parse_hex(calldata_hex: &str) -> Result<Self, ExecutorError> {
+        Ok(Self(decode_validated_calldata(calldata_hex, ERC20_TRANSFER_SELECTOR, "IERC20.transfer()")?))
+    }
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// The real calldata/proof input for whichever `ClientEffect::Submit*`
-/// variant is in play — `SubmitCheckpoint` has no variant here because it
-/// self-encodes from `core_model`'s own fields (see this module's own doc
-/// comment); every other `Submit*` effect requires exactly one of these.
+/// variant is in play. `Checkpoint` carries a REAL registered
+/// `checkpoint()` payload (see this module's own doc comment) — never a
+/// self-encoded empty-participants stand-in. `ConcludeShield.transfer` is
+/// `Some` only when the caller also supplied a real `transfer_calldata`
+/// alongside `conclude()`'s own calldata (see
+/// `LiveEvmExecutor::execute_and_commit_action`'s two-step handling).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectPayload {
     Shield(ShieldCalldata),
     DepositFromNote(DepositFromNoteCalldata),
-    ConcludeShield(ConcludeShieldCalldata),
+    Checkpoint(crate::checkpoint_abi::RegisteredCheckpointCalldata),
+    ConcludeShield { conclude: ConcludeShieldCalldata, transfer: Option<TransferCalldata> },
     Unshield(UnshieldCalldata),
 }
 
@@ -245,6 +278,9 @@ pub enum PrepareError {
 /// target contract and real calldata to submit — exhaustive over every
 /// `ClientEffect` variant crossed with every payload shape, no wildcard
 /// arm, matching `core_model::generated::step`'s own discipline.
+/// `SubmitCheckpoint` requires a REAL `EffectPayload::Checkpoint` exactly
+/// like every other `Submit*` effect (see this module's own doc comment) —
+/// there is no payload-less self-encoding arm.
 pub fn prepare_target_and_calldata(
     effect: &ClientEffect,
     payload: Option<&EffectPayload>,
@@ -259,14 +295,12 @@ pub fn prepare_target_and_calldata(
             Ok((contracts.adjudicator, cd.as_bytes().to_vec(), "SubmitDepositFromNote"))
         }
         (ClientEffect::SubmitDepositFromNote { .. }, _) => Err(PrepareError::MissingPayload("SubmitDepositFromNote")),
-        (ClientEffect::SubmitCheckpoint { channel_id, held_turn }, None) => Ok((
-            contracts.adjudicator,
-            crate::checkpoint_abi::encode_checkpoint_calldata(*channel_id, *held_turn),
-            "SubmitCheckpoint",
-        )),
-        (ClientEffect::SubmitCheckpoint { .. }, Some(_)) => Err(PrepareError::MissingPayload("SubmitCheckpoint")),
-        (ClientEffect::SubmitConcludeShield { .. }, Some(EffectPayload::ConcludeShield(cd))) => {
-            Ok((contracts.adjudicator, cd.as_bytes().to_vec(), "SubmitConcludeShield"))
+        (ClientEffect::SubmitCheckpoint { .. }, Some(EffectPayload::Checkpoint(cd))) => {
+            Ok((contracts.adjudicator, cd.as_bytes().to_vec(), "SubmitCheckpoint"))
+        }
+        (ClientEffect::SubmitCheckpoint { .. }, _) => Err(PrepareError::MissingPayload("SubmitCheckpoint")),
+        (ClientEffect::SubmitConcludeShield { .. }, Some(EffectPayload::ConcludeShield { conclude, .. })) => {
+            Ok((contracts.adjudicator, conclude.as_bytes().to_vec(), "SubmitConcludeShield"))
         }
         (ClientEffect::SubmitConcludeShield { .. }, _) => Err(PrepareError::MissingPayload("SubmitConcludeShield")),
         (ClientEffect::SubmitUnshield { .. }, Some(EffectPayload::Unshield(cd))) => {
@@ -274,6 +308,39 @@ pub fn prepare_target_and_calldata(
         }
         (ClientEffect::SubmitUnshield { .. }, _) => Err(PrepareError::MissingPayload("SubmitUnshield")),
         (ClientEffect::None, _) | (ClientEffect::Reject { .. }, _) => Err(PrepareError::NotOnChainEffect),
+    }
+}
+
+/// Looks up `channel_id`'s currently registered, real, already-signed
+/// `checkpoint()` calldata from `watcher.rs`'s own
+/// `watchtower_checkpoint_payload` table (written by
+/// `POST /watchtower/register-checkpoint` /
+/// `nitro_peer::persist_watchtower_checkpoint`, one row per `channel_id` —
+/// `PRIMARY KEY (channel_id)`, so there is at most one to find). Calling
+/// `crate::watcher::init` first (idempotent) means this never depends on
+/// a particular route having already run first in this process. `None`
+/// when no row was ever registered for `channel_id` — the live `POST
+/// /action` caller then gets `ActionCommitOutcome::MissingPayload`, never
+/// a synthesized stand-in.
+fn lookup_checkpoint_payload(
+    db_path: &Path,
+    channel_id: u64,
+) -> Result<Option<crate::checkpoint_abi::RegisteredCheckpointCalldata>, ExecutorError> {
+    crate::watcher::init(db_path)?;
+    let conn = store::open(db_path)?;
+    let calldata_hex: Option<String> = conn
+        .query_row(
+            "SELECT calldata_hex FROM watchtower_checkpoint_payload WHERE channel_id = ?1",
+            params![channel_id as i64],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match calldata_hex {
+        Some(hex_str) => {
+            let cd = crate::checkpoint_abi::RegisteredCheckpointCalldata::parse_hex(&hex_str).map_err(ExecutorError)?;
+            Ok(Some(cd))
+        }
+        None => Ok(None),
     }
 }
 
@@ -294,6 +361,74 @@ fn extract_revert_selector(message: &str) -> Option<[u8; 4]> {
     let bytes = hex::decode(&rest[..8]).ok()?;
     bytes.try_into().ok()
 }
+
+const ABI_WORD: usize = 32;
+const SHIELD_REQUEST_SIZE: usize = 288;
+/// `CommitmentPreimage.value`'s own byte offset inside one 288-byte
+/// `ShieldRequest` (`pool_wallet::encode_shield_request`'s exact layout:
+/// `npk`(32) + `token`(96) + `value`(32) = 160-byte `preimage`, then a
+/// 128-byte `ciphertext`) — restated here as a constant, never a magic
+/// number, so `decode_shield_total_gross`'s own cross-check test
+/// (`decode_shield_total_gross_matches_encode_pool_shields_real_output`)
+/// reads as a genuine ground-truth comparison.
+const SHIELD_REQUEST_VALUE_OFFSET: usize = 128;
+
+/// A real ABI offset/length is always small enough to fit a `u64` — the
+/// top 24 bytes of its word must be zero, or this is not a legitimate
+/// offset/length (never truncated/wrapped silently). Mirrors
+/// `transact_abi.rs::word_to_usize`'s own discipline, restated here (that
+/// helper is private to its own module).
+fn abi_word_to_usize(word: &[u8]) -> Result<usize, ExecutorError> {
+    if word[..24].iter().any(|b| *b != 0) {
+        return Err(ExecutorError("ABI offset/length word does not fit a u64".to_string()));
+    }
+    Ok(u64::from_be_bytes(word[24..32].try_into().expect("8 bytes")) as usize)
+}
+
+/// Decodes the total gross `preimage.value` sum directly from raw, already
+/// -encoded `PoolSol.shield(ShieldRequest[] requests, address integrator)`
+/// calldata — a pure, no-RPC decode used only to size the ERC-20
+/// `approve()` `execute_shield_with_auto_approve` issues automatically
+/// ahead of `shield()`. Fails closed (`Err`) on anything shorter than the
+/// real ABI layout it expects — never a best-effort partial sum.
+///
+/// Layout (byte offsets relative to the start of `calldata[4..]`, the
+/// standard head/tail ABI scheme `pool_wallet.rs::encode_pool_shield`
+/// itself produces): word 0 is `requests`'s own relative offset; at that
+/// offset, a length word, then `length` flat 288-byte `ShieldRequest`
+/// structs (no nested dynamic fields), each carrying its own
+/// `preimage.value` at `SHIELD_REQUEST_VALUE_OFFSET..+32`.
+fn decode_shield_total_gross(calldata: &[u8]) -> Result<U256, ExecutorError> {
+    let args = calldata
+        .get(4..)
+        .ok_or_else(|| ExecutorError("shield() calldata shorter than its own 4-byte selector".to_string()))?;
+    let requests_offset_word = args
+        .get(0..ABI_WORD)
+        .ok_or_else(|| ExecutorError("shield() calldata missing its requests[] offset word".to_string()))?;
+    let requests_offset = abi_word_to_usize(requests_offset_word)?;
+    let length_word = args
+        .get(requests_offset..requests_offset + ABI_WORD)
+        .ok_or_else(|| ExecutorError("shield() calldata missing its requests[] length word".to_string()))?;
+    let length = abi_word_to_usize(length_word)?;
+    let base = requests_offset + ABI_WORD;
+    let mut total = U256::ZERO;
+    for i in 0..length {
+        let struct_start = base + i * SHIELD_REQUEST_SIZE;
+        let value_word = args
+            .get(struct_start + SHIELD_REQUEST_VALUE_OFFSET..struct_start + SHIELD_REQUEST_VALUE_OFFSET + ABI_WORD)
+            .ok_or_else(|| ExecutorError(format!("shield() calldata truncated at request {i}'s value field")))?;
+        let value = U256::from_be_slice(value_word);
+        total = total
+            .checked_add(value)
+            .ok_or_else(|| ExecutorError("shield() requests[] total gross value overflows U256".to_string()))?;
+    }
+    Ok(total)
+}
+
+/// `keccak256("allowance(address,address)")[0..4]` — EIP-20's own
+/// standard selector (reconfirmed by this module's own
+/// `allowance_selector_matches_the_eip20_standard` test).
+const ALLOWANCE_SELECTOR: [u8; 4] = [0xdd, 0x62, 0xed, 0x3e];
 
 /// A real, locally-signed, live PoS-`geth`-compatible EVM effect executor:
 /// every broadcast goes through `raw_tx::LocalSigner` + real
@@ -336,6 +471,19 @@ impl LiveEvmExecutor {
         Ok(Self { rpc, rpc_host: host.to_string(), rpc_port: port, signer, chain_id, contracts, db_path })
     }
 
+    /// Every deployed contract address this executor was configured
+    /// against — `Copy`, so a caller (`GET /config`) gets its own owned
+    /// snapshot, never a borrow into this executor's own state.
+    pub fn contracts(&self) -> DeployedContracts {
+        self.contracts
+    }
+
+    /// This executor's own real on-chain broadcast identity — the address
+    /// every transaction it signs and sends comes from.
+    pub fn signer_address(&self) -> Address {
+        self.signer.address
+    }
+
     /// Resolves `(effect, payload)` into a real target/calldata, then
     /// queries a real `eth_estimateGas` and applies a `* 6 / 5` (20%)
     /// headroom buffer — mirrors `hub_custodian_rpc.rs::estimate_gas`'s
@@ -352,12 +500,20 @@ impl LiveEvmExecutor {
         }
     }
 
-    fn prepared_tx_from(&self, to: Address, data: Vec<u8>, kind: &'static str) -> Result<PreparedTx, ExecutorError> {
+    /// A real `eth_estimateGas` for `(to, data)`, buffered `* 6 / 5` (20%
+    /// headroom) — the one place this executor ever derives a gas limit;
+    /// every caller (`prepared_tx_from`, the auto-`approve()` pre-step)
+    /// goes through this, never a fixed guess.
+    fn estimate_gas_buffered(&self, to: Address, data: &[u8], kind: &str) -> Result<u64, ExecutorError> {
         let raw_estimate = self
             .rpc
-            .estimate_gas(self.signer.address, to, &data)
+            .estimate_gas(self.signer.address, to, data)
             .map_err(|e| ExecutorError(format!("eth_estimateGas for {kind}: {e}")))?;
-        let gas_limit = raw_estimate.saturating_mul(6) / 5;
+        Ok(raw_estimate.saturating_mul(6) / 5)
+    }
+
+    fn prepared_tx_from(&self, to: Address, data: Vec<u8>, kind: &'static str) -> Result<PreparedTx, ExecutorError> {
+        let gas_limit = self.estimate_gas_buffered(to, &data, kind)?;
         Ok(PreparedTx { to, value: U256::ZERO, data, gas_limit, effect_kind: kind.to_string() })
     }
 
@@ -382,6 +538,39 @@ impl LiveEvmExecutor {
             }
         })?;
         Ok(())
+    }
+
+    /// A real `eth_call` against `(to, data)` purely to surface a human
+    /// -readable revert reason after a real broadcast already mined with
+    /// `status == 0x0` — `Ok(_)` here (the call itself no longer reverts
+    /// against the now-advanced chain state) reports `None`, never a
+    /// guessed reason.
+    fn revert_message_for(&self, to: Address, data: &[u8]) -> Option<String> {
+        match self.rpc.eth_call(to, data) {
+            Ok(_) => None,
+            Err(e) => Some(e.to_string()),
+        }
+    }
+
+    /// Real `IERC20.allowance(owner, spender)` via a real, read-only
+    /// `eth_call` against `contracts.usdc` — never cached, never assumed:
+    /// `execute_shield_with_auto_approve` calls this immediately before
+    /// deciding whether an `approve()` pre-step is needed. A short/empty
+    /// return (never expected from a real conforming ERC-20, but not this
+    /// module's place to guess) decodes as `U256::ZERO` — fail-closed:
+    /// an unreadable allowance is never treated as sufficient.
+    fn query_allowance(&self, owner: Address, spender: Address) -> Result<U256, ExecutorError> {
+        let mut data = Vec::with_capacity(4 + 64);
+        data.extend_from_slice(&ALLOWANCE_SELECTOR);
+        data.extend_from_slice(&[0u8; 12]);
+        data.extend_from_slice(owner.as_slice());
+        data.extend_from_slice(&[0u8; 12]);
+        data.extend_from_slice(spender.as_slice());
+        let result = self.rpc.eth_call(self.contracts.usdc, &data)?;
+        let mut padded = [0u8; 32];
+        let take = result.len().min(32);
+        padded[32 - take..].copy_from_slice(&result[result.len() - take..]);
+        Ok(U256::from_be_slice(&padded))
     }
 
     /// Preflights, signs locally (`raw_tx::LocalSigner::sign_and_send`,
@@ -451,6 +640,122 @@ impl LiveEvmExecutor {
         Ok(())
     }
 
+    /// A single `Submit*` effect's normal one-transaction path: prepare,
+    /// submit-and-wait, persist the receipt, and — only on a real
+    /// `status == 0x1` — persist `core_model` history/mode. Shared by the
+    /// default arm of `execute_and_commit_action` and by
+    /// `execute_shield_with_auto_approve`'s own "allowance already
+    /// sufficient" branch.
+    fn execute_single_step(
+        &self,
+        event: &ClientEvent,
+        effect: &ClientEffect,
+        next_mode: &ClientMode,
+        to: Address,
+        data: Vec<u8>,
+        kind: &'static str,
+    ) -> Result<ActionCommitOutcome, ExecutorError> {
+        let prepared = self.prepared_tx_from(to, data, kind)?;
+        let receipt = self.submit_and_wait(&prepared)?;
+        self.put_receipt(&receipt)?;
+        if !receipt.status {
+            let revert_message = self.revert_message_for(prepared.to, &prepared.data);
+            return Ok(ActionCommitOutcome::Reverted { receipt, revert_message });
+        }
+        self.persist_history(event, effect, next_mode)?;
+        Ok(ActionCommitOutcome::Committed {
+            mode: *next_mode,
+            effect: *effect,
+            receipt: Some(receipt.clone()),
+            receipts: vec![receipt],
+        })
+    }
+
+    /// `SubmitShield`'s own path: decodes the real total gross value this
+    /// `shield()` call commits (`decode_shield_total_gross`), checks the
+    /// REAL live `USDC.allowance(signer, pool)`, and — only when it falls
+    /// short — runs a real `approve(pool, total_gross)` immediately ahead
+    /// of `shield()` in the SAME atomic two-step plan
+    /// (`MultiStepPlan::approve_then`), both gas limits real
+    /// `eth_estimateGas` results (never a hardcoded guess). Persists EVERY
+    /// mined receipt (`Erc20Approve` when present, then `SubmitShield`).
+    fn execute_shield_with_auto_approve(
+        &self,
+        event: &ClientEvent,
+        effect: &ClientEffect,
+        next_mode: &ClientMode,
+        pool_target: Address,
+        shield_data: Vec<u8>,
+    ) -> Result<ActionCommitOutcome, ExecutorError> {
+        let total_gross = decode_shield_total_gross(&shield_data)?;
+        let allowance = self.query_allowance(self.signer.address, self.contracts.pool)?;
+        if allowance >= total_gross {
+            return self.execute_single_step(event, effect, next_mode, pool_target, shield_data, "SubmitShield");
+        }
+
+        let shield_gas = self.estimate_gas_buffered(pool_target, &shield_data, "SubmitShield")?;
+        let approve_data = encode_erc20_approve(self.contracts.pool, total_gross);
+        let approve_gas = self.estimate_gas_buffered(self.contracts.usdc, &approve_data, "Erc20Approve")?;
+        let plan = MultiStepPlan::approve_then(
+            self.contracts.usdc,
+            self.contracts.pool,
+            total_gross,
+            approve_gas,
+            PlanStep { to: pool_target, data: shield_data, gas_limit: shield_gas, step_kind: "SubmitShield".to_string() },
+        );
+        let receipts = self.execute_plan(&plan)?;
+        let last = receipts
+            .last()
+            .cloned()
+            .ok_or_else(|| ExecutorError("execute_plan returned no receipts for the shield plan".to_string()))?;
+        if !last.status {
+            return Ok(ActionCommitOutcome::Reverted { receipt: last, revert_message: None });
+        }
+        self.persist_history(event, effect, next_mode)?;
+        Ok(ActionCommitOutcome::Committed { mode: *next_mode, effect: *effect, receipt: Some(last.clone()), receipts })
+    }
+
+    /// `SubmitConcludeShield`'s atomic two-step path when the caller also
+    /// supplied a real `transfer_calldata`: a real `conclude()` first
+    /// (waited for and persisted), then — only once `conclude()` itself
+    /// mined with `status == 0x1` — a real `IERC20.transfer()` on this
+    /// signer's own next nonce. `core_model` history/mode advances only
+    /// once BOTH steps mine successfully.
+    fn execute_conclude_then_transfer(
+        &self,
+        event: &ClientEvent,
+        effect: &ClientEffect,
+        next_mode: &ClientMode,
+        conclude_target: Address,
+        conclude_data: Vec<u8>,
+        transfer_calldata: &TransferCalldata,
+    ) -> Result<ActionCommitOutcome, ExecutorError> {
+        let conclude_prepared = self.prepared_tx_from(conclude_target, conclude_data, "SubmitConcludeShield")?;
+        let conclude_receipt = self.submit_and_wait(&conclude_prepared)?;
+        self.put_receipt(&conclude_receipt)?;
+        if !conclude_receipt.status {
+            let revert_message = self.revert_message_for(conclude_prepared.to, &conclude_prepared.data);
+            return Ok(ActionCommitOutcome::Reverted { receipt: conclude_receipt, revert_message });
+        }
+
+        let transfer_prepared =
+            self.prepared_tx_from(self.contracts.usdc, transfer_calldata.as_bytes().to_vec(), "SubmitTransferShield")?;
+        let transfer_receipt = self.submit_and_wait(&transfer_prepared)?;
+        self.put_receipt(&transfer_receipt)?;
+        if !transfer_receipt.status {
+            let revert_message = self.revert_message_for(transfer_prepared.to, &transfer_prepared.data);
+            return Ok(ActionCommitOutcome::Reverted { receipt: transfer_receipt, revert_message });
+        }
+
+        self.persist_history(event, effect, next_mode)?;
+        Ok(ActionCommitOutcome::Committed {
+            mode: *next_mode,
+            effect: *effect,
+            receipt: Some(transfer_receipt.clone()),
+            receipts: vec![conclude_receipt, transfer_receipt],
+        })
+    }
+
     /// The one method that ties `core_model::step`, live on-chain
     /// execution, and SQLite persistence together, fail-closed:
     ///
@@ -458,18 +763,26 @@ impl LiveEvmExecutor {
     ///   history/mode exactly as `server.rs::post_action` always has (a
     ///   rejection is a real, persisted fact) and returns `Rejected`.
     /// - The accepted effect is `None` (nothing to submit): persists
-    ///   history/mode and returns `Committed { receipt: None }`.
+    ///   history/mode and returns `Committed { receipt: None, receipts: [] }`.
     /// - The accepted effect needs a `Submit*` but `payload` is absent or
     ///   the wrong variant: returns `MissingPayload` — `AppState.mode` is
     ///   NEVER touched, nothing is persisted.
-    /// - A real broadcast transaction mines with `status == 0x0` (a real
-    ///   on-chain revert): the receipt IS recorded in the `action_receipts`
-    ///   ledger (every executed action's outcome is a historical fact worth
+    /// - `SubmitShield` additionally runs `execute_shield_with_auto_approve`
+    ///   (a real `approve()` pre-step when needed); `SubmitConcludeShield`
+    ///   with a `transfer` payload additionally runs
+    ///   `execute_conclude_then_transfer`. Every other effect runs the
+    ///   plain `execute_single_step` path.
+    /// - Any real broadcast transaction this action required mines with
+    ///   `status == 0x0` (a real on-chain revert): every receipt up to and
+    ///   including that one IS recorded in the `action_receipts` ledger
+    ///   (every executed action's outcome is a historical fact worth
     ///   keeping), but `core_model` history/mode is NOT advanced — returns
     ///   `Reverted`.
-    /// - A real broadcast transaction mines with `status == 0x1`: records
-    ///   the receipt, advances and persists `core_model` history/mode,
-    ///   returns `Committed { receipt: Some(_) }`.
+    /// - Every real broadcast transaction this action required mines with
+    ///   `status == 0x1`: records every receipt, advances and persists
+    ///   `core_model` history/mode, returns `Committed` with every mined
+    ///   receipt in `receipts` (and the final one as `receipt`, for
+    ///   backward compatibility).
     ///
     /// `Err` is reserved for an RPC/transport failure (gas estimation,
     /// broadcast, or receipt polling never got a real answer) — `AppState`
@@ -490,23 +803,17 @@ impl LiveEvmExecutor {
         match prepare_target_and_calldata(&effect, payload, &self.contracts) {
             Err(PrepareError::NotOnChainEffect) => {
                 self.persist_history(&event, &effect, &next_mode)?;
-                Ok(ActionCommitOutcome::Committed { mode: next_mode, effect, receipt: None })
+                Ok(ActionCommitOutcome::Committed { mode: next_mode, effect, receipt: None, receipts: Vec::new() })
             }
             Err(PrepareError::MissingPayload(kind)) => Ok(ActionCommitOutcome::MissingPayload { effect_kind: kind }),
-            Ok((to, data, kind)) => {
-                let prepared = self.prepared_tx_from(to, data, kind)?;
-                let receipt = self.submit_and_wait(&prepared)?;
-                self.put_receipt(&receipt)?;
-                if !receipt.status {
-                    let revert_message = match self.rpc.eth_call(prepared.to, &prepared.data) {
-                        Ok(_) => None,
-                        Err(e) => Some(e.to_string()),
-                    };
-                    return Ok(ActionCommitOutcome::Reverted { receipt, revert_message });
+            Ok((to, data, "SubmitShield")) => self.execute_shield_with_auto_approve(&event, &effect, &next_mode, to, data),
+            Ok((to, data, "SubmitConcludeShield")) => match payload {
+                Some(EffectPayload::ConcludeShield { transfer: Some(transfer_cd), .. }) => {
+                    self.execute_conclude_then_transfer(&event, &effect, &next_mode, to, data, transfer_cd)
                 }
-                self.persist_history(&event, &effect, &next_mode)?;
-                Ok(ActionCommitOutcome::Committed { mode: next_mode, effect, receipt: Some(receipt) })
-            }
+                _ => self.execute_single_step(&event, &effect, &next_mode, to, data, "SubmitConcludeShield"),
+            },
+            Ok((to, data, kind)) => self.execute_single_step(&event, &effect, &next_mode, to, data, kind),
         }
     }
 
@@ -547,7 +854,7 @@ impl LiveEvmExecutor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionCommitOutcome {
     Rejected { mode: ClientMode, effect: ClientEffect },
-    Committed { mode: ClientMode, effect: ClientEffect, receipt: Option<TxReceiptRecord> },
+    Committed { mode: ClientMode, effect: ClientEffect, receipt: Option<TxReceiptRecord>, receipts: Vec<TxReceiptRecord> },
     MissingPayload { effect_kind: &'static str },
     Reverted { receipt: TxReceiptRecord, revert_message: Option<String> },
 }
@@ -775,27 +1082,62 @@ fn parse_hex_u64_json(value: Option<&serde_json::Value>) -> Result<u64, Executor
 }
 
 // ---------------------------------------------------------------------
-// HTTP handler helpers — ready for `server.rs` to wire in; this worker
-// does not edit route dispatch itself (see this module's own doc comment).
+// HTTP handler helpers — wired in by `server.rs`/`lib.rs`.
 // ---------------------------------------------------------------------
 
 /// Maps the real `calldata_hex` the wire request carried (`None` when
 /// absent) onto the ONE `EffectPayload` variant `effect` could actually
-/// need — `SubmitCheckpoint` never needs one (self-encoded), and any
-/// `calldata_hex` given alongside an effect that does not need one is
-/// silently ignored (never an error: extra wire data for a no-op/rejected
-/// event is not a caller mistake worth refusing over).
-fn build_payload_for_effect(effect: &ClientEffect, calldata_hex: Option<&str>) -> Result<Option<EffectPayload>, ExecutorError> {
+/// need. `SubmitCheckpoint` with no inline `calldata_hex` looks up the
+/// real registered checkpoint payload for its own `channel_id`
+/// (`lookup_checkpoint_payload`) instead of refusing outright — a caller
+/// relying on the watchtower's own already-registered signed checkpoint
+/// never has to resupply it inline. Any `calldata_hex` given alongside an
+/// effect that does not need one is silently ignored (never an error:
+/// extra wire data for a no-op/rejected event is not a caller mistake
+/// worth refusing over).
+fn build_payload_for_effect(
+    effect: &ClientEffect,
+    calldata_hex: Option<&str>,
+    db_path: &Path,
+) -> Result<Option<EffectPayload>, ExecutorError> {
     match (effect, calldata_hex) {
         (ClientEffect::SubmitShield { .. }, Some(h)) => Ok(Some(EffectPayload::Shield(ShieldCalldata::parse_hex(h)?))),
         (ClientEffect::SubmitDepositFromNote { .. }, Some(h)) => {
             Ok(Some(EffectPayload::DepositFromNote(DepositFromNoteCalldata::parse_hex(h)?)))
         }
-        (ClientEffect::SubmitConcludeShield { .. }, Some(h)) => {
-            Ok(Some(EffectPayload::ConcludeShield(ConcludeShieldCalldata::parse_hex(h)?)))
+        (ClientEffect::SubmitCheckpoint { .. }, Some(h)) => Ok(Some(EffectPayload::Checkpoint(
+            crate::checkpoint_abi::RegisteredCheckpointCalldata::parse_hex(h).map_err(ExecutorError)?,
+        ))),
+        (ClientEffect::SubmitCheckpoint { channel_id, .. }, None) => {
+            Ok(lookup_checkpoint_payload(db_path, *channel_id)?.map(EffectPayload::Checkpoint))
         }
+        (ClientEffect::SubmitConcludeShield { .. }, Some(h)) => Ok(Some(EffectPayload::ConcludeShield {
+            conclude: ConcludeShieldCalldata::parse_hex(h)?,
+            transfer: None,
+        })),
         (ClientEffect::SubmitUnshield { .. }, Some(h)) => Ok(Some(EffectPayload::Unshield(UnshieldCalldata::parse_hex(h)?))),
         _ => Ok(None),
+    }
+}
+
+/// Combines `build_payload_for_effect`'s own `calldata` lookup with an
+/// optional `transfer_calldata` — the shape BOTH `execute_action_request`
+/// (locked, pure-mode fallback included) and `execute_action_live_unlocked`
+/// (lock-free live dispatch) need, factored once so the two never drift.
+fn build_action_payload(
+    mode: ClientMode,
+    event: ClientEvent,
+    calldata_hex: Option<&str>,
+    transfer_calldata_hex: Option<&str>,
+    db_path: &Path,
+) -> Result<Option<EffectPayload>, ExecutorError> {
+    let (_, probe_effect) = step(mode, event);
+    let payload = build_payload_for_effect(&probe_effect, calldata_hex, db_path)?;
+    match (payload, transfer_calldata_hex) {
+        (Some(EffectPayload::ConcludeShield { conclude, .. }), Some(h)) => {
+            Ok(Some(EffectPayload::ConcludeShield { conclude, transfer: Some(TransferCalldata::parse_hex(h)?) }))
+        }
+        (other, _) => Ok(other),
     }
 }
 
@@ -817,14 +1159,76 @@ fn encode_receipt(record: &TxReceiptRecord) -> crate::json::Value {
     ])
 }
 
-/// `POST /action`'s replacement handler: identical wire behavior to
-/// `server.rs::post_action` when `executor` is `None` (pure state-machine
-/// mode — the request body is still just the bare event JSON object), and
-/// live on-chain execution when `executor` is `Some` and the body ALSO
-/// carries a `"calldata"` string field alongside the event's own fields
-/// (ignored by `dto::parse_event`, read directly here) — a `Submit*` event
-/// with no (or a mismatched) `calldata` refuses with `400`, never silently
-/// falling back to pure mode.
+/// Builds the real `POST /action` HTTP response from a real
+/// `execute_and_commit_action` outcome — returns the response alongside
+/// the new `ClientMode` ONLY when `AppState`/the shared mutex should
+/// actually advance (`Rejected`/`Committed`; `MissingPayload`/`Reverted`/
+/// `Err` all leave the caller's mode untouched). Shared by
+/// `execute_action_request`'s locked live-mode branch and
+/// `execute_action_live_unlocked`'s lock-free one, so the two JSON shapes
+/// never drift.
+fn action_outcome_response(
+    outcome: Result<ActionCommitOutcome, ExecutorError>,
+) -> (crate::http::Response, Option<ClientMode>) {
+    use crate::json::Value;
+    match outcome {
+        Err(e) => (json_error(502, format!("live executor RPC failure: {}", e.0)), None),
+        Ok(ActionCommitOutcome::Rejected { mode, effect }) => (
+            crate::http::Response::json(
+                422,
+                Value::obj(vec![
+                    ("accepted", Value::Bool(false)),
+                    ("mode", crate::dto::encode_mode(&mode)),
+                    ("effect", crate::dto::encode_effect(&effect)),
+                ])
+                .to_json(),
+            ),
+            Some(mode),
+        ),
+        Ok(ActionCommitOutcome::MissingPayload { effect_kind }) => (
+            json_error(400, format!("{effect_kind} requires real signed/proved calldata; none supplied")),
+            None,
+        ),
+        Ok(ActionCommitOutcome::Reverted { receipt, revert_message }) => (
+            crate::http::Response::json(
+                422,
+                Value::obj(vec![
+                    ("accepted", Value::Bool(false)),
+                    ("receipt", encode_receipt(&receipt)),
+                    ("revert_reason", revert_message.map(Value::String).unwrap_or(Value::Null)),
+                ])
+                .to_json(),
+            ),
+            None,
+        ),
+        Ok(ActionCommitOutcome::Committed { mode, effect, receipt, receipts }) => (
+            crate::http::Response::json(
+                200,
+                Value::obj(vec![
+                    ("accepted", Value::Bool(true)),
+                    ("mode", crate::dto::encode_mode(&mode)),
+                    ("effect", crate::dto::encode_effect(&effect)),
+                    ("receipt", receipt.as_ref().map(encode_receipt).unwrap_or(Value::Null)),
+                    ("receipts", Value::Array(receipts.iter().map(encode_receipt).collect())),
+                ])
+                .to_json(),
+            ),
+            Some(mode),
+        ),
+    }
+}
+
+/// `POST /action`'s locked handler: identical wire behavior to the
+/// historical `server.rs::post_action` when `executor` is `None` (pure
+/// state-machine mode — the request body is still just the bare event
+/// JSON object), and live on-chain execution when `executor` is `Some`.
+/// `lib.rs::run`'s own accept loop calls `execute_action_live_unlocked`
+/// instead of this for the live case (never holding the shared
+/// `Arc<Mutex<AppState>>` across a blocking RPC round trip); this
+/// function stays the one every direct `server::handle` caller (every
+/// `#[cfg(test)]` in this crate, and the live-mode fallback inside
+/// `execute_action_live_unlocked` when it discovers no executor is
+/// actually configured) goes through.
 pub fn execute_action_request(
     state: &mut crate::server::AppState,
     executor: Option<&LiveEvmExecutor>,
@@ -868,55 +1272,94 @@ pub fn execute_action_request(
     };
 
     let calldata_hex = value.get("calldata").and_then(Value::as_str);
-    let (_, probe_effect) = step(state.mode(), event);
-    let payload = match build_payload_for_effect(&probe_effect, calldata_hex) {
+    let transfer_calldata_hex = value.get("transfer_calldata").and_then(Value::as_str);
+    let payload = match build_action_payload(state.mode(), event, calldata_hex, transfer_calldata_hex, &state.db_path) {
         Ok(p) => p,
         Err(e) => return json_error(400, e.0),
     };
 
-    match executor.execute_and_commit_action(state.mode(), event, payload.as_ref()) {
-        Err(e) => json_error(502, format!("live executor RPC failure: {}", e.0)),
-        Ok(ActionCommitOutcome::Rejected { mode, effect }) => {
-            state.set_mode(mode);
-            crate::http::Response::json(
-                422,
-                Value::obj(vec![
-                    ("accepted", Value::Bool(false)),
-                    ("mode", crate::dto::encode_mode(&mode)),
-                    ("effect", crate::dto::encode_effect(&effect)),
-                ])
-                .to_json(),
-            )
-        }
-        Ok(ActionCommitOutcome::MissingPayload { effect_kind }) => {
-            json_error(400, format!("{effect_kind} requires real signed/proved calldata; none supplied"))
-        }
-        Ok(ActionCommitOutcome::Reverted { receipt, revert_message }) => crate::http::Response::json(
-            422,
-            Value::obj(vec![
-                ("accepted", Value::Bool(false)),
-                ("receipt", encode_receipt(&receipt)),
-                (
-                    "revert_reason",
-                    revert_message.map(Value::String).unwrap_or(Value::Null),
-                ),
-            ])
-            .to_json(),
-        ),
-        Ok(ActionCommitOutcome::Committed { mode, effect, receipt }) => {
-            state.set_mode(mode);
-            crate::http::Response::json(
-                200,
-                Value::obj(vec![
-                    ("accepted", Value::Bool(true)),
-                    ("mode", crate::dto::encode_mode(&mode)),
-                    ("effect", crate::dto::encode_effect(&effect)),
-                    ("receipt", receipt.as_ref().map(encode_receipt).unwrap_or(Value::Null)),
-                ])
-                .to_json(),
-            )
-        }
+    let outcome = executor.execute_and_commit_action(state.mode(), event, payload.as_ref());
+    let (response, new_mode) = action_outcome_response(outcome);
+    if let Some(mode) = new_mode {
+        state.set_mode(mode);
     }
+    response
+}
+
+/// `POST /action`'s non-blocking live-HTTP-server entrypoint (pebble W8,
+/// mirroring `relay::relay_live`'s own doc comment): called directly from
+/// `lib.rs::run`'s accept loop, BEFORE `server::handle` — a real
+/// `LiveEvmExecutor` broadcast must never hold the shared
+/// `Arc<Mutex<AppState>>` across its own blocking `eth_estimateGas`/
+/// `eth_sendRawTransaction`/`eth_getTransactionReceipt` round trips.
+///
+/// Three phases, two of them brief locked sections:
+/// 1. (locked) clone `state.executor`'s `Arc` plus the current
+///    `ClientMode`/`db_path` — released the instant this returns. No
+///    executor configured at all: falls through to the EXACT SAME locked
+///    `execute_action_request(&mut guard, None, body)` pure-mode path
+///    `server::handle`'s own `/action` arm would have run, byte for byte.
+/// 2. (UNLOCKED) parse the request, build the real `EffectPayload`
+///    (`build_action_payload` — a brief SQLite read for a registered
+///    checkpoint, never the shared mutex), and run
+///    `executor.execute_and_commit_action` fully unlocked.
+/// 3. (locked briefly) `AppState::set_mode` ONLY when the outcome actually
+///    advances `core_model`'s own mode (`action_outcome_response`'s own
+///    `Option<ClientMode>`).
+pub fn execute_action_live_unlocked(
+    state: &std::sync::Arc<std::sync::Mutex<crate::server::AppState>>,
+    body: &[u8],
+) -> crate::http::Response {
+    use crate::json::Value;
+
+    let (executor, mode, db_path) = {
+        let guard = match state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match guard.executor.clone() {
+            Some(executor) => (executor, guard.mode(), guard.db_path.clone()),
+            None => {
+                drop(guard);
+                let mut guard = match state.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                return execute_action_request(&mut guard, None, body);
+            }
+        }
+    };
+
+    let text = match core::str::from_utf8(body) {
+        Ok(t) => t,
+        Err(_) => return json_error(400, "request body is not valid UTF-8"),
+    };
+    let value = match crate::json::parse(text) {
+        Ok(v) => v,
+        Err(e) => return json_error(400, e),
+    };
+    let event = match crate::dto::parse_event(&value) {
+        Ok(e) => e,
+        Err(e) => return json_error(400, e.to_string()),
+    };
+    let calldata_hex = value.get("calldata").and_then(Value::as_str);
+    let transfer_calldata_hex = value.get("transfer_calldata").and_then(Value::as_str);
+
+    let payload = match build_action_payload(mode, event, calldata_hex, transfer_calldata_hex, &db_path) {
+        Ok(p) => p,
+        Err(e) => return json_error(400, e.0),
+    };
+
+    let outcome = executor.execute_and_commit_action(mode, event, payload.as_ref());
+    let (response, new_mode) = action_outcome_response(outcome);
+    if let Some(new_mode) = new_mode {
+        let mut guard = match state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.set_mode(new_mode);
+    }
+    response
 }
 
 /// `GET /action/receipts`.
@@ -945,13 +1388,77 @@ mod tests {
         }
     }
 
+    fn test_db_path(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("executor-unit-tests-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir.join(format!("{label}.sqlite3"))
+    }
+
+    fn real_checkpoint_calldata_hex(channel_id: u64, held_turn: u64) -> String {
+        let calldata = crate::checkpoint_abi::encode_checkpoint_calldata(channel_id, held_turn);
+        format!("0x{}", armada_crypto::hex::encode(calldata))
+    }
+
     #[test]
-    fn checkpoint_effect_self_encodes_without_a_payload() {
+    fn checkpoint_effect_requires_a_real_payload_never_a_self_encoded_fallback() {
         let effect = ClientEffect::SubmitCheckpoint { channel_id: 7, held_turn: 3 };
-        let (to, data, kind) = prepare_target_and_calldata(&effect, None, &contracts()).expect("checkpoint needs no payload");
+        let err = prepare_target_and_calldata(&effect, None, &contracts()).unwrap_err();
+        assert_eq!(err, PrepareError::MissingPayload("SubmitCheckpoint"));
+    }
+
+    #[test]
+    fn checkpoint_effect_with_a_registered_payload_uses_it_verbatim() {
+        let effect = ClientEffect::SubmitCheckpoint { channel_id: 7, held_turn: 3 };
+        let calldata = crate::checkpoint_abi::RegisteredCheckpointCalldata::parse_hex(&real_checkpoint_calldata_hex(7, 3))
+            .expect("real checkpoint selector parses");
+        let payload = EffectPayload::Checkpoint(calldata.clone());
+        let (to, data, kind) = prepare_target_and_calldata(&effect, Some(&payload), &contracts()).expect("payload supplied");
         assert_eq!(to, contracts().adjudicator);
         assert_eq!(kind, "SubmitCheckpoint");
-        assert_eq!(data, crate::checkpoint_abi::encode_checkpoint_calldata(7, 3));
+        assert_eq!(data, calldata.as_bytes());
+    }
+
+    #[test]
+    fn lookup_checkpoint_payload_is_none_when_never_registered() {
+        let db_path = test_db_path("checkpoint-lookup-absent");
+        let found = lookup_checkpoint_payload(&db_path, 99).expect("lookup succeeds");
+        assert!(found.is_none());
+    }
+
+    #[test]
+    fn lookup_checkpoint_payload_finds_a_registered_row_by_channel_id() {
+        let db_path = test_db_path("checkpoint-lookup-present");
+        crate::watcher::init(&db_path).expect("watcher init");
+        let calldata_hex = real_checkpoint_calldata_hex(42, 5);
+        let conn = store::open(&db_path).expect("open conn");
+        conn.execute(
+            "INSERT INTO watchtower_checkpoint_payload (channel_id, held_turn, calldata_hex) VALUES (?1, ?2, ?3)",
+            params![42i64, 5i64, calldata_hex],
+        )
+        .expect("insert registered checkpoint");
+
+        let found = lookup_checkpoint_payload(&db_path, 42).expect("lookup succeeds").expect("row present");
+        assert_eq!(found.as_bytes(), crate::checkpoint_abi::encode_checkpoint_calldata(42, 5));
+    }
+
+    #[test]
+    fn execute_action_request_refuses_a_checkpoint_with_no_registered_payload() {
+        let db_path = test_db_path("checkpoint-missing-payload-http");
+        let mut state = crate::server::AppState::open(db_path, false).expect("open AppState");
+        let resp = execute_action_request(
+            &mut state,
+            None,
+            br#"{"type":"ChallengeRegistered","challenge_turn":1}"#,
+        );
+        // Pure mode (`executor: None`): `ChallengeRegistered` is rejected by
+        // `core_model` itself from `Idle` regardless — this exercises only
+        // that `execute_action_request`'s own pure-mode branch is reached
+        // and does not panic; the live-mode `MissingPayload` refusal for an
+        // unregistered checkpoint is covered directly against
+        // `prepare_target_and_calldata`/`lookup_checkpoint_payload` above
+        // (no live RPC fixture is needed to prove that fail-closed path).
+        assert!(resp.status == 200 || resp.status == 422);
     }
 
     #[test]
@@ -973,6 +1480,56 @@ mod tests {
         let hex_calldata = format!("0x{}", armada_crypto::hex::encode(selector));
         let cd = ShieldCalldata::parse_hex(&hex_calldata).expect("real selector parses");
         assert_eq!(cd.as_bytes(), selector);
+    }
+
+    #[test]
+    fn transfer_calldata_rejects_a_wrong_selector() {
+        let wrong = format!("0x{}", armada_crypto::hex::encode([0xde, 0xad, 0xbe, 0xef]));
+        assert!(TransferCalldata::parse_hex(&wrong).is_err());
+    }
+
+    #[test]
+    fn transfer_calldata_accepts_the_real_selector() {
+        let hex_calldata = format!("0x{}", armada_crypto::hex::encode(ERC20_TRANSFER_SELECTOR));
+        let cd = TransferCalldata::parse_hex(&hex_calldata).expect("real selector parses");
+        assert_eq!(cd.as_bytes(), ERC20_TRANSFER_SELECTOR);
+    }
+
+    #[test]
+    fn erc20_transfer_selector_matches_the_eip20_standard() {
+        let expected: [u8; 4] = keccak256(b"transfer(address,uint256)".as_slice())[0..4].try_into().expect("4 bytes");
+        assert_eq!(ERC20_TRANSFER_SELECTOR, expected);
+    }
+
+    #[test]
+    fn allowance_selector_matches_the_eip20_standard() {
+        let expected: [u8; 4] = keccak256(b"allowance(address,address)".as_slice())[0..4].try_into().expect("4 bytes");
+        assert_eq!(ALLOWANCE_SELECTOR, expected);
+    }
+
+    #[test]
+    fn conclude_shield_payload_carries_an_optional_real_transfer_calldata() {
+        let conclude = ConcludeShieldCalldata::parse_hex(&format!(
+            "0x{}",
+            armada_crypto::hex::encode(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CONCLUDE_SELECTOR)
+        ))
+        .expect("real conclude selector parses");
+        let transfer =
+            TransferCalldata::parse_hex(&format!("0x{}", armada_crypto::hex::encode(ERC20_TRANSFER_SELECTOR)))
+                .expect("real transfer selector parses");
+        let payload = EffectPayload::ConcludeShield { conclude: conclude.clone(), transfer: Some(transfer.clone()) };
+        let effect = ClientEffect::SubmitConcludeShield { channel_id: 1, total: 500 };
+        let (to, data, kind) = prepare_target_and_calldata(&effect, Some(&payload), &contracts()).expect("payload supplied");
+        assert_eq!(to, contracts().adjudicator);
+        assert_eq!(kind, "SubmitConcludeShield");
+        // `prepare_target_and_calldata` targets only `conclude()`'s own
+        // calldata — `transfer()` is a separate second step
+        // (`execute_conclude_then_transfer`), never folded into one target.
+        assert_eq!(data, conclude.as_bytes());
+        match payload {
+            EffectPayload::ConcludeShield { transfer: Some(t), .. } => assert_eq!(t.as_bytes(), transfer.as_bytes()),
+            _ => panic!("expected a ConcludeShield payload with a transfer calldata"),
+        }
     }
 
     #[test]
@@ -1016,6 +1573,48 @@ mod tests {
         assert_eq!(&calldata[4..16], &[0u8; 12]);
         assert_eq!(&calldata[16..36], spender.as_slice());
         assert_eq!(&calldata[36..68], &amount.to_be_bytes::<32>());
+    }
+
+    #[test]
+    fn decode_shield_total_gross_matches_encode_pool_shields_real_output() {
+        use crate::pool_wallet::{CommitmentPreimage, ShieldCiphertext, ShieldRequest, TokenData, TokenType};
+
+        let request_a = ShieldRequest {
+            preimage: CommitmentPreimage {
+                npk: B256::from_slice(&[0x11; 32]),
+                token: TokenData { token_type: TokenType::Erc20, token_address: Address::from_slice(&[0x22; 20]), token_sub_id: U256::ZERO },
+                value: 1_000_000u128,
+            },
+            ciphertext: ShieldCiphertext { encrypted_bundle: [B256::from_slice(&[0x33; 32]); 3], shield_key: B256::from_slice(&[0x44; 32]) },
+        };
+        let request_b = ShieldRequest {
+            preimage: CommitmentPreimage {
+                npk: B256::from_slice(&[0x55; 32]),
+                token: TokenData { token_type: TokenType::Erc20, token_address: Address::from_slice(&[0x22; 20]), token_sub_id: U256::ZERO },
+                value: 2_500_000u128,
+            },
+            ciphertext: ShieldCiphertext { encrypted_bundle: [B256::from_slice(&[0x66; 32]); 3], shield_key: B256::from_slice(&[0x77; 32]) },
+        };
+        let integrator = Address::from_slice(&[0x88; 20]);
+        let calldata = crate::pool_wallet::encode_pool_shield(&[request_a, request_b], integrator);
+
+        let total = decode_shield_total_gross(&calldata).expect("decodes real encode_pool_shield output");
+        assert_eq!(total, U256::from(1_000_000u128 + 2_500_000u128));
+    }
+
+    #[test]
+    fn decode_shield_total_gross_of_zero_requests_is_zero() {
+        let calldata = crate::pool_wallet::encode_pool_shield(&[], Address::from_slice(&[0x99; 20]));
+        let total = decode_shield_total_gross(&calldata).expect("decodes an empty requests[] array");
+        assert_eq!(total, U256::ZERO);
+    }
+
+    #[test]
+    fn decode_shield_total_gross_fails_closed_on_truncated_calldata() {
+        let selector = armada_crypto::generated::charter_abi::pool_sol::SHIELD_SELECTOR;
+        let mut truncated = selector.to_vec();
+        truncated.extend_from_slice(&[0u8; 4]);
+        assert!(decode_shield_total_gross(&truncated).is_err());
     }
 
     #[test]

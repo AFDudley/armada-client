@@ -164,6 +164,14 @@ pub struct Config {
     /// configured, wires a real `armada_prover::NativeGroth16Prover`
     /// (`POST /prover/prove`). `None` (the default) leaves it `404`.
     pub circuits_dir: Option<PathBuf>,
+    /// W8: optional deployed `ConsensusApp` address — wired into
+    /// `executor::DeployedContracts.consensus_app` (`None` falls back to
+    /// `Address::ZERO`, matching the historical placeholder: no
+    /// `ClientEffect` targets this contract directly today) AND reported
+    /// verbatim by `GET /config` regardless of whether `--evm-rpc-url` is
+    /// configured at all. Rejected at parse time if it is the zero
+    /// address — a real deployment address is never actually zero.
+    pub consensus_app: Option<Address>,
 }
 
 #[derive(Debug)]
@@ -213,6 +221,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut cctp_message_transmitters: Vec<(u64, Address)> = Vec::new();
     let mut wallet_signer: Option<String> = None;
     let mut circuits_dir: Option<PathBuf> = None;
+    let mut consensus_app: Option<Address> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -367,6 +376,15 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 circuits_dir = Some(PathBuf::from(value));
                 i += 2;
             }
+            "--consensus-app" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--consensus-app requires a value".to_string()))?;
+                let addr = parse_address_flag("--consensus-app", value)?;
+                if addr == Address::ZERO {
+                    return Err(CliError("--consensus-app: must not be the zero address".to_string()));
+                }
+                consensus_app = Some(addr);
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -405,6 +423,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         cctp_message_transmitters,
         wallet_signer,
         circuits_dir,
+        consensus_app,
     })
 }
 
@@ -444,6 +463,17 @@ pub fn run(config: Config) -> std::io::Result<()> {
         gasless_wrapper: config.gasless_wrapper,
         client_chains: config.client_chains.clone(),
         metalex_targets: if config.metalex_targets.is_empty() { relay_defaults.metalex_targets } else { config.metalex_targets },
+    });
+
+    // W8: `GET /config` reports every configured contract address
+    // regardless of whether `--evm-rpc-url` is configured at all.
+    state.set_config_contracts(server::ConfigContracts {
+        chain_id,
+        usdc: Some(config.usdc_address.unwrap_or(relay_defaults.usdc)),
+        pool: Some(config.pool.unwrap_or(relay_defaults.pool)),
+        adjudicator: Some(config.adjudicator.unwrap_or(relay_defaults.adjudicator)),
+        hub_custodian: config.hub_custodian,
+        consensus_app: config.consensus_app,
     });
 
     if let Some(rpc_url) = &config.evm_rpc_url {
@@ -517,9 +547,10 @@ pub fn run(config: Config) -> std::io::Result<()> {
                 // Not a target of any of the five `ClientEffect::Submit*`
                 // variants `execute_and_commit_action` routes (see
                 // `executor.rs`'s own `DeployedContracts` doc comment) —
-                // no CLI flag names a `ConsensusApp` deployment in this
-                // consolidation, so there is nothing real to default to.
-                consensus_app: Address::ZERO,
+                // wired from `--consensus-app` when configured (`GET
+                // /config`'s own `consensus_app` field, distinct from this
+                // executor-internal copy), `Address::ZERO` otherwise.
+                consensus_app: config.consensus_app.unwrap_or(Address::ZERO),
             };
             let executor = executor::LiveEvmExecutor::new(rpc_url, signer, chain_id, contracts, db_path.clone())
                 .map_err(|e| std::io::Error::other(format!("--wallet-signer: {e}")))?;
@@ -722,13 +753,23 @@ pub fn run(config: Config) -> std::io::Result<()> {
             // across a blocking JSON-RPC round trip — `relay::relay_live`
             // manages its own (brief, twice-acquired) locking instead of
             // going through `server::handle`'s single-lock-for-the-whole-
-            // call model. Every other route (including `/relay/metalex`,
-            // `/status`, and `/health`) is unaffected: those either never
-            // reach a live chain's RPC peer during normal operation or
-            // (this daemon's own documented scope for this pebble) are
-            // not the specific contention this requirement names.
+            // call model. W8 adds two more such routes: `POST /action`
+            // (when a real `LiveEvmExecutor` broadcasts) and
+            // `POST /prover/prove` (real Circom witness + Groth16 proving)
+            // — `executor::execute_action_live_unlocked`/
+            // `server::prover_prove_unlocked` apply the exact same
+            // brief-lock/unlocked-work/brief-relock pattern. Every other
+            // route (including `/relay/metalex`, `/status`, and `/health`)
+            // is unaffected: those either never reach a live chain's RPC
+            // peer during normal operation or (this daemon's own
+            // documented scope) are not the specific contention these
+            // routes name.
             let response = if request.method == "POST" && request.path == "/relay" {
                 relay::relay_live(&state, &request.body)
+            } else if request.method == "POST" && request.path == "/prover/prove" {
+                server::prover_prove_unlocked(&state, &request.body)
+            } else if request.method == "POST" && request.path == "/action" {
+                executor::execute_action_live_unlocked(&state, &request.body)
             } else {
                 let mut guard = match state.lock() {
                     Ok(guard) => guard,
@@ -1004,5 +1045,39 @@ mod tests {
             "xyz".to_string(),
         ])
         .is_err());
+    }
+
+    #[test]
+    fn parse_args_accepts_consensus_app_and_defaults_it_to_none() {
+        let defaults = parse_args(&["--listen".to_string(), "127.0.0.1:0".to_string(), "--db".to_string(), "x.sqlite3".to_string()])
+            .expect("parses");
+        assert!(defaults.consensus_app.is_none());
+
+        let configured = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--consensus-app".to_string(),
+            "0x6666666666666666666666666666666666666666".to_string(),
+        ])
+        .expect("parses --consensus-app");
+        assert_eq!(configured.consensus_app, Some("0x6666666666666666666666666666666666666666".parse().unwrap()));
+    }
+
+    #[test]
+    fn parse_args_rejects_a_zero_consensus_app_address() {
+        let err = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--consensus-app".to_string(),
+            "0x0000000000000000000000000000000000000000".to_string(),
+        ])
+        .err()
+        .expect("must fail")
+        .0;
+        assert!(err.contains("zero address"), "{err}");
     }
 }

@@ -10,7 +10,7 @@
 //! does not otherwise claim.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use core_model::ClientMode;
 
@@ -28,6 +28,21 @@ use crate::store;
 pub struct HubCustodianConfig {
     pub client: crate::hub_custodian_rpc::HubCustodianRpcClient,
     pub custodian: armada_crypto::Address,
+}
+
+/// W8: every configured contract address `GET /config` reports,
+/// independent of whether `--evm-rpc-url` is configured at all — a client
+/// should be able to discover a daemon's deployment addresses even from a
+/// pure, RPC-less instance. Wired once from `lib.rs::run` regardless of
+/// which other optional subsystems end up configured.
+#[derive(Debug, Clone, Default)]
+pub struct ConfigContracts {
+    pub chain_id: u64,
+    pub usdc: Option<armada_crypto::Address>,
+    pub pool: Option<armada_crypto::Address>,
+    pub adjudicator: Option<armada_crypto::Address>,
+    pub hub_custodian: Option<armada_crypto::Address>,
+    pub consensus_app: Option<armada_crypto::Address>,
 }
 
 /// W7 consolidation: a real `PoolScanner` plus the dedicated RPC
@@ -74,6 +89,10 @@ pub struct AppState {
     /// `lib.rs::run` when `--pool` and `--evm-rpc-url` are both
     /// configured — `None` means `/pool/*` routes answer `404`.
     pub pool_wallet: Option<PoolWalletState>,
+    /// W8: every configured contract address `GET /config` reports —
+    /// defaults to `ConfigContracts::default()` (every address `None`,
+    /// `chain_id: 0`) until `lib.rs::run` calls `set_config_contracts`.
+    pub config_contracts: ConfigContracts,
     mode: ClientMode,
     history_count: u64,
 }
@@ -102,6 +121,7 @@ impl AppState {
             prover: None,
             nitro_peer: None,
             pool_wallet: None,
+            config_contracts: ConfigContracts::default(),
             mode,
             history_count,
         })
@@ -158,6 +178,14 @@ impl AppState {
         self.pool_wallet = Some(pool_wallet);
     }
 
+    /// Wires every configured contract address (`GET /config`) into this
+    /// `AppState` — called once from `lib.rs::run`, regardless of whether
+    /// `--evm-rpc-url`/`--wallet-signer`/... ended up configuring anything
+    /// else at all.
+    pub fn set_config_contracts(&mut self, contracts: ConfigContracts) {
+        self.config_contracts = contracts;
+    }
+
     /// Current `core_model::ClientMode` — `watcher.rs`'s `ChallengeRegistered`
     /// replay reads this through the same pipeline `executor::execute_action_request`
     /// uses, never a second copy of the state machine.
@@ -185,6 +213,7 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
         ("GET", "/health") => health(state),
         ("GET", "/state") => get_state(state),
         ("GET", "/action/receipts") => crate::executor::get_action_receipts(&state.db_path),
+        ("GET", "/config") => get_config(state),
         ("POST", "/action") => {
             let executor = state.executor.clone();
             crate::executor::execute_action_request(state, executor.as_deref(), &request.body)
@@ -314,6 +343,10 @@ pub fn handle(state: &mut AppState, request: &Request) -> Response {
             Some(pw) => pool_sync(pw, &request.body),
             None => pool_disabled(),
         },
+        ("POST", "/pool/merkle-proof") => match &state.pool_wallet {
+            Some(pw) => pool_merkle_proof(pw, &request.body),
+            None => pool_disabled(),
+        },
         ("POST", "/prover/prove") => match &state.prover {
             Some(prover) => prover_prove(prover, &request.body),
             None => prover_disabled(),
@@ -430,9 +463,9 @@ fn compute_chain_health(state: &AppState, chain_id: u64) -> ChainHealth {
 /// `stale`, which outranks `healthy`, so one degraded chain is never
 /// masked by the rest of the fleet reporting fine.
 fn aggregate_health_status(chains: &[ChainStatus]) -> &'static str {
-    if chains.iter().any(|&c| c == ChainStatus::Degraded) {
+    if chains.contains(&ChainStatus::Degraded) {
         "unhealthy"
-    } else if chains.iter().any(|&c| c == ChainStatus::Stale) {
+    } else if chains.contains(&ChainStatus::Stale) {
         "stale"
     } else {
         "healthy"
@@ -476,7 +509,7 @@ fn health(state: &AppState) -> Response {
     ])];
     for (chain_id, c) in &client_healths {
         chains.push(Value::obj(vec![
-            ("chainName", Value::String(format!("client-{}", chain_id))),
+            ("chainName", Value::String(format!("client-{chain_id}"))),
             ("domain", Value::Number(*chain_id as i64)),
             ("status", Value::String(c.status.as_str().to_string())),
             ("lastProcessedBlock", Value::Number(c.last_processed_block as i64)),
@@ -610,6 +643,97 @@ fn pool_sync(pool_wallet: &mut PoolWalletState, body: &[u8]) -> Response {
     )
 }
 
+/// `GET /config`: every configured contract address plus this daemon's
+/// own real on-chain broadcast identity and which optional subsystems are
+/// actually wired — the one route a client can poll with NO other
+/// endpoint configured (live RPC or not) to discover what this daemon
+/// deployment is pointed at.
+fn get_config(state: &AppState) -> Response {
+    let c = &state.config_contracts;
+    let address_or_null = |a: Option<armada_crypto::Address>| a.map(|a| Value::String(a.to_string())).unwrap_or(Value::Null);
+    let wallet_address = state.executor.as_ref().map(|e| Value::String(e.signer_address().to_string())).unwrap_or(Value::Null);
+    Response::json(
+        200,
+        Value::obj(vec![
+            ("chain_id", Value::Number(c.chain_id as i64)),
+            (
+                "contracts",
+                Value::obj(vec![
+                    ("usdc", address_or_null(c.usdc)),
+                    ("pool", address_or_null(c.pool)),
+                    ("adjudicator", address_or_null(c.adjudicator)),
+                    ("hub_custodian", address_or_null(c.hub_custodian)),
+                    ("consensus_app", address_or_null(c.consensus_app)),
+                ]),
+            ),
+            ("wallet_address", wallet_address),
+            (
+                "capabilities",
+                Value::obj(vec![
+                    ("live_executor", Value::Bool(state.executor.is_some())),
+                    ("prover", Value::Bool(state.prover.is_some())),
+                    ("pool_wallet", Value::Bool(state.pool_wallet.is_some())),
+                    ("nitro_peer", Value::Bool(state.nitro_peer.is_some())),
+                    ("relayer", Value::Bool(state.relayer_enabled)),
+                ]),
+            ),
+        ])
+        .to_json(),
+    )
+}
+
+/// `POST /pool/merkle-proof`: body `{"commitment": "0x<64-hex>"}` — looks
+/// up `pool_wallet`'s real `MerkleTree16::leaf_position`/`merkle_proof`
+/// for a commitment this wallet's own scanner already recorded. `404`
+/// when the commitment was never recorded, OR when it belongs to an
+/// already rolled-over tree (`MerkleTree16` only ever keeps the CURRENT
+/// tree's own leaves — see its own doc comment — so a stale tree number
+/// can never be reconstructed here; this never fabricates a wrong proof
+/// against the wrong tree). `400` on malformed JSON/hex.
+fn pool_merkle_proof(pool_wallet: &PoolWalletState, body: &[u8]) -> Response {
+    let text = match core::str::from_utf8(body) {
+        Ok(t) => t,
+        Err(_) => return bad_request("request body is not valid UTF-8"),
+    };
+    let value = match crate::json::parse(text) {
+        Ok(v) => v,
+        Err(e) => return bad_request(&e),
+    };
+    let commitment_hex = match value.get("commitment").and_then(Value::as_str) {
+        Some(s) => s,
+        None => return bad_request("missing or invalid 'commitment'"),
+    };
+    let commitment: armada_crypto::B256 = match commitment_hex.parse() {
+        Ok(c) => c,
+        Err(e) => return bad_request(&format!("invalid 'commitment' hex: {e}")),
+    };
+    let tree = pool_wallet.scanner.tree();
+    let Some((tree_number, leaf_index)) = tree.leaf_position(commitment) else {
+        return not_found();
+    };
+    if tree_number != tree.tree_number() {
+        return not_found();
+    }
+    let proof = match tree.merkle_proof(leaf_index) {
+        Ok(p) => p,
+        Err(e) => return internal_error(&e.to_string()),
+    };
+    Response::json(
+        200,
+        Value::obj(vec![
+            ("commitment", Value::String(commitment.to_string())),
+            ("tree_number", Value::Number(tree_number as i64)),
+            ("leaf_index", Value::Number(leaf_index as i64)),
+            ("merkle_root", Value::String(proof.root.to_string())),
+            (
+                "path_elements",
+                Value::Array(proof.path_elements.iter().map(|e| Value::String(e.to_string())).collect()),
+            ),
+        ])
+        .to_json(),
+    )
+}
+
 fn encode_u256_hex(v: ruint::aliases::U256) -> Value {
     Value::String(format!("0x{v:x}"))
 }
@@ -691,6 +815,27 @@ fn prover_prove(prover: &armada_prover::NativeGroth16Prover, body: &[u8]) -> Res
     }
 }
 
+/// `POST /prover/prove`'s non-blocking live-HTTP-server entrypoint (W8):
+/// called directly from `lib.rs::run`'s accept loop, BEFORE `server::handle`
+/// — mirrors `relay::relay_live`'s own doc comment: a real Circom witness
+/// calculation + Groth16 proving never happens while the shared
+/// `Arc<Mutex<AppState>>` is held. A brief locked clone of
+/// `Option<Arc<NativeGroth16Prover>>`, then `prover_prove` runs fully
+/// unlocked.
+pub fn prover_prove_unlocked(state: &Arc<Mutex<AppState>>, body: &[u8]) -> Response {
+    let prover = {
+        let guard = match state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.prover.clone()
+    };
+    match prover {
+        Some(prover) => prover_prove(&prover, body),
+        None => prover_disabled(),
+    }
+}
+
 fn bad_request(message: &str) -> Response {
     Response::json(400, Value::obj(vec![("error", Value::String(message.to_string()))]).to_json())
 }
@@ -729,6 +874,7 @@ const STATIC_EXCLUDED_PREFIXES: &[&str] = &[
     "/channels",
     "/pool/",
     "/prover/",
+    "/config",
 ];
 
 fn is_api_path(path: &str) -> bool {
@@ -1050,5 +1196,105 @@ mod tests {
         let resp = handle(&mut state, &req("GET", "/health", ""));
         assert_eq!(resp.status, 200);
         assert!(resp.body.contains("\"status\":\"healthy\""), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn get_config_reports_every_configured_contract_address_and_capability_flags() {
+        let mut state = AppState::open(scratch_db("get-config"), true).expect("open");
+        state.set_config_contracts(ConfigContracts {
+            chain_id: 31337,
+            usdc: Some(armada_crypto::Address::from_slice(&[0x11; 20])),
+            pool: Some(armada_crypto::Address::from_slice(&[0x22; 20])),
+            adjudicator: Some(armada_crypto::Address::from_slice(&[0x33; 20])),
+            hub_custodian: None,
+            consensus_app: None,
+        });
+        let resp = handle(&mut state, &req("GET", "/config", ""));
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.contains("\"chain_id\":31337"), "body was: {}", resp.body);
+        assert!(resp.body.contains(&armada_crypto::Address::from_slice(&[0x11; 20]).to_string()), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"hub_custodian\":null"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"consensus_app\":null"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"wallet_address\":null"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"live_executor\":false"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"prover\":false"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"relayer\":true"), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn get_config_is_served_by_name_never_the_static_dir_fallback() {
+        let dir = scratch_static_dir("config-not-static");
+        let mut state = AppState::open(scratch_db("get-config-static"), false).expect("open");
+        state.set_static_dir(dir);
+        let resp = handle(&mut state, &req("GET", "/config", ""));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type, "application/json");
+    }
+
+    fn pool_wallet_with_one_recorded_commitment(label: &str, commitment: armada_crypto::B256) -> PoolWalletState {
+        let db_path = scratch_db(label);
+        let pool = armada_crypto::Address::from_slice(&[0x22; 20]);
+        let chain_id = 31337u64;
+        // First open creates the `pool_leaves` schema (idempotent
+        // `CREATE TABLE IF NOT EXISTS`); seed one real leaf row directly —
+        // the exact same restart-durability path `PoolScanner::open`'s own
+        // doc comment describes — then reopen to rebuild the in-memory
+        // tree from it.
+        let _ = crate::pool_wallet::PoolScanner::open(&db_path, chain_id, pool).expect("first open creates schema");
+        let conn = store::open(&db_path).expect("open conn");
+        conn.execute(
+            "INSERT INTO pool_leaves (chain_id, pool, tree_number, leaf_index, commitment, block_number, log_index) \
+             VALUES (?1, ?2, 0, 0, ?3, 1, 0)",
+            rusqlite::params![chain_id as i64, pool.to_string(), commitment.to_string()],
+        )
+        .expect("seed leaf row");
+        let scanner = crate::pool_wallet::PoolScanner::open(&db_path, chain_id, pool).expect("reopen rebuilds the tree");
+        let rpc = crate::hub_custodian_rpc::HubCustodianRpcClient::new("http://127.0.0.1:1").expect("parses");
+        PoolWalletState { scanner, rpc, pool }
+    }
+
+    #[test]
+    fn pool_merkle_proof_finds_a_recorded_commitment_and_returns_a_real_proof() {
+        let commitment = armada_crypto::B256::from_slice(&[0x55; 32]);
+        let mut state = AppState::open(scratch_db("merkle-proof-state"), false).expect("open");
+        state.pool_wallet = Some(pool_wallet_with_one_recorded_commitment("merkle-proof-pool", commitment));
+
+        let resp = handle(
+            &mut state,
+            &req("POST", "/pool/merkle-proof", &format!(r#"{{"commitment":"{commitment}"}}"#)),
+        );
+        assert_eq!(resp.status, 200, "body was: {}", resp.body);
+        assert!(resp.body.contains("\"tree_number\":0"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"leaf_index\":0"), "body was: {}", resp.body);
+        assert!(resp.body.contains("\"path_elements\":["), "body was: {}", resp.body);
+        assert!(resp.body.contains(&commitment.to_string()), "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn pool_merkle_proof_404s_on_an_unrecorded_commitment() {
+        let recorded = armada_crypto::B256::from_slice(&[0x55; 32]);
+        let unrecorded = armada_crypto::B256::from_slice(&[0x66; 32]);
+        let mut state = AppState::open(scratch_db("merkle-proof-missing-state"), false).expect("open");
+        state.pool_wallet = Some(pool_wallet_with_one_recorded_commitment("merkle-proof-missing-pool", recorded));
+
+        let resp = handle(
+            &mut state,
+            &req("POST", "/pool/merkle-proof", &format!(r#"{{"commitment":"{unrecorded}"}}"#)),
+        );
+        assert_eq!(resp.status, 404, "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn pool_merkle_proof_400s_on_malformed_hex_and_404s_when_pool_is_disabled() {
+        let mut state = AppState::open(scratch_db("merkle-proof-malformed"), false).expect("open");
+        let resp = handle(&mut state, &req("POST", "/pool/merkle-proof", r#"{"commitment":"not-hex"}"#));
+        assert_eq!(resp.status, 404, "pool disabled must win before body validation: {}", resp.body);
+
+        state.pool_wallet = Some(pool_wallet_with_one_recorded_commitment(
+            "merkle-proof-malformed-pool",
+            armada_crypto::B256::from_slice(&[0x77; 32]),
+        ));
+        let resp = handle(&mut state, &req("POST", "/pool/merkle-proof", r#"{"commitment":"not-hex"}"#));
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
     }
 }

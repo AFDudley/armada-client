@@ -17,13 +17,22 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use armada_crypto::{keccak256, Address, U256};
+use armada_crypto::{keccak256, Address, B256, U256};
 use armada_daemon::core_model::{ClientEffect, ClientEvent, ClientMode};
 use armada_daemon::executor::{
     ActionCommitOutcome, DeployedContracts, EffectPayload, LiveEvmExecutor, MultiStepPlan, PlanStep, ShieldCalldata,
 };
 use armada_daemon::http::{read_request, write_response, Response};
+use armada_daemon::pool_wallet::{CommitmentPreimage, ShieldCiphertext, ShieldRequest, TokenData, TokenType};
 use armada_daemon::raw_tx::LocalSigner;
+
+/// `keccak256("allowance(address,address)")[0..4]` — restated here (never
+/// imported: `executor::ALLOWANCE_SELECTOR` is private) so `FakeNode`'s own
+/// `eth_call` dispatch can answer a real allowance query distinctly from a
+/// plain preflight check; cross-checked against the same ground truth
+/// `executor.rs`'s own `allowance_selector_matches_the_eip20_standard` unit
+/// test uses.
+const ALLOWANCE_SELECTOR: [u8; 4] = [0xdd, 0x62, 0xed, 0x3e];
 
 // ---------------------------------------------------------------------
 // A tiny real HTTP JSON-RPC responder — real socket I/O (the same
@@ -46,7 +55,14 @@ struct FakeNode {
     /// JSON-RPC `error` (an RPC/transport-level failure, never a revert).
     estimate_gas_error: Arc<Mutex<Option<String>>>,
     raw_txs: Arc<Mutex<Vec<Vec<u8>>>>,
-
+    /// The real `IERC20.allowance(signer, pool)` value every `eth_call`
+    /// whose `data` starts with `ALLOWANCE_SELECTOR` answers — defaults to
+    /// an ample value so every pre-existing shield test (which cares about
+    /// generic `Submit*` success/revert semantics, never the auto-approve
+    /// pre-step specifically) sees a sufficient allowance and takes the
+    /// plain one-transaction path; only `set_allowance` lowers it to
+    /// exercise `execute_shield_with_auto_approve`'s own approve branch.
+    allowance: Arc<Mutex<U256>>,
 }
 
 impl FakeNode {
@@ -58,6 +74,9 @@ impl FakeNode {
     }
     fn set_estimate_gas_error(&self, message: Option<&str>) {
         *self.estimate_gas_error.lock().expect("estimate_gas_error lock") = message.map(str::to_string);
+    }
+    fn set_allowance(&self, value: U256) {
+        *self.allowance.lock().expect("allowance lock") = value;
     }
     fn raw_txs(&self) -> Vec<Vec<u8>> {
         self.raw_txs.lock().expect("raw_txs lock").clone()
@@ -78,6 +97,7 @@ fn spawn_fake_node() -> FakeNode {
     let eth_call_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let estimate_gas_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let raw_txs: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let allowance: Arc<Mutex<U256>> = Arc::new(Mutex::new(U256::from(u128::MAX)));
     let polled_once: Arc<Mutex<HashMap<String, bool>>> = Arc::new(Mutex::new(HashMap::new()));
     // tx_hash -> (status_ok)
     let outcome_by_hash: Arc<Mutex<HashMap<String, bool>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -88,6 +108,7 @@ fn spawn_fake_node() -> FakeNode {
     let eth_call_error_t = Arc::clone(&eth_call_error);
     let estimate_gas_error_t = Arc::clone(&estimate_gas_error);
     let raw_txs_t = Arc::clone(&raw_txs);
+    let allowance_t = Arc::clone(&allowance);
     let polled_once_t = Arc::clone(&polled_once);
     let outcome_by_hash_t = Arc::clone(&outcome_by_hash);
 
@@ -131,7 +152,17 @@ fn spawn_fake_node() -> FakeNode {
                     "number": "0x1",
                     "baseFeePerGas": "0x3b9aca00",
                 }),
-                "eth_call" => serde_json::json!("0x"),
+                "eth_call" => {
+                    let data_hex = body["params"][0]["data"].as_str().unwrap_or("").to_string();
+                    let data_bytes =
+                        armada_crypto::hex::decode(data_hex.strip_prefix("0x").unwrap_or(&data_hex)).unwrap_or_default();
+                    if data_bytes.len() >= 4 && data_bytes[0..4] == ALLOWANCE_SELECTOR {
+                        let allowance_value = *allowance_t.lock().expect("allowance lock");
+                        serde_json::json!(format!("0x{}", armada_crypto::hex::encode(allowance_value.to_be_bytes::<32>())))
+                    } else {
+                        serde_json::json!("0x")
+                    }
+                }
                 "eth_estimateGas" => serde_json::json!("0x5208"),
                 "eth_sendRawTransaction" => {
                     let raw_hex = body["params"][0].as_str().unwrap_or("").to_string();
@@ -192,6 +223,7 @@ fn spawn_fake_node() -> FakeNode {
         eth_call_error,
         estimate_gas_error,
         raw_txs,
+        allowance,
     }
 }
 
@@ -217,11 +249,30 @@ fn test_db_path(label: &str) -> std::path::PathBuf {
     dir.join(format!("{label}.sqlite3"))
 }
 
+/// Real `PoolSol.shield(ShieldRequest[], address)` calldata encoding one
+/// request whose `preimage.value` is `gross_value` — built through the
+/// real `pool_wallet::encode_pool_shield` encoder (never hand-rolled), so
+/// `execute_shield_with_auto_approve`'s own `decode_shield_total_gross`
+/// decode is exercised against the exact same real encoder production
+/// code uses.
+fn shield_payload_with_value(gross_value: u128) -> EffectPayload {
+    let request = ShieldRequest {
+        preimage: CommitmentPreimage {
+            npk: B256::from_slice(&[0x11; 32]),
+            token: TokenData { token_type: TokenType::Erc20, token_address: Address::from_slice(&[0x22; 20]), token_sub_id: U256::ZERO },
+            value: gross_value,
+        },
+        ciphertext: ShieldCiphertext {
+            encrypted_bundle: [B256::from_slice(&[0x33; 32]); 3],
+            shield_key: B256::from_slice(&[0x44; 32]),
+        },
+    };
+    let calldata = armada_daemon::pool_wallet::encode_pool_shield(&[request], Address::ZERO);
+    EffectPayload::Shield(ShieldCalldata::parse_hex(&format!("0x{}", armada_crypto::hex::encode(calldata))).expect("real selector"))
+}
+
 fn shield_payload() -> EffectPayload {
-    let selector = armada_crypto::generated::charter_abi::pool_sol::SHIELD_SELECTOR;
-    let mut bytes = selector.to_vec();
-    bytes.extend_from_slice(&[0u8; 32]); // irrelevant trailing bytes; the fake node never decodes real proof data
-    EffectPayload::Shield(ShieldCalldata::parse_hex(&format!("0x{}", armada_crypto::hex::encode(bytes))).expect("real selector"))
+    shield_payload_with_value(100)
 }
 
 // ---------------------------------------------------------------------
@@ -315,12 +366,13 @@ fn execute_and_commit_action_advances_mode_and_history_on_real_success() {
     let outcome = executor
         .execute_and_commit_action(ClientMode::Idle, ClientEvent::Shield { amount: 100 }, Some(&shield_payload()))
         .expect("a mined, successful transaction is Ok(Committed)");
-    let ActionCommitOutcome::Committed { mode, effect, receipt } = outcome else {
+    let ActionCommitOutcome::Committed { mode, effect, receipt, receipts } = outcome else {
         panic!("expected Committed, got {outcome:?}");
     };
     assert_eq!(mode, ClientMode::Shielded { balance: 100 });
     assert_eq!(effect, ClientEffect::SubmitShield { amount: 100 });
     assert!(receipt.expect("a Submit* effect always carries a receipt").status);
+    assert_eq!(receipts.len(), 1, "a sufficient allowance must skip the auto-approve pre-step entirely");
 
     let (mode_after, count_after) = armada_daemon::store::load_current(&db_path).expect("load_current");
     assert_eq!(count_after, count_before + 1, "a committed action must append exactly one history row");
@@ -329,6 +381,38 @@ fn execute_and_commit_action_advances_mode_and_history_on_real_success() {
     let ledger = armada_daemon::executor::list_receipts(&db_path).expect("list_receipts");
     assert_eq!(ledger.len(), 1);
     assert!(ledger[0].status);
+}
+
+#[test]
+fn execute_and_commit_action_shield_runs_a_real_approve_pre_step_when_allowance_is_insufficient() {
+    let node = spawn_fake_node();
+    node.set_allowance(U256::ZERO);
+    let db_path = test_db_path("shield-auto-approve");
+    armada_daemon::store::init(&db_path).expect("init store");
+    let (_, count_before) = armada_daemon::store::load_current(&db_path).expect("load_current");
+
+    let executor =
+        LiveEvmExecutor::new(&node.base_url, local_signer_one(), 31337, test_contracts(), db_path.clone()).expect("new executor");
+
+    let outcome = executor
+        .execute_and_commit_action(ClientMode::Idle, ClientEvent::Shield { amount: 100 }, Some(&shield_payload_with_value(100)))
+        .expect("a mined, successful two-step plan is Ok(Committed)");
+    let ActionCommitOutcome::Committed { mode, receipt, receipts, .. } = outcome else {
+        panic!("expected Committed, got {outcome:?}");
+    };
+    assert_eq!(mode, ClientMode::Shielded { balance: 100 });
+    assert_eq!(receipts.len(), 2, "an insufficient allowance must run a real approve() pre-step ahead of shield()");
+    assert_eq!(receipts[0].effect_kind, "Erc20Approve");
+    assert_eq!(receipts[1].effect_kind, "SubmitShield");
+    assert_eq!(receipt.expect("the final step's own receipt").effect_kind, "SubmitShield");
+    assert_eq!(node.raw_txs().len(), 2, "both the approve() and shield() transactions must actually broadcast");
+
+    let (_, count_after) = armada_daemon::store::load_current(&db_path).expect("load_current");
+    assert_eq!(count_after, count_before + 1, "the two-step plan must still append exactly one core_model history row");
+
+    let ledger = armada_daemon::executor::list_receipts(&db_path).expect("list_receipts");
+    assert_eq!(ledger.len(), 2);
+    assert!(ledger.iter().all(|r| r.status));
 }
 
 // ---------------------------------------------------------------------
