@@ -45,15 +45,15 @@ see
 
 ## Getting the code
 
-The current shielded yield work lives on linear feature branches under `github.com/AFDudley`. Clone `armada-client` and `armada-nitro` as sibling directories:
+Clone `armada-client` and `armada-nitro` as sibling directories:
 
 ```bash
-git clone -b feat/w3-client-full-nitro-abi-linear https://github.com/AFDudley/armada-client.git
-git clone -b feat/w3-nitro-charter-cutover-linear https://github.com/AFDudley/armada-nitro.git
+git clone https://github.com/AFDudley/armada-client.git
+git clone https://github.com/AFDudley/armada-nitro.git
 cd armada-client && npm ci
 ```
 
-The matching circuit and SDK branches are `feat/w1-circuits-owned-shapes` on [AFDudley/armada-circuits](https://github.com/AFDudley/armada-circuits) and `feat/w3-sdk-32-shapes-and-shielded-fees` on [AFDudley/armada-sdk](https://github.com/AFDudley/armada-sdk).
+The companion circuit and SDK repositories are [AFDudley/armada-circuits](https://github.com/AFDudley/armada-circuits) and [AFDudley/armada-sdk](https://github.com/AFDudley/armada-sdk).
 
 ## Prerequisites
 
