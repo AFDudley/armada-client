@@ -67,6 +67,9 @@ import {
   scanPoolMerkleTree,
   type BrowserWallet,
   type SpendableNote,
+  computeChannelId,
+  computeSettleNpk,
+  type AdjudicatorFixedPart,
   type PoolMerkleTreeHandle,
   type ConcludeAndTransferFinalState,
 } from "./wallet-flow.js";
@@ -110,6 +113,7 @@ class App {
     | (SpendableNote & { channelId: string; commitmentHex: string })
     | null = null;
   private liveFinalSettlement: ConcludeAndTransferFinalState | null = null;
+  private liveFixedPart: AdjudicatorFixedPart | null = null;
   private liveChannelParticipants: readonly string[] = [];
   private standaloneWallet: BrowserWallet | null = null;
   private standaloneShieldedNote: SpendableNote | null = null;
@@ -185,6 +189,7 @@ class App {
     usdc: string;
     pool: string;
     adjudicator: string;
+    consensusApp: string | null;
   } {
     const contracts = this.daemonConfig?.contracts;
     if (
@@ -200,6 +205,7 @@ class App {
       usdc: contracts.usdc,
       pool: contracts.pool,
       adjudicator: contracts.adjudicator,
+      consensusApp: contracts.consensus_app ?? null,
     };
   }
 
@@ -286,18 +292,23 @@ class App {
         value: this.liveShieldedNote.value,
         position: proof.leaf_index,
       };
-      // `wasmCore.depositBinding`/`AdjudicatorSol.depositFromNote` both
-      // take a real `bytes32 channelId` (on-chain,
-      // `keccak256(abi.encode(FixedPart))` via `getChannelId`);
-      // `core_model`'s own `ClientEvent.channel_id` is a plain small
-      // integer (the pure state machine's abstract channel identity,
-      // with no `FixedPart` UI to derive a real one from). This app's
-      // live wiring maps the integer straight into a left-padded
-      // `bytes32` as the on-chain channel identity — an honest,
-      // deterministic simplification, not a fabricated one, since this
-      // UI never collected real multi-party `FixedPart` fields to begin
-      // with.
-      const channelIdHex = toBeHex(BigInt(channelId), 32);
+      let channelIdHex: string;
+      if (
+        this.liveChannelParticipants.length > 0 &&
+        contracts.consensusApp !== null
+      ) {
+        const fixedPart: AdjudicatorFixedPart = {
+          participants: [...this.liveChannelParticipants],
+          channelNonce: BigInt(channelId),
+          appDefinition: contracts.consensusApp,
+          challengeDuration: 1000n,
+        };
+        this.liveFixedPart = fixedPart;
+        channelIdHex = computeChannelId(fixedPart);
+      } else {
+        this.liveFixedPart = null;
+        channelIdHex = toBeHex(BigInt(channelId), 32);
+      }
       const prover = createLiveDaemonProver(
         createDaemonRustProver(this.baseUrl()),
       );
@@ -1322,10 +1333,16 @@ class App {
 
   getLiveContext(): {
     readonly daemonConfig: DaemonConfig | null;
-    readonly liveShieldedNote: SpendableNote | null;
-    readonly liveHeldNote:
-      | (SpendableNote & { readonly channelId: string })
+    readonly liveShieldedNote:
+      | (SpendableNote & { commitmentHex: string })
       | null;
+    readonly liveHeldNote:
+      | (SpendableNote & {
+          readonly channelId: string;
+          readonly commitmentHex: string;
+        })
+      | null;
+    readonly liveFixedPart: AdjudicatorFixedPart | null;
     readonly liveChannelParticipants: readonly string[];
     readonly standaloneMode: ClientMode;
   } {
@@ -1333,9 +1350,15 @@ class App {
       daemonConfig: this.daemonConfig,
       liveShieldedNote: this.liveShieldedNote,
       liveHeldNote: this.liveHeldNote,
+      liveFixedPart: this.liveFixedPart,
       liveChannelParticipants: this.liveChannelParticipants,
       standaloneMode: this.standaloneMode,
     };
+  }
+
+  async computeLiveSettlementNpk(settleRandomHex: string): Promise<string> {
+    const wallet = await this.liveWallet();
+    return computeSettleNpk(wallet.keyset.masterPublicKey, settleRandomHex);
   }
 
   setLiveChannelParticipants(participants: readonly string[]): void {
@@ -1347,38 +1370,24 @@ class App {
   }
 
   /** Submits a real, already-proved `2x1_owned` `depositFromNote` top-up
-   * directly via the connected EIP-1193 provider (the counterparty's own
-   * signer) — bypassing the daemon's `/action` entirely, since
-   * `core_model` has no event for a top-up to route through it. */
+   * directly via the connected EIP-1193 provider (or shields a fresh note
+   * of `grossAmount` first when `grossAmount` is given), resolving the
+   * channel's held note position live off the synced pool tree — bypassing
+   * the daemon's `/action` because `core_model` has no event for a top-up. */
   async applyLiveTopUp(params: {
-    readonly note: SpendableNote;
-    readonly tree: PoolMerkleTreeHandle;
-    readonly treeNumber: number;
-  }): Promise<string> {
+    readonly note?: SpendableNote;
+    readonly grossAmount?: string | number | bigint;
+    readonly tree?: PoolMerkleTreeHandle;
+    readonly treeNumber?: number;
+  }): Promise<{
+    readonly txHash: string;
+    readonly netTopUp: string;
+    readonly mergedValue: string;
+    readonly mergedCommitment: string;
+  }> {
     if (this.liveHeldNote === null) {
       throw new Error("no live held note tracked — open a channel first");
     }
-    const wallet = await this.liveWallet();
-    const wasmCore = this.requireWasmCore();
-    const contracts = this.requireLiveContracts();
-    const heldNote = this.liveHeldNote;
-    const plan = await buildLiveDepositTopUpTx(
-      wallet,
-      wasmCore,
-      createLiveDaemonProver(createDaemonRustProver(this.baseUrl())),
-      {
-        note: params.note,
-        heldNote,
-        tree: params.tree,
-        treeNumber: params.treeNumber,
-        usdcAddress: contracts.usdc,
-        poolAddress: contracts.pool,
-        adjudicatorAddress: contracts.adjudicator,
-        channelId: heldNote.channelId,
-        expectedHeld: heldNote.value,
-        chainId: this.daemonConfig?.chain_id ?? 0,
-      },
-    );
     const provider = detectEip1193Provider();
     if (provider === null) {
       throw new Error(
@@ -1387,20 +1396,107 @@ class App {
     }
     const rpcAdapter = new Eip1193RpcAdapter(provider);
     const [account] = await rpcAdapter.requestAccounts();
+    const wallet = await this.liveWallet();
+    const wasmCore = this.requireWasmCore();
+    const contracts = this.requireLiveContracts();
+
+    let spendNote: SpendableNote;
+    if (params.note !== undefined) {
+      spendNote = params.note;
+    } else if (params.grossAmount !== undefined) {
+      const shieldPlan = await buildLiveShieldTx(
+        wallet,
+        contracts.usdc,
+        contracts.pool,
+        BigInt(params.grossAmount),
+      );
+      const approveHash = await rpcAdapter.sendTransaction({
+        from: account,
+        to: contracts.usdc,
+        data: shieldPlan.approveCalldata,
+      });
+      await waitForTransactionReceipt(this.rpcUrl(), approveHash);
+      const shieldHash = await rpcAdapter.sendTransaction({
+        from: account,
+        to: contracts.pool,
+        data: shieldPlan.shieldCalldata,
+      });
+      await waitForTransactionReceipt(this.rpcUrl(), shieldHash);
+      await this.livePoolSync();
+      const noteProof = await postPoolMerkleProof(
+        this.baseUrl(),
+        shieldPlan.commitmentHex,
+      );
+      spendNote = {
+        random: shieldPlan.randomHex,
+        value: shieldPlan.netAmount,
+        position: noteProof.leaf_index,
+      };
+    } else {
+      throw new Error("applyLiveTopUp requires either note or grossAmount");
+    }
+
+    await this.livePoolSync();
+    const heldProof = await postPoolMerkleProof(
+      this.baseUrl(),
+      this.liveHeldNote.commitmentHex,
+    );
+    const heldNote: SpendableNote = {
+      random: this.liveHeldNote.random,
+      value: this.liveHeldNote.value,
+      position: heldProof.leaf_index,
+    };
+    const tree =
+      params.tree ??
+      (await scanPoolMerkleTree(
+        this.rpcUrl(),
+        contracts.pool,
+        0,
+        await ethBlockNumber(this.rpcUrl()),
+      ));
+    const treeNumber = params.treeNumber ?? heldProof.tree_number;
+
+    const plan = await buildLiveDepositTopUpTx(
+      wallet,
+      wasmCore,
+      createLiveDaemonProver(createDaemonRustProver(this.baseUrl())),
+      {
+        note: spendNote,
+        heldNote,
+        tree,
+        treeNumber,
+        usdcAddress: contracts.usdc,
+        poolAddress: contracts.pool,
+        adjudicatorAddress: contracts.adjudicator,
+        channelId: this.liveHeldNote.channelId,
+        expectedHeld: heldNote.value,
+        chainId: this.daemonConfig?.chain_id ?? 0,
+      },
+    );
     const txHash = await rpcAdapter.sendTransaction({
       from: account,
       to: contracts.adjudicator,
       data: plan.calldata,
     });
-    await waitForTransactionReceipt(this.rpcUrl(), txHash);
+    const receipt = await waitForTransactionReceipt(this.rpcUrl(), txHash);
+    if (receipt.status !== "0x1") {
+      throw new Error(`top-up depositFromNote reverted: ${txHash}`);
+    }
+    await this.livePoolSync();
+    const mergedValue = heldNote.value + spendNote.value;
     this.liveHeldNote = {
       random: plan.mergedRandomHex,
-      value: heldNote.value + params.note.value,
+      value: mergedValue,
       position: -1,
-      channelId: heldNote.channelId,
+      channelId: this.liveHeldNote.channelId,
       commitmentHex: plan.mergedCommitment,
     };
-    return txHash;
+    return {
+      txHash,
+      netTopUp: spendNote.value.toString(10),
+      mergedValue: mergedValue.toString(10),
+      mergedCommitment: plan.mergedCommitment,
+    };
   }
 
   // -------------------------------------------------------------------------

@@ -1025,6 +1025,29 @@ export interface ConcludeAndTransferFinalState {
   readonly fixedPart: AdjudicatorFixedPart;
   readonly finalSignedState: AdjudicatorSignedVariablePart;
   readonly channelId: string;
+  /** Optional caller-chosen 16-byte hex random matching the `destination`
+   * npk committed inside `finalSignedState.variablePart.outcome`'s SHIELD
+   * allocation (`computeSettleNpk(masterPublicKey, settleRandomHex)`). */
+  readonly settleRandomHex?: string;
+}
+
+const FIXED_PART_ABI_TYPE =
+  "tuple(address[] participants, uint64 channelNonce, address appDefinition, uint48 challengeDuration)";
+
+/** `AdjudicatorSol.getChannelId(FixedPart)` — `keccak256(abi.encode(fixedPart))`. */
+export function computeChannelId(fixedPart: AdjudicatorFixedPart): string {
+  return keccak256(abiCoder.encode([FIXED_PART_ABI_TYPE], [fixedPart]));
+}
+
+/** Computes Alice's exact SHIELD settlement `destination` npk for a given
+ * `masterPublicKey` and 16-byte hex `settleRandomHex` — matches
+ * `buildLiveConcludeAndTransferTxs`'s output note npk byte-for-byte. */
+export function computeSettleNpk(
+  masterPublicKey: bigint,
+  settleRandomHex: string,
+): string {
+  const ownerField = toBytes32(masterPublicKey) as `0x${string}`;
+  return toBytes32(ownedNpk(ownerField, hexToBigInt(settleRandomHex)));
 }
 
 export interface ConcludeAndTransferParams
@@ -1116,7 +1139,7 @@ export async function buildLiveConcludeAndTransferTxs(
     ),
   ) as `0x${string}`;
 
-  const settleRandomHex = freshRandomHex();
+  const settleRandomHex = params.settleRandomHex ?? freshRandomHex();
   const ownerField = toBytes32(wallet.keyset.masterPublicKey) as `0x${string}`;
   const witness: BuildOwnedWitnessParams = {
     inputs: [

@@ -43,6 +43,7 @@
  * assertion.
  */
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -61,6 +62,7 @@ function parseArgs(argv) {
   let webDir = null;
   let manifest = null;
   let rpc = null;
+  let circuitsDir = null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--bin" && argv[i + 1] !== undefined) {
       bin = argv[++i];
@@ -70,9 +72,11 @@ function parseArgs(argv) {
       manifest = argv[++i];
     } else if (argv[i] === "--rpc" && argv[i + 1] !== undefined) {
       rpc = argv[++i];
+    } else if (argv[i] === "--circuits-dir" && argv[i + 1] !== undefined) {
+      circuitsDir = argv[++i];
     }
   }
-  return { bin, webDir, manifest, rpc };
+  return { bin, webDir, manifest, rpc, circuitsDir };
 }
 
 function findReleaseRoot(extractDir) {
@@ -535,10 +539,8 @@ async function runFlow(cdp, baseUrl) {
 
 /** Live PoS fixturenet mode: the daemon was given `--evm-rpc-url`/
  * `--hub-custodian` pointed at the manifest's deployed
- * `charterHubCustodian.hubCustodianSol` (the Charter manifest shape —
- * see `crates/daemon/tests/fixturenet_e2e.rs`'s own doc comment on the
- * Wave 3 cutover away from the legacy `armadaNitro` manifest key);
- * assert its HTTP API is actually answering off the real chain. */
+ * `charterHubCustodian.hubCustodianSol`; assert its HTTP API is actually
+ * answering off the real chain. */
 async function checkLivePos(baseUrl, manifest) {
   const statusRes = await fetch(`${baseUrl}/hub-custodian/status`);
   const status = statusRes.ok ? await statusRes.json() : null;
@@ -569,6 +571,569 @@ async function checkLivePos(baseUrl, manifest) {
   return { hubCustodianOk, healthOk, status, health };
 }
 
+function readAccountKey(manifestDir, account) {
+  const raw = readFileSync(
+    join(manifestDir, account.privateKeyFile),
+    "utf8",
+  ).trim();
+  return raw.startsWith("0x") ? raw : `0x${raw}`;
+}
+
+async function rpcJson(rpcUrl, method, params = []) {
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  if (!res.ok) throw new Error(`RPC ${method} HTTP ${res.status}`);
+  const body = await res.json();
+  if (body.error) {
+    throw new Error(`RPC ${method} error: ${JSON.stringify(body.error)}`);
+  }
+  return body.result;
+}
+
+async function readErc20Balance(rpcUrl, token, account) {
+  const data =
+    "0x70a08231" + account.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  return BigInt(
+    await rpcJson(rpcUrl, "eth_call", [{ to: token, data }, "latest"]),
+  );
+}
+
+async function readPoolNextLeafIndex(rpcUrl, pool) {
+  return BigInt(
+    await rpcJson(rpcUrl, "eth_call", [
+      { to: pool, data: "0x0be4f422" },
+      "latest",
+    ]),
+  );
+}
+
+/** Installs a real EIP-1193 `window.ethereum` bridge backed by `counterpartyWallet`
+ * (signing real EIP-1559 raw transactions via `eth_sendRawTransaction` on live PoS)
+ * so Step 3's `applyLiveTopUp` can shield a second note and merge it (`2x1_owned`)
+ * from the counterparty's own funded EOA. */
+async function installCounterpartyEip1193(cdp, rpcUrl, counterpartyWallet) {
+  await cdp.send("Runtime.addBinding", { name: "__e2eEthRequest" });
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      let nextId = 1;
+      const pending = new Map();
+      window.__e2eEthResolve = (id, ok, payload) => {
+        const entry = pending.get(id);
+        if (!entry) return;
+        pending.delete(id);
+        if (ok) entry.resolve(payload);
+        else entry.reject(new Error(String(payload)));
+      };
+      window.ethereum = {
+        request(args) {
+          const id = nextId++;
+          return new Promise((resolve, reject) => {
+            pending.set(id, { resolve, reject });
+            window.__e2eEthRequest(JSON.stringify({ id, method: args.method, params: args.params ?? [] }));
+          });
+        },
+      };
+    })();`,
+  });
+
+  cdp.on("Runtime.bindingCalled", async (ev) => {
+    if (ev.name !== "__e2eEthRequest") return;
+    const { id, method, params } = JSON.parse(ev.payload);
+    try {
+      let result;
+      if (method === "eth_requestAccounts" || method === "eth_accounts") {
+        result = [counterpartyWallet.address];
+      } else if (method === "eth_chainId") {
+        result = await rpcJson(rpcUrl, "eth_chainId", []);
+      } else if (method === "eth_sendTransaction") {
+        const txReq = params[0] ?? {};
+        const sent = await counterpartyWallet.sendTransaction({
+          to: txReq.to,
+          data: txReq.data,
+          value: txReq.value ? BigInt(txReq.value) : 0n,
+        });
+        result = sent.hash;
+      } else {
+        result = await rpcJson(rpcUrl, method, params ?? []);
+      }
+      await cdp.send("Runtime.evaluate", {
+        expression: `window.__e2eEthResolve(${id}, true, ${JSON.stringify(result)})`,
+      });
+    } catch (err) {
+      await cdp.send("Runtime.evaluate", {
+        expression: `window.__e2eEthResolve(${id}, false, ${JSON.stringify(err?.message ?? String(err))})`,
+      });
+    }
+  });
+}
+
+function signChannelState(ethers, wallet, channelId, vp) {
+  const abiCoder = ethers.AbiCoder.defaultAbiCoder();
+  const SINGLE_ASSET_EXIT_ARRAY_TYPE =
+    "tuple(address asset, tuple(uint8 assetType, bytes metadata) assetMetadata, tuple(bytes32 destination, uint256 amount, uint8 allocationType, bytes metadata)[] allocations)[]";
+  const stateHash = ethers.keccak256(
+    abiCoder.encode(
+      ["bytes32", "bytes", SINGLE_ASSET_EXIT_ARRAY_TYPE, "uint48", "bool"],
+      [channelId, vp.appData, vp.outcome, vp.turnNum, vp.isFinal],
+    ),
+  );
+  const sig = wallet.signingKey.sign(stateHash);
+  return { v: sig.v, r: sig.r, s: sig.s, raw: "0x" };
+}
+
+/** Full live PoS click-to-mine Daemon Mode E2E:
+ * Connect -> Shield (real approve + PoolSol.shield) -> Open Channel (real 1x1 Rust prove +
+ * AdjudicatorSol.depositFromNote) -> Counterparty Yield Top-Up (real 1x1 + 2x1_owned Rust prove +
+ * depositMerge) -> Adversary challenge() + Autonomous rust-watcher checkpoint() (ChallengeCleared)
+ * -> Settle via SHIELD (real 1x1_owned Rust prove + conclude + transfer) -> Unshield to EOA
+ * (real 1x1 Rust prove + PoolSol.transact) -> verified USDC balances & SQLite restart durability. */
+async function runLivePosFlow(
+  cdp,
+  baseUrl,
+  rpcUrl,
+  manifest,
+  manifestDir,
+  cwd,
+) {
+  const ethers = await import("ethers");
+  const provider = new ethers.JsonRpcProvider(rpcUrl);
+  const aliceKey = readAccountKey(manifestDir, manifest.testAccounts[0]);
+  const counterpartyKey = readAccountKey(manifestDir, manifest.testAccounts[1]);
+  const adversaryKey = readAccountKey(manifestDir, manifest.testAccounts[2]);
+
+  const aliceWallet = new ethers.Wallet(aliceKey, provider);
+  const counterpartyWallet = new ethers.Wallet(counterpartyKey, provider);
+  const adversaryWallet = new ethers.Wallet(adversaryKey, provider);
+
+  const usdcAddr = manifest.armada.usdc;
+  const poolAddr = manifest.armadaSol.pool;
+  const adjudicatorAddr = manifest.charterAdjudicatorSol.adjudicatorSol;
+
+  const adjudicatorAbi = JSON.parse(
+    readFileSync(
+      join(cwd, "packages/contracts/abi/ArmadaNitroAdjudicator.json"),
+      "utf8",
+    ),
+  );
+  const adjudicatorIface = new ethers.Interface(adjudicatorAbi);
+  const adjudicator = new ethers.Contract(
+    adjudicatorAddr,
+    adjudicatorAbi,
+    adversaryWallet,
+  );
+
+  const rootSecretHex = `0x${randomBytes(32).toString("hex")}`;
+  const channelNonce = Math.floor(Date.now() / 1000) % 1_000_000_000;
+  const shieldGross = 20_000_000n; // 20 USDC -> 100_000 fee -> 19_900_000 net
+  const shieldNet = 19_900_000n;
+  const topUpGross = 5_000_000n; // 5 USDC -> 25_000 fee -> 4_975_000 net
+  const topUpNet = 4_975_000n;
+  const totalSettled = shieldNet + topUpNet; // 24_875_000
+
+  await evalJson(
+    cdp,
+    `(() => {
+      document.getElementById('base-url').value = ${JSON.stringify(baseUrl)};
+      document.getElementById('rpc-url').value = ${JSON.stringify(rpcUrl)};
+      document.getElementById('wallet-root-secret').value = ${JSON.stringify(rootSecretHex)};
+    })()`,
+  );
+
+  // 0. Check WASM core + Connect
+  await clickButton(cdp, "btn-wasm-check");
+  const wasmStatus = await waitForWasmStatus(cdp, 15_000);
+  if (
+    wasmStatus.state !== "ready" ||
+    !wasmStatus.text.includes("armada-wasm/core-model")
+  ) {
+    throw new Error(`#wasm-status not ready: ${JSON.stringify(wasmStatus)}`);
+  }
+
+  await clickButton(cdp, "btn-connect");
+  await waitForMode(cdp, (m) => m.type === "Idle", 15_000);
+
+  const config = await (await fetch(`${baseUrl}/config`)).json();
+  if (
+    !config.capabilities?.live_executor ||
+    !config.capabilities?.prover ||
+    !config.capabilities?.pool_wallet
+  ) {
+    throw new Error(
+      `daemon missing live capabilities: ${JSON.stringify(config)}`,
+    );
+  }
+
+  const usdcBefore = await readErc20Balance(
+    rpcUrl,
+    usdcAddr,
+    aliceWallet.address,
+  );
+  const leavesBefore = await readPoolNextLeafIndex(rpcUrl, poolAddr);
+
+  // 1. Shield USDC (real approve + PoolSol.shield)
+  await evalJson(
+    cdp,
+    `document.getElementById('shield-amount').value = ${JSON.stringify(shieldGross.toString())}`,
+  );
+  await clickButton(cdp, "btn-shield");
+  await waitForMode(
+    cdp,
+    (m) => m.type === "Shielded" && m.balance === Number(shieldNet),
+    180_000,
+  );
+
+  const usdcAfterShield = await readErc20Balance(
+    rpcUrl,
+    usdcAddr,
+    aliceWallet.address,
+  );
+  const leavesAfterShield = await readPoolNextLeafIndex(rpcUrl, poolAddr);
+  if (usdcBefore - usdcAfterShield !== shieldGross) {
+    throw new Error(
+      `live shield USDC debit mismatch: before=${usdcBefore} after=${usdcAfterShield} expectedDelta=${shieldGross}`,
+    );
+  }
+  if (leavesAfterShield - leavesBefore !== 2n) {
+    throw new Error(
+      `live shield leaf count mismatch: before=${leavesBefore} after=${leavesAfterShield} (expected +2 for note + Ruling-15 fee)`,
+    );
+  }
+
+  // 2. Open Yield Channel (real 1x1 Rust prove + AdjudicatorSol.depositFromNote)
+  await evalJson(
+    cdp,
+    `(() => {
+      window.__armadaApp.setLiveChannelParticipants(${JSON.stringify([aliceWallet.address, counterpartyWallet.address])});
+      document.getElementById('channel-id').value = ${JSON.stringify(String(channelNonce))};
+      document.getElementById('channel-amount').value = ${JSON.stringify(shieldNet.toString())};
+    })()`,
+  );
+  await clickButton(cdp, "btn-open-channel");
+  await waitForMode(
+    cdp,
+    (m) =>
+      m.type === "ChannelOpen" &&
+      m.channel_id === channelNonce &&
+      m.principal === Number(shieldNet) &&
+      m.turn_num === 1,
+    240_000,
+  );
+
+  const ctxAfterOpen = await evalJson(
+    cdp,
+    `(() => {
+      const c = window.__armadaApp.getLiveContext();
+      return {
+        channelId: c.liveHeldNote?.channelId ?? null,
+        fixedPart: c.liveFixedPart ? {
+          participants: c.liveFixedPart.participants,
+          channelNonce: c.liveFixedPart.channelNonce.toString(),
+          appDefinition: c.liveFixedPart.appDefinition,
+          challengeDuration: c.liveFixedPart.challengeDuration.toString(),
+        } : null,
+      };
+    })()`,
+  );
+  if (!ctxAfterOpen.channelId || !ctxAfterOpen.fixedPart) {
+    throw new Error(
+      `missing live channelId/fixedPart after open: ${JSON.stringify(ctxAfterOpen)}`,
+    );
+  }
+  const channelIdHex = ctxAfterOpen.channelId;
+  const fixedPart = {
+    participants: ctxAfterOpen.fixedPart.participants,
+    channelNonce: BigInt(ctxAfterOpen.fixedPart.channelNonce),
+    appDefinition: ctxAfterOpen.fixedPart.appDefinition,
+    challengeDuration: BigInt(ctxAfterOpen.fixedPart.challengeDuration),
+  };
+
+  // 3. Real 2x1_owned Yield Top-Up + AccrueYield (turn 1 -> 2)
+  const topUpResult = await evalJson(
+    cdp,
+    `window.__armadaApp.applyLiveTopUp({ grossAmount: ${JSON.stringify(topUpGross.toString())} })`,
+  );
+  if (BigInt(topUpResult.mergedValue) !== totalSettled) {
+    throw new Error(
+      `top-up mergedValue mismatch: ${JSON.stringify(topUpResult)}`,
+    );
+  }
+
+  await evalJson(
+    cdp,
+    `document.getElementById('accrue-delta').value = ${JSON.stringify(topUpNet.toString())}`,
+  );
+  await clickButton(cdp, "btn-accrue");
+  await waitForMode(
+    cdp,
+    (m) =>
+      m.type === "ChannelOpen" &&
+      m.accrued_yield === Number(topUpNet) &&
+      m.turn_num === 2,
+    15_000,
+  );
+
+  // 4. Live Watchtower Dispute: arm turn-2 checkpoint, adversary broadcasts stale turn-1 challenge(),
+  //    wait for rust-watcher to autonomously broadcast turn-2 checkpoint() & observe ChallengeCleared.
+  const turn1Vp = { outcome: [], appData: "0x", turnNum: 1n, isFinal: false };
+  const turn2Vp = { outcome: [], appData: "0x", turnNum: 2n, isFinal: false };
+  const turn1Signed = {
+    variablePart: turn1Vp,
+    sigs: [
+      signChannelState(ethers, aliceWallet, channelIdHex, turn1Vp),
+      signChannelState(ethers, counterpartyWallet, channelIdHex, turn1Vp),
+    ],
+  };
+  const turn2Signed = {
+    variablePart: turn2Vp,
+    sigs: [
+      signChannelState(ethers, aliceWallet, channelIdHex, turn2Vp),
+      signChannelState(ethers, counterpartyWallet, channelIdHex, turn2Vp),
+    ],
+  };
+  const checkpointCalldata = adjudicatorIface.encodeFunctionData("checkpoint", [
+    fixedPart,
+    [],
+    turn2Signed,
+  ]);
+
+  const regRes = await fetch(`${baseUrl}/watchtower/register-checkpoint`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      channel_id: channelNonce,
+      held_turn: 2,
+      calldata_hex: checkpointCalldata,
+    }),
+  });
+  if (!regRes.ok) {
+    throw new Error(
+      `register-checkpoint failed: HTTP ${regRes.status} ${await regRes.text()}`,
+    );
+  }
+
+  const blockBeforeChallenge = await provider.getBlockNumber();
+  const challengeTx = await adjudicator.challenge(
+    fixedPart,
+    [],
+    turn1Signed,
+    signChannelState(ethers, aliceWallet, channelIdHex, turn1Vp),
+  );
+  const challengeReceipt = await challengeTx.wait();
+  if (!challengeReceipt || challengeReceipt.status !== 1) {
+    throw new Error(`adversary challenge() failed: ${challengeTx.hash}`);
+  }
+
+  // Poll until rust-watcher autonomously mines checkpoint() -> ChallengeCleared & mode Challenged
+  const watchDeadline = Date.now() + 120_000;
+  let watchtowerTxHash = null;
+  while (Date.now() < watchDeadline) {
+    const wtRes = await (await fetch(`${baseUrl}/watchtower/responses`)).json();
+    const responses = wtRes.responses ?? [];
+    if (responses.length > 0 && responses[responses.length - 1].tx_hash) {
+      watchtowerTxHash = responses[responses.length - 1].tx_hash;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (!watchtowerTxHash) {
+    throw new Error(
+      "timed out waiting for rust-watcher to broadcast live checkpoint()",
+    );
+  }
+
+  // Independently verify ChallengeCleared on-chain
+  const clearedTopic = adjudicatorIface.getEvent("ChallengeCleared").topicHash;
+  const clearedLogs = await provider.getLogs({
+    address: adjudicatorAddr,
+    fromBlock: blockBeforeChallenge,
+    toBlock: "latest",
+    topics: [clearedTopic, channelIdHex],
+  });
+  if (clearedLogs.length === 0) {
+    throw new Error(`no on-chain ChallengeCleared log for ${channelIdHex}`);
+  }
+  const decodedCleared = adjudicatorIface.parseLog(
+    clearedLogs[clearedLogs.length - 1],
+  );
+  if (BigInt(decodedCleared.args.newTurnNumRecord) !== 2n) {
+    throw new Error(
+      `ChallengeCleared newTurnNumRecord=${decodedCleared.args.newTurnNumRecord}, expected 2`,
+    );
+  }
+
+  // Refresh UI watchtower panel & state
+  await clickButton(cdp, "btn-watchtower-refresh");
+  await clickButton(cdp, "btn-connect");
+  await waitForMode(cdp, (m) => m.type === "Challenged", 15_000);
+  const watchtowerDomText = await evalJson(
+    cdp,
+    "document.getElementById('watchtower-output').textContent",
+  );
+  if (
+    !watchtowerDomText.toLowerCase().includes(watchtowerTxHash.toLowerCase())
+  ) {
+    throw new Error(
+      `#watchtower-output missing mined checkpoint tx ${watchtowerTxHash}: ${watchtowerDomText}`,
+    );
+  }
+
+  // 5. Settle via SHIELD (real 1x1_owned Rust prove + conclude() + transfer())
+  const settleRandomHex = randomBytes(16).toString("hex");
+  const settleNpkHex = await evalJson(
+    cdp,
+    `window.__armadaApp.computeLiveSettlementNpk(${JSON.stringify(settleRandomHex)})`,
+  );
+  const finalOutcome = [
+    {
+      asset: usdcAddr,
+      assetMetadata: { assetType: 0, metadata: "0x" },
+      allocations: [
+        {
+          destination: settleNpkHex,
+          amount: totalSettled,
+          allocationType: 3, // AllocationType.SHIELD
+          metadata: "0x",
+        },
+        {
+          destination: ethers.ZeroHash,
+          amount: 0n,
+          allocationType: 3,
+          metadata: "0x",
+        },
+      ],
+    },
+  ];
+  const finalVp = {
+    outcome: finalOutcome,
+    appData: "0x",
+    turnNum: 3n,
+    isFinal: true,
+  };
+  const finalSignedState = {
+    variablePart: finalVp,
+    sigs: [
+      signChannelState(ethers, aliceWallet, channelIdHex, finalVp),
+      signChannelState(ethers, counterpartyWallet, channelIdHex, finalVp),
+    ],
+  };
+
+  await evalJson(
+    cdp,
+    `window.__armadaApp.setLiveFinalState({
+      channelId: ${JSON.stringify(channelIdHex)},
+      settleRandomHex: ${JSON.stringify(settleRandomHex)},
+      fixedPart: {
+        participants: ${JSON.stringify(fixedPart.participants)},
+        channelNonce: BigInt(${JSON.stringify(fixedPart.channelNonce.toString())}),
+        appDefinition: ${JSON.stringify(fixedPart.appDefinition)},
+        challengeDuration: BigInt(${JSON.stringify(fixedPart.challengeDuration.toString())}),
+      },
+      finalSignedState: {
+        variablePart: {
+          outcome: [{
+            asset: ${JSON.stringify(usdcAddr)},
+            assetMetadata: { assetType: 0, metadata: "0x" },
+            allocations: [
+              { destination: ${JSON.stringify(settleNpkHex)}, amount: BigInt(${JSON.stringify(totalSettled.toString())}), allocationType: 3, metadata: "0x" },
+              { destination: ${JSON.stringify(ethers.ZeroHash)}, amount: 0n, allocationType: 3, metadata: "0x" },
+            ],
+          }],
+          appData: "0x",
+          turnNum: 3n,
+          isFinal: true,
+        },
+        sigs: ${JSON.stringify(finalSignedState.sigs)},
+      },
+    })`,
+  );
+
+  // Settle #1: Challenged -> Settling (real conclude + 1x1_owned transfer)
+  await clickButton(cdp, "btn-settle");
+  await waitForMode(
+    cdp,
+    (m) => m.type === "Settling" && m.total === Number(totalSettled),
+    240_000,
+  );
+
+  // Settle #2: Settling -> Shielded
+  await clickButton(cdp, "btn-settle");
+  await waitForMode(
+    cdp,
+    (m) => m.type === "Shielded" && m.balance === Number(totalSettled),
+    15_000,
+  );
+
+  // 6. Unshield to EOA (real 1x1 Rust prove + PoolSol.transact)
+  const usdcBeforeUnshield = await readErc20Balance(
+    rpcUrl,
+    usdcAddr,
+    aliceWallet.address,
+  );
+  await evalJson(
+    cdp,
+    `document.getElementById('unshield-amount').value = ${JSON.stringify(totalSettled.toString())}`,
+  );
+  await clickButton(cdp, "btn-unshield");
+  await waitForMode(cdp, (m) => m.type === "Unshielded", 240_000);
+
+  const usdcAfterUnshield = await readErc20Balance(
+    rpcUrl,
+    usdcAddr,
+    aliceWallet.address,
+  );
+  const unshieldCredit = usdcAfterUnshield - usdcBeforeUnshield;
+  if (unshieldCredit <= 0n) {
+    throw new Error(
+      `live unshield did not credit USDC on-chain: before=${usdcBeforeUnshield} after=${usdcAfterUnshield}`,
+    );
+  }
+  // Alice started with usdcBefore, paid 20_000_000 gross, got 4_975_000 yield from counterparty,
+  // and unshielded totalSettled (24_875_000 minus any unshield fee) -> net balance > usdcBefore!
+  if (usdcAfterUnshield <= usdcBefore) {
+    throw new Error(
+      `expected net positive yield after unshield: initial=${usdcBefore} final=${usdcAfterUnshield}`,
+    );
+  }
+
+  const receiptsRes = await (await fetch(`${baseUrl}/action/receipts`)).json();
+  const receipts = receiptsRes.receipts ?? [];
+  const kinds = receipts.map((r) => r.effect_kind);
+  for (const required of [
+    "SubmitShield",
+    "SubmitDepositFromNote",
+    "SubmitConcludeShield",
+    "SubmitTransferShield",
+    "SubmitUnshield",
+  ]) {
+    if (!kinds.includes(required)) {
+      throw new Error(
+        `missing mined receipt kind '${required}'; got: ${JSON.stringify(kinds)}`,
+      );
+    }
+  }
+  for (const r of receipts) {
+    if (r.status !== true || !(r.block_number > 0) || !(r.gas_used > 0)) {
+      throw new Error(`invalid receipt row: ${JSON.stringify(r)}`);
+    }
+  }
+
+  return {
+    channelId: channelIdHex,
+    channelNonce,
+    topUpTxHash: topUpResult.txHash,
+    challengeTxHash: challengeTx.hash,
+    watchtowerCheckpointTxHash: watchtowerTxHash,
+    usdcBefore: usdcBefore.toString(),
+    usdcAfterShield: usdcAfterShield.toString(),
+    usdcAfterUnshield: usdcAfterUnshield.toString(),
+    unshieldCredit: unshieldCredit.toString(),
+    receipts,
+  };
+}
+
 async function main(argv) {
   const cwd = process.cwd();
   const args = parseArgs(argv);
@@ -578,12 +1143,20 @@ async function main(argv) {
     );
     process.exit(1);
   }
+  if (args.circuitsDir !== null && args.manifest === null) {
+    process.stderr.write(
+      "e2e-browser-chrome.mjs: --circuits-dir requires --manifest <path> --rpc <url>\n",
+    );
+    process.exit(1);
+  }
 
   let manifest = null;
+  let manifestDir = null;
   if (args.manifest !== null) {
     const manifestPath = isAbsolute(args.manifest)
       ? args.manifest
       : join(cwd, args.manifest);
+    manifestDir = dirname(manifestPath);
     manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     if (!manifest.charterHubCustodian?.hubCustodianSol) {
       process.stderr.write(
@@ -592,6 +1165,14 @@ async function main(argv) {
       process.exit(1);
     }
   }
+
+  const liveFullMode = manifest !== null && args.circuitsDir !== null;
+  const circuitsDir =
+    args.circuitsDir === null
+      ? null
+      : isAbsolute(args.circuitsDir)
+        ? args.circuitsDir
+        : join(cwd, args.circuitsDir);
 
   const cleanups = [];
   let daemon = null;
@@ -603,12 +1184,13 @@ async function main(argv) {
 
     const workDir = mkdtempSync(join(tmpdir(), "e2e-browser-chrome-work-"));
     cleanups.push(() => rmSync(workDir, { recursive: true, force: true }));
+    const dbPath = join(workDir, "daemon.sqlite3");
 
     const daemonArgs = [
       "--listen",
       "127.0.0.1:0",
       "--db",
-      join(workDir, "daemon.sqlite3"),
+      dbPath,
       "--static-dir",
       resolved.webDir,
     ];
@@ -627,6 +1209,40 @@ async function main(argv) {
         "--relayer-sender",
         relayerSender,
       );
+      if (liveFullMode) {
+        const chainIdHex = await rpcJson(args.rpc, "eth_chainId", []);
+        const chainId = Number.parseInt(chainIdHex, 16);
+        const headHex = await rpcJson(args.rpc, "eth_blockNumber", []);
+        const deployBlock = Math.max(0, Number.parseInt(headHex, 16) - 5);
+        const walletSignerKey = readAccountKey(
+          manifestDir,
+          manifest.testAccounts[0],
+        );
+        const checkpointSignerKey = readAccountKey(
+          manifestDir,
+          manifest.testAccounts[3],
+        );
+        daemonArgs.push(
+          "--chain-id",
+          String(chainId),
+          "--usdc-address",
+          manifest.armada.usdc,
+          "--pool",
+          manifest.armadaSol.pool,
+          "--adjudicator",
+          manifest.charterAdjudicatorSol.adjudicatorSol,
+          "--consensus-app",
+          manifest.charterConsensusApp.consensusAppSol,
+          "--wallet-signer",
+          walletSignerKey,
+          "--checkpoint-signer",
+          checkpointSignerKey,
+          "--circuits-dir",
+          circuitsDir,
+          "--deploy-block",
+          String(deployBlock),
+        );
+      }
     }
     daemon = await spawnDaemon(resolved.binPath, daemonArgs);
 
@@ -648,17 +1264,39 @@ async function main(argv) {
     await cdp.send("Log.enable");
     await cdp.send("Console.enable");
 
-    const loaded = cdp.once("Page.loadEventFired", 10_000);
+    if (liveFullMode) {
+      const ethers = await import("ethers");
+      const provider = new ethers.JsonRpcProvider(args.rpc);
+      const counterpartyWallet = new ethers.Wallet(
+        readAccountKey(manifestDir, manifest.testAccounts[1]),
+        provider,
+      );
+      await installCounterpartyEip1193(cdp, args.rpc, counterpartyWallet);
+    }
+
+    const loaded = cdp.once("Page.loadEventFired", 15_000);
     await cdp.send("Page.navigate", { url: `${daemon.baseUrl}/` });
     await loaded;
 
     let flowOk = false;
     let flowError = null;
+    let liveDetails = null;
     try {
-      await runFlow(cdp, daemon.baseUrl);
+      if (liveFullMode) {
+        liveDetails = await runLivePosFlow(
+          cdp,
+          daemon.baseUrl,
+          args.rpc,
+          manifest,
+          manifestDir,
+          cwd,
+        );
+      } else {
+        await runFlow(cdp, daemon.baseUrl);
+      }
       flowOk = true;
     } catch (e) {
-      flowError = e.message ?? String(e);
+      flowError = e.stack ?? e.message ?? String(e);
     }
     cdp.close();
 
@@ -667,21 +1305,44 @@ async function main(argv) {
       livePos = await checkLivePos(daemon.baseUrl, manifest);
     }
 
+    // In liveFullMode, kill & restart the daemon against the SAME SQLite db
+    // to prove mined receipts and Unshielded mode persist across restart.
+    let restartPersistenceOk = null;
+    if (liveFullMode && flowOk) {
+      await stopProcess(daemon.child);
+      daemon = await spawnDaemon(resolved.binPath, daemonArgs);
+      const stateAfter = await (await fetch(`${daemon.baseUrl}/state`)).json();
+      const receiptsAfter = await (
+        await fetch(`${daemon.baseUrl}/action/receipts`)
+      ).json();
+      restartPersistenceOk =
+        stateAfter.mode?.type === "Unshielded" &&
+        Array.isArray(receiptsAfter.receipts) &&
+        receiptsAfter.receipts.length === liveDetails.receipts.length &&
+        receiptsAfter.receipts.every(
+          (r, i) => r.tx_hash === liveDetails.receipts[i].tx_hash,
+        );
+    }
+
     const zeroPageErrorsOk = pageErrors.length === 0;
     const ok =
       flowOk &&
       zeroPageErrorsOk &&
-      (livePos === null || (livePos.hubCustodianOk && livePos.healthOk));
+      (livePos === null || (livePos.hubCustodianOk && livePos.healthOk)) &&
+      (restartPersistenceOk === null || restartPersistenceOk === true);
 
     process.stdout.write(
       `${JSON.stringify({
         ok,
+        liveFullMode,
         flowOk,
         flowError,
         zeroPageErrorsOk,
         pageErrors,
         liveHubCustodianOk: livePos?.hubCustodianOk ?? null,
         liveHealthOk: livePos?.healthOk ?? null,
+        restartPersistenceOk,
+        liveDetails,
       })}\n`,
     );
     exitCode = ok ? 0 : 1;
