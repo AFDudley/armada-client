@@ -10,7 +10,7 @@
  */
 
 import "./global-polyfill.js";
-import { toBeHex } from "ethers";
+import { toBeHex, ZeroHash } from "ethers";
 import {
   getHealth,
   getState,
@@ -22,6 +22,10 @@ import {
   getFees,
   getHubCustodianStatus,
   getActionReceipts,
+  postRegisterCheckpoint,
+  openChannel,
+  proposeTurn,
+  signTurn,
   createMetalexEngagement,
   getMetalexEngagements,
   signAndRelayMetalexAgreement,
@@ -39,6 +43,10 @@ import {
   type ClientMode,
   type BackupEnvelope,
   type DaemonConfig,
+  type WireFixedPart,
+  type WireVariablePart,
+  type WireChannelSignature,
+  type NitroTurnOutcome,
 } from "./api.js";
 import {
   ethChainId,
@@ -70,6 +78,8 @@ import {
   computeChannelId,
   computeSettleNpk,
   type AdjudicatorFixedPart,
+  type AdjudicatorSingleAssetExit,
+  type AdjudicatorChannelSignature,
   type PoolMerkleTreeHandle,
   type ConcludeAndTransferFinalState,
 } from "./wallet-flow.js";
@@ -105,6 +115,7 @@ class App {
   private backupEnvelope: BackupEnvelope | null = null;
   private activeMode: "daemon" | "standalone" = "daemon";
   private daemonConfig: DaemonConfig | null = null;
+  private hubPeerConfig: DaemonConfig | null = null;
   private wasmCore: ArmadaWasmCore | null = null;
   private livePoolSyncedThrough = 0;
   private liveShieldedNote: (SpendableNote & { commitmentHex: string }) | null =
@@ -123,8 +134,134 @@ class App {
     return this.baseUrlInput.value.replace(/\/$/, "");
   }
 
+  private hubPeerUrl(): string | null {
+    const val = requireElement<HTMLInputElement>("hub-peer-url").value.trim();
+    return val === "" ? null : val.replace(/\/$/, "");
+  }
+
   private rpcUrl(): string {
     return requireElement<HTMLInputElement>("rpc-url").value.replace(/\/$/, "");
+  }
+
+  private toWireFixedPart(fp: AdjudicatorFixedPart): WireFixedPart {
+    return {
+      participants: [...fp.participants],
+      channel_nonce: Number(fp.channelNonce),
+      app_definition: fp.appDefinition,
+      challenge_duration: Number(fp.challengeDuration),
+    };
+  }
+
+  private toWireVariablePart(vp: {
+    readonly outcome: readonly AdjudicatorSingleAssetExit[];
+    readonly appData: string;
+    readonly turnNum: number;
+    readonly isFinal: boolean;
+  }): WireVariablePart {
+    return {
+      outcome: vp.outcome.map((e) => ({
+        asset: e.asset,
+        asset_metadata: {
+          asset_type: e.assetMetadata.assetType,
+          metadata_hex: e.assetMetadata.metadata,
+        },
+        allocations: e.allocations.map((a) => ({
+          destination: a.destination,
+          amount: `0x${a.amount.toString(16)}`,
+          allocation_type: a.allocationType,
+          metadata_hex: a.metadata,
+        })),
+      })),
+      app_data_hex: vp.appData,
+      turn_num: vp.turnNum,
+      is_final: vp.isFinal,
+    };
+  }
+
+  private toAdjudicatorSig(
+    sig: WireChannelSignature,
+  ): AdjudicatorChannelSignature {
+    return { v: sig.v, r: sig.r, s: sig.s, raw: sig.raw_hex };
+  }
+
+  private freshRandomHex16(): string {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  /** Co-signs a Nitro channel turn live across Alice's daemon (ECDSA) and the
+   * configured Hub Custodian FROST peer daemon (2-of-3 FROST EIP-1271 96-byte
+   * signature), verifying both signatures cryptographically on both daemons.
+   * For non-final turns, automatically arms Alice's watchtower via
+   * `POST /watchtower/register-checkpoint`. */
+  async coSignLiveTurn(params: {
+    readonly outcome?: readonly AdjudicatorSingleAssetExit[];
+    readonly appData?: string;
+    readonly turnNum: number;
+    readonly isFinal: boolean;
+    readonly registerWatchtower?: boolean;
+  }): Promise<{
+    readonly channelId: string;
+    readonly sigs: readonly AdjudicatorChannelSignature[];
+    readonly outcome: NitroTurnOutcome;
+  }> {
+    const hubUrl = this.hubPeerUrl();
+    if (hubUrl === null || this.hubPeerConfig === null) {
+      throw new Error(
+        "no Hub Custodian FROST peer connected — set #hub-peer-url and connect() first",
+      );
+    }
+    if (this.liveHeldNote === null || this.liveFixedPart === null) {
+      throw new Error("no live channel open — open a channel first");
+    }
+    const aliceAddr = this.daemonConfig?.peer_address ?? null;
+    const hubAddr = this.hubPeerConfig.peer_address ?? null;
+    if (aliceAddr === null || hubAddr === null) {
+      throw new Error("daemon or hub peer missing peer_address in /config");
+    }
+    const channelId = this.liveHeldNote.channelId;
+    const wireVp = this.toWireVariablePart({
+      outcome: params.outcome ?? [],
+      appData: params.appData ?? "0x",
+      turnNum: params.turnNum,
+      isFinal: params.isFinal,
+    });
+    const aliceProp = await proposeTurn(this.baseUrl(), {
+      channel_id: channelId,
+      variable_part: wireVp,
+    });
+    const hubResp = await proposeTurn(hubUrl, {
+      channel_id: channelId,
+      variable_part: wireVp,
+      proposer: aliceAddr,
+      proposer_sig: aliceProp.sig,
+    });
+    const aliceOutcome = await signTurn(this.baseUrl(), {
+      channel_id: channelId,
+      signer: hubAddr,
+      sig: hubResp.sig,
+    });
+    if (aliceOutcome.status !== "unanimous") {
+      throw new Error(
+        `turn ${params.turnNum} did not reach unanimity: ${JSON.stringify(aliceOutcome)}`,
+      );
+    }
+    if (params.registerWatchtower !== false && !params.isFinal) {
+      await postRegisterCheckpoint(this.baseUrl(), {
+        channel_id: aliceOutcome.channel_nonce,
+        held_turn: aliceOutcome.held_turn,
+        calldata_hex: aliceOutcome.calldata_hex,
+      });
+    }
+    return {
+      channelId,
+      sigs: [
+        this.toAdjudicatorSig(aliceProp.sig),
+        this.toAdjudicatorSig(hubResp.sig),
+      ],
+      outcome: aliceOutcome,
+    };
   }
 
   /**
@@ -345,6 +482,42 @@ class App {
         channelId: channelIdHex,
         commitmentHex: depositPlan.depositCommitment,
       };
+      // When a live Hub Custodian FROST peer is configured, co-sign turn 0 over
+      // HTTP between Alice's daemon (ECDSA) and Hub Custodian daemon (2-of-3 FROST).
+      const hubUrl = this.hubPeerUrl();
+      if (
+        hubUrl !== null &&
+        this.hubPeerConfig?.peer_address != null &&
+        this.daemonConfig?.peer_address != null &&
+        this.liveFixedPart !== null
+      ) {
+        const wireFp = this.toWireFixedPart(this.liveFixedPart);
+        const aliceOpen = await openChannel(this.baseUrl(), {
+          fixed_part: wireFp,
+          initial_outcome: [],
+          kind: { kind: "Ledger" },
+        });
+        const hubOpen = await openChannel(hubUrl, {
+          fixed_part: wireFp,
+          initial_outcome: [],
+          kind: { kind: "Ledger" },
+          proposer: this.daemonConfig.peer_address,
+          proposer_sig: aliceOpen.sig,
+        });
+        const openOutcome = await signTurn(this.baseUrl(), {
+          channel_id: aliceOpen.channel_id,
+          signer: this.hubPeerConfig.peer_address,
+          sig: hubOpen.sig,
+        });
+        if (openOutcome.status !== "unanimous") {
+          throw new Error(
+            `channel open turn 0 did not reach unanimity: ${JSON.stringify(openOutcome)}`,
+          );
+        }
+        this.appendLog(
+          `HubCustodian FROST channel turn 0 co-signed: channelId=${aliceOpen.channel_id}`,
+        );
+      }
       await this.refreshState();
       output.textContent = JSON.stringify(
         {
@@ -391,16 +564,68 @@ class App {
           `SettleShield (live) needs mode Challenged or Settling, got ${state.mode.type}`,
         );
       }
-      if (this.liveFinalSettlement === null) {
-        throw new Error(
-          "no live final settlement supplied — call window.__armadaApp.setLiveFinalState(...) first",
-        );
-      }
       if (this.liveHeldNote === null) {
         throw new Error("no live held note tracked — open a channel first");
       }
       const wallet = await this.liveWallet();
       const contracts = this.requireLiveContracts();
+      let finalSettlement = this.liveFinalSettlement;
+      if (finalSettlement === null) {
+        if (this.hubPeerUrl() === null || this.liveFixedPart === null) {
+          throw new Error(
+            "no live final settlement supplied — connect #hub-peer-url or call window.__armadaApp.setLiveFinalState(...) first",
+          );
+        }
+        const settleRandomHex = this.freshRandomHex16();
+        const settleNpkHex = computeSettleNpk(
+          wallet.keyset.masterPublicKey,
+          settleRandomHex,
+        );
+        const finalOutcome: readonly AdjudicatorSingleAssetExit[] = [
+          {
+            asset: contracts.usdc,
+            assetMetadata: { assetType: 0, metadata: "0x" },
+            allocations: [
+              {
+                destination: settleNpkHex,
+                amount: this.liveHeldNote.value,
+                allocationType: 3, // AllocationType.SHIELD
+                metadata: "0x",
+              },
+              {
+                destination: ZeroHash,
+                amount: 0n,
+                allocationType: 3,
+                metadata: "0x",
+              },
+            ],
+          },
+        ];
+        const coSigned = await this.coSignLiveTurn({
+          outcome: finalOutcome,
+          appData: "0x",
+          turnNum: 3,
+          isFinal: true,
+          registerWatchtower: false,
+        });
+        finalSettlement = {
+          channelId: this.liveHeldNote.channelId,
+          settleRandomHex,
+          fixedPart: this.liveFixedPart,
+          finalSignedState: {
+            variablePart: {
+              outcome: finalOutcome,
+              appData: "0x",
+              turnNum: 3n,
+              isFinal: true,
+            },
+            sigs: coSigned.sigs,
+          },
+        };
+        this.appendLog(
+          `HubCustodian FROST final SHIELD settlement co-signed (turn 3)`,
+        );
+      }
       await this.livePoolSync();
       const proof = await postPoolMerkleProof(
         this.baseUrl(),
@@ -415,7 +640,7 @@ class App {
         createDaemonRustProver(this.baseUrl()),
       );
       const plan = await buildLiveConcludeAndTransferTxs(wallet, prover, {
-        ...this.liveFinalSettlement,
+        ...finalSettlement,
         usdcAddress: contracts.usdc,
         adjudicatorAddress: contracts.adjudicator,
         poolAddress: contracts.pool,
@@ -534,6 +759,42 @@ class App {
       this.appendLog(
         `config: chain_id=${this.daemonConfig.chain_id} live_executor=${this.daemonConfig.capabilities.live_executor} prover=${this.daemonConfig.capabilities.prover} pool_wallet=${this.daemonConfig.capabilities.pool_wallet}`,
       );
+      const hubUrl = this.hubPeerUrl();
+      if (hubUrl !== null) {
+        const hubCfg = await getConfig(hubUrl);
+        if (
+          hubCfg.peer_kind !== "hub_custodian_frost" ||
+          hubCfg.peer_address == null
+        ) {
+          throw new Error(
+            `Hub Custodian peer at ${hubUrl} is not a hub_custodian_frost peer: ${JSON.stringify(hubCfg)}`,
+          );
+        }
+        if (
+          this.daemonConfig.contracts.hub_custodian !== null &&
+          hubCfg.peer_address.toLowerCase() !==
+            this.daemonConfig.contracts.hub_custodian.toLowerCase()
+        ) {
+          throw new Error(
+            `Hub Custodian peer address ${hubCfg.peer_address} does not match daemon's hub_custodian ${this.daemonConfig.contracts.hub_custodian}`,
+          );
+        }
+        this.hubPeerConfig = hubCfg;
+        if (
+          this.liveChannelParticipants.length === 0 &&
+          this.daemonConfig.peer_address != null
+        ) {
+          this.liveChannelParticipants = [
+            this.daemonConfig.peer_address,
+            hubCfg.peer_address,
+          ];
+        }
+        this.appendLog(
+          `hub peer connected: kind=${hubCfg.peer_kind} address=${hubCfg.peer_address}`,
+        );
+      } else {
+        this.hubPeerConfig = null;
+      }
     } catch (err) {
       if (err instanceof DaemonApiError && err.status === 404) {
         this.appendLog(

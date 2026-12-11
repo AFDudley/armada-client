@@ -1566,3 +1566,293 @@ fn linux_daemon_live_shield_prover_and_receipt_restart_on_pos() {
     assert_eq!(restarted_shield_receipt["tx_hash"], Value::String(shield_tx_hash.clone()), "{receipts_resp}");
     assert_eq!(restarted_shield_receipt["block_number"].as_u64(), Some(shield_block_number), "{receipts_resp}");
 }
+
+/// Chunk H2's 9th live PoS Rust E2E test: proves the real Hub Custodian 2-of-3
+/// FROST peer service (`armada-daemon --frost-shares share-1,share-2 --hub-custodian ...`)
+/// against live PoS Geth + Lighthouse:
+/// 1. Fail-closed startup: mismatched `--frost-shares` against live
+///    `HubCustodianSol.groupKeyX()/groupKeyY()` exits non-zero before binding.
+/// 2. Live 2-daemon HTTP co-signing (`[aliceEOA, hubCustodianSol]`):
+///    - Alice EOA daemon (`--wallet-signer`, `peer_kind == "eoa"`) and Hub Custodian
+///      FROST daemon (`--frost-shares`, `peer_kind == "hub_custodian_frost"`) co-sign
+///      turn 0 (`POST /channels/open`), turn 1, and turn 2 (`POST /channels/propose-turn`
+///      + `POST /channels/sign-turn`), cryptographically verifying both ECDSA and 96-byte
+///      EIP-1271 FROST signatures off-chain.
+/// 3. Live on-chain EIP-1271 FROST verification on both `challenge()` and autonomous
+///    watchtower `checkpoint()`:
+///    - Adversary broadcasts stale turn-1 `AdjudicatorSol.challenge()` carrying Alice's
+///      ECDSA sig + Hub Custodian's 96-byte FROST EIP-1271 sig (verified live by
+///      `HubCustodianSol.isValidSignature -> FROSTExternal.verifySignature`).
+///    - Watchtower autonomously confirms turn-2 `AdjudicatorSol.checkpoint()` using the
+///      exact `calldata_hex` returned by Alice's `POST /channels/sign-turn` -> live
+///      on-chain `ChallengeCleared` with `newTurnNumRecord == 2`.
+#[test]
+#[ignore]
+fn two_daemons_eoa_and_hub_custodian_frost_peer_clear_live_pos_challenge() {
+    let (manifest, client) = live_client();
+    let rpc_url = live_rpc_url(&manifest);
+    let manifest_path = std::env::var("FIXTURENET_MANIFEST").expect("FIXTURENET_MANIFEST");
+    let manifest_dir = Path::new(&manifest_path).parent().expect("manifest parent dir");
+    let share1 = manifest_dir.join("share-1");
+    let share2 = manifest_dir.join("share-2");
+    assert!(share1.exists() && share2.exists(), "missing FROST shares at {} / {}", share1.display(), share2.display());
+
+    // --- 1. Fail-closed startup check: mismatched FROST shares must exit non-zero ---
+    let mut bad_rng = {
+        use armada_crypto::rand_chacha::rand_core::SeedableRng as _;
+        armada_crypto::rand_chacha::ChaCha20Rng::seed_from_u64(0xdead_beef)
+    };
+    let wrong_group = armada_crypto::FrostGroup::keygen_2_of_3(&mut bad_rng).expect("wrong keygen");
+    let wrong_pkgs = wrong_group.serialize_key_packages().expect("serialize wrong pkgs");
+    let bad_dir = scratch_db_path("bad-frost-shares").parent().unwrap().join("bad-frost-shares");
+    std::fs::create_dir_all(&bad_dir).expect("mkdir bad_dir");
+    let bad_s1 = bad_dir.join("share-1");
+    let bad_s2 = bad_dir.join("share-2");
+    std::fs::write(&bad_s1, format!(r#"{{"key_package":"{}"}}"#, wrong_pkgs[0])).expect("write bad s1");
+    std::fs::write(&bad_s2, format!(r#"{{"key_package":"{}"}}"#, wrong_pkgs[1])).expect("write bad s2");
+    let bad_out = Command::new(env!("CARGO_BIN_EXE_armada-daemon"))
+        .args([
+            "--listen",
+            "127.0.0.1:0",
+            "--db",
+            scratch_db_path("bad-frost-daemon").to_str().unwrap(),
+            "--evm-rpc-url",
+            &rpc_url,
+            "--hub-custodian",
+            &manifest.hub_custodian.to_string(),
+            "--relayer-sender",
+            &manifest.relayer_sender.to_string(),
+            "--frost-shares",
+            &format!("{},{}", bad_s1.display(), bad_s2.display()),
+            "--poll-interval-ms",
+            "0",
+        ])
+        .output()
+        .expect("run armada-daemon with mismatched FROST shares");
+    assert!(
+        !bad_out.status.success(),
+        "expected armada-daemon to fail closed on mismatched --frost-shares, but exited 0"
+    );
+
+    // --- 2. Spawn real Alice EOA daemon + real Hub Custodian FROST daemon ---
+    let alice_account = &manifest.test_accounts[0];
+    let adversary_account = &manifest.test_accounts[2];
+    let checkpoint_signer_account = &manifest.test_accounts[3];
+    let alice_key_hex = format!("0x{}", armada_crypto::hex::encode(alice_account.private_key));
+    let checkpoint_signer_hex = format!("0x{}", armada_crypto::hex::encode(checkpoint_signer_account.private_key));
+
+    let alice_peer = FixturenetDaemon::spawn_from_args(&[
+        "--listen".to_string(),
+        "127.0.0.1:0".to_string(),
+        "--db".to_string(),
+        scratch_db_path("frost-e2e-alice").to_str().unwrap().to_string(),
+        "--evm-rpc-url".to_string(),
+        rpc_url.clone(),
+        "--hub-custodian".to_string(),
+        manifest.hub_custodian.to_string(),
+        "--relayer-sender".to_string(),
+        manifest.relayer_sender.to_string(),
+        "--wallet-signer".to_string(),
+        alice_key_hex,
+        "--poll-interval-ms".to_string(),
+        "0".to_string(),
+    ]);
+
+    let hub_peer = FixturenetDaemon::spawn_from_args(&[
+        "--listen".to_string(),
+        "127.0.0.1:0".to_string(),
+        "--db".to_string(),
+        scratch_db_path("frost-e2e-hub").to_str().unwrap().to_string(),
+        "--evm-rpc-url".to_string(),
+        rpc_url.clone(),
+        "--hub-custodian".to_string(),
+        manifest.hub_custodian.to_string(),
+        "--relayer-sender".to_string(),
+        manifest.relayer_sender.to_string(),
+        "--frost-shares".to_string(),
+        format!("{},{}", share1.display(), share2.display()),
+        "--poll-interval-ms".to_string(),
+        "0".to_string(),
+    ]);
+
+    let (st, alice_cfg) = http_get(&alice_peer.base_url, "/config");
+    assert_eq!(st, 200, "alice /config: {alice_cfg}");
+    assert_eq!(alice_cfg["peer_kind"], Value::String("eoa".to_string()), "{alice_cfg}");
+    assert_eq!(alice_cfg["peer_address"], Value::String(alice_account.address.to_string()), "{alice_cfg}");
+
+    let (st, hub_cfg) = http_get(&hub_peer.base_url, "/config");
+    assert_eq!(st, 200, "hub /config: {hub_cfg}");
+    assert_eq!(hub_cfg["peer_kind"], Value::String("hub_custodian_frost".to_string()), "{hub_cfg}");
+    assert_eq!(hub_cfg["peer_address"], Value::String(manifest.hub_custodian.to_string()), "{hub_cfg}");
+
+    // --- 3. Real 2-daemon HTTP co-signing for [aliceEOA, hubCustodianSol] ---
+    let channel_nonce: u64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("wall clock")
+        .as_secs()
+        % 1_000_000_000;
+    let fixed_part = nitro_abi::FixedPart {
+        participants: vec![alice_account.address, manifest.hub_custodian],
+        channel_nonce,
+        app_definition: manifest.consensus_app,
+        challenge_duration: 1000,
+    };
+    let wire_fp = nitro_peer::wire_fixed_part(&fixed_part);
+    let open_req = serde_json::json!({
+        "fixed_part": wire_fp,
+        "initial_outcome": [],
+        "kind": { "kind": "Ledger" },
+    });
+    let (st, alice_open) = http_post(&alice_peer.base_url, "/channels/open", &open_req.to_string());
+    assert_eq!(st, 200, "alice open: {alice_open}");
+    let channel_id_hex = alice_open["channel_id"].as_str().expect("channel_id").to_string();
+    let expected_channel_id = nitro_abi::channel_id_of(&fixed_part);
+    assert_eq!(channel_id_hex, expected_channel_id.to_string());
+
+    let hub_open_req = serde_json::json!({
+        "fixed_part": wire_fp,
+        "initial_outcome": [],
+        "kind": { "kind": "Ledger" },
+        "proposer": alice_account.address.to_string(),
+        "proposer_sig": alice_open["sig"],
+    });
+    let (st, hub_open) = http_post(&hub_peer.base_url, "/channels/open", &hub_open_req.to_string());
+    assert_eq!(st, 200, "hub open: {hub_open}");
+    assert_eq!(hub_open["sig"]["raw_hex"].as_str().map(str::len), Some(194), "expected 96-byte FROST sig: {hub_open}");
+
+    let sign0_req = serde_json::json!({
+        "channel_id": channel_id_hex,
+        "signer": manifest.hub_custodian.to_string(),
+        "sig": hub_open["sig"],
+    });
+    let (st, alice_sign0) = http_post(&alice_peer.base_url, "/channels/sign-turn", &sign0_req.to_string());
+    assert_eq!(st, 200, "alice sign turn 0: {alice_sign0}");
+    assert_eq!(alice_sign0["status"], Value::String("unanimous".to_string()), "{alice_sign0}");
+
+    // Helper: co-sign turn N across Alice EOA daemon + Hub Custodian FROST daemon
+    let co_sign = |turn_num: u64| -> (nitro_abi::ChannelSignature, nitro_abi::ChannelSignature, Value) {
+        let vp = nitro_abi::VariablePart { outcome: Vec::new(), app_data: Vec::new(), turn_num, is_final: false };
+        let wire_vp = nitro_peer::wire_variable_part(&vp);
+        let prop_body = serde_json::json!({ "channel_id": channel_id_hex, "variable_part": wire_vp });
+        let (st, a_prop) = http_post(&alice_peer.base_url, "/channels/propose-turn", &prop_body.to_string());
+        assert_eq!(st, 200, "alice propose turn {turn_num}: {a_prop}");
+
+        let hub_prop_body = serde_json::json!({
+            "channel_id": channel_id_hex,
+            "variable_part": wire_vp,
+            "proposer": alice_account.address.to_string(),
+            "proposer_sig": a_prop["sig"],
+        });
+        let (st, h_prop) = http_post(&hub_peer.base_url, "/channels/propose-turn", &hub_prop_body.to_string());
+        assert_eq!(st, 200, "hub propose turn {turn_num}: {h_prop}");
+
+        let sign_body = serde_json::json!({
+            "channel_id": channel_id_hex,
+            "signer": manifest.hub_custodian.to_string(),
+            "sig": h_prop["sig"],
+        });
+        let (st, a_out) = http_post(&alice_peer.base_url, "/channels/sign-turn", &sign_body.to_string());
+        assert_eq!(st, 200, "alice sign turn {turn_num}: {a_out}");
+        assert_eq!(a_out["status"], Value::String("unanimous".to_string()), "{a_out}");
+
+        let a_sig = nitro_peer::channel_signature_from_wire(
+            &serde_json::from_value(a_prop["sig"].clone()).expect("wire alice sig"),
+        )
+        .expect("alice ChannelSignature");
+        let h_sig = nitro_peer::channel_signature_from_wire(
+            &serde_json::from_value(h_prop["sig"].clone()).expect("wire hub sig"),
+        )
+        .expect("hub ChannelSignature");
+        (a_sig, h_sig, a_out)
+    };
+
+    let (alice_sig1, hub_sig1, _out1) = co_sign(1);
+    let (_alice_sig2, _hub_sig2, out2) = co_sign(2);
+    let checkpoint_calldata_hex = out2["calldata_hex"].as_str().expect("turn 2 calldata_hex").to_string();
+
+    // --- 4. Arm watchtower with exact FROST-signed turn-2 calldata_hex & clear live stale challenge ---
+    let challenge_from_block = client.block_number().expect("eth_blockNumber");
+    let watchtower = FixturenetDaemon::spawn(
+        &manifest,
+        &rpc_url,
+        &scratch_db_path("frost-e2e-watchtower"),
+        challenge_from_block,
+        Some(&checkpoint_signer_hex),
+    );
+    let (st, resp) = http_post(&watchtower.base_url, "/action", r#"{"type":"Shield","amount":100}"#);
+    assert_eq!(st, 200, "Shield: {resp}");
+    let (st, resp) = http_post(
+        &watchtower.base_url,
+        "/action",
+        &format!(r#"{{"type":"OpenYieldChannel","channel_id":{channel_nonce},"amount":100}}"#),
+    );
+    assert_eq!(st, 200, "OpenYieldChannel: {resp}");
+    let (st, resp) = http_post(&watchtower.base_url, "/action", r#"{"type":"AccrueYield","delta":1}"#);
+    assert_eq!(st, 200, "AccrueYield: {resp}");
+
+    let register_body = format!(
+        r#"{{"channel_id":{channel_nonce},"held_turn":2,"calldata_hex":"{checkpoint_calldata_hex}"}}"#
+    );
+    let (st, resp) = http_post(&watchtower.base_url, "/watchtower/register-checkpoint", &register_body);
+    assert_eq!(st, 200, "register-checkpoint: {resp}");
+
+    let turn1_candidate = nitro_abi::SignedVariablePart {
+        variable_part: nitro_abi::VariablePart { outcome: Vec::new(), app_data: Vec::new(), turn_num: 1, is_final: false },
+        sigs: vec![alice_sig1, hub_sig1],
+    };
+    let alice_signing_key =
+        PersonaSigningKey::from_key_material(Zeroizing::new(alice_account.private_key)).expect("alice signing key");
+    let turn1_state_hash = nitro_abi::state_hash_of(expected_channel_id, &turn1_candidate.variable_part);
+    let challenge_digest = nitro_abi::forcemove_challenge_digest(turn1_state_hash);
+    let challenger_sig = channel_signature_from_raw(&alice_signing_key.sign_raw_digest(challenge_digest.0));
+    let challenge_calldata = {
+        let mut out = nitro_abi::challenge_selector().to_vec();
+        out.extend_from_slice(&nitro_abi::encode_challenge_args(&fixed_part, &[], &turn1_candidate, &challenger_sig));
+        out
+    };
+
+    let broadcaster_hex = format!("0x{}", armada_crypto::hex::encode(adversary_account.private_key));
+    let broadcaster = raw_tx::LocalSigner::from_private_key_hex(&broadcaster_hex).expect("adversary signer");
+    let challenge_tx_hash = broadcaster
+        .sign_and_send(
+            &client,
+            manifest.chain_id,
+            manifest.adjudicator,
+            &challenge_calldata,
+            checkpoint_abi::CHECKPOINT_GAS_LIMIT,
+        )
+        .unwrap_or_else(|e| panic!("FROST-signed challenge() broadcast failed: {e}"));
+
+    let challenge_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match client.get_transaction_receipt_status(challenge_tx_hash).expect("eth_getTransactionReceipt") {
+            Some(receipt_status) => {
+                assert!(receipt_status.confirmed, "FROST challenge() {challenge_tx_hash} reverted on-chain");
+                break;
+            }
+            None => {
+                assert!(Instant::now() < challenge_deadline, "FROST challenge() did not confirm within 30s");
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+
+    let watch_deadline = Instant::now() + Duration::from_secs(60);
+    let cleared_topic = B256::from(armada_crypto::keccak256("ChallengeCleared(bytes32,uint48)").0);
+    loop {
+        let head = client.block_number().expect("eth_blockNumber");
+        let logs = client
+            .get_logs(manifest.adjudicator, challenge_from_block, head, Some(&[cleared_topic]))
+            .expect("get_logs ChallengeCleared");
+        if let Some(log) = logs.iter().find(|l| l.topics.get(1) == Some(&expected_channel_id)) {
+            let new_turn = U256::from_be_slice(&log.data[..32]).to::<u64>();
+            assert_eq!(new_turn, 2, "expected ChallengeCleared newTurnNumRecord == 2, got {new_turn}");
+            break;
+        }
+        assert!(
+            Instant::now() < watch_deadline,
+            "watchtower did not clear FROST-signed challenge() within 60s for channel {expected_channel_id}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}

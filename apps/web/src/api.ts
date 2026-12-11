@@ -125,6 +125,8 @@ export interface DaemonConfig {
     readonly consensus_app: string | null;
   };
   readonly wallet_address: string | null;
+  readonly peer_address?: string | null;
+  readonly peer_kind?: "eoa" | "hub_custodian_frost" | null;
   readonly capabilities: {
     readonly live_executor: boolean;
     readonly prover: boolean;
@@ -773,22 +775,88 @@ export async function getActionReceipts(
 }
 
 /**
- * A generic multi-party state-channel turn-taking primitive — distinct
- * from `ClientMode`'s single HubCustodian yield channel (`OpenYieldChannel`/
- * `ChannelOpen` above, already served by `postAction` through `/action`).
- * `crates/daemon` does not wire a `/channels/*` HTTP family in this
- * worktree yet; these typed clients are the forward contract for it, same
- * status as `getActionReceipts` above.
+ * Real Nitro P2P turn-taking wire DTOs matching `crates/daemon/src/nitro_peer.rs`
+ * byte-for-byte (`POST /channels/open`, `POST /channels/propose-turn`,
+ * `POST /channels/sign-turn`, `GET /channels`, `GET /channels/:id`).
  */
-export interface ChannelSummary {
-  readonly channel_id: number;
-  readonly participants: readonly string[];
-  readonly turn_num: number;
-  readonly status: "open" | "closed" | "disputed";
+export interface WireAllocation {
+  readonly destination: string;
+  readonly amount: string;
+  readonly allocation_type: number;
+  readonly metadata_hex: string;
 }
 
+export interface WireAssetMetadata {
+  readonly asset_type: number;
+  readonly metadata_hex: string;
+}
+
+export interface WireSingleAssetExit {
+  readonly asset: string;
+  readonly asset_metadata: WireAssetMetadata;
+  readonly allocations: readonly WireAllocation[];
+}
+
+export interface WireVariablePart {
+  readonly outcome: readonly WireSingleAssetExit[];
+  readonly app_data_hex: string;
+  readonly turn_num: number;
+  readonly is_final: boolean;
+}
+
+export interface WireChannelSignature {
+  readonly v: number;
+  readonly r: string;
+  readonly s: string;
+  readonly raw_hex: string;
+}
+
+export interface WireFixedPart {
+  readonly participants: readonly string[];
+  readonly channel_nonce: number;
+  readonly app_definition: string;
+  readonly challenge_duration: number;
+}
+
+export type WireChannelKind =
+  | { readonly kind: "Ledger" }
+  | { readonly kind: "Virtual"; readonly ledger_channel_id: string };
+
+export interface WireSignatureEntry {
+  readonly participant: string;
+  readonly sig: WireChannelSignature;
+}
+
+export interface WireTurnSnapshot {
+  readonly variable_part: WireVariablePart;
+  readonly sigs: readonly WireSignatureEntry[];
+}
+
+export interface NitroChannelRecord {
+  readonly channel_id: string;
+  readonly fixed_part: WireFixedPart;
+  readonly kind: WireChannelKind;
+  readonly latest_turn: WireTurnSnapshot | null;
+  readonly pending_turn: WireTurnSnapshot | null;
+  readonly held_collateral_commitment: string | null;
+}
+
+export type NitroTurnOutcome =
+  | {
+      readonly status: "partial";
+      readonly signer_count: number;
+      readonly participant_count: number;
+    }
+  | {
+      readonly status: "unanimous";
+      readonly channel_id: string;
+      readonly channel_nonce: number;
+      readonly held_turn: number;
+      readonly calldata_hex: string;
+    };
+
 export interface ChannelsListResponse {
-  readonly channels: readonly ChannelSummary[];
+  readonly channels: readonly NitroChannelRecord[];
 }
 
 /** `GET /channels`: every state channel this daemon instance is a party to. */
@@ -798,18 +866,29 @@ export async function listChannels(
   return getJson<ChannelsListResponse>(`${baseUrl}/channels`);
 }
 
+/** `GET /channels/:id`: full persisted state of one Nitro channel. */
+export async function getChannel(
+  baseUrl: string,
+  channelIdHex: string,
+): Promise<NitroChannelRecord> {
+  return getJson<NitroChannelRecord>(`${baseUrl}/channels/${channelIdHex}`);
+}
+
 export interface OpenChannelRequest {
-  readonly channel_id: number;
-  readonly participants: readonly string[];
-  readonly amount: number;
+  readonly fixed_part: WireFixedPart;
+  readonly initial_outcome: readonly WireSingleAssetExit[];
+  readonly kind: WireChannelKind;
+  readonly proposer?: string;
+  readonly proposer_sig?: WireChannelSignature;
 }
 
 export interface OpenChannelResponse {
-  readonly channel_id: number;
-  readonly status: "open";
+  readonly channel_id: string;
+  readonly sig: WireChannelSignature;
+  readonly outcome: NitroTurnOutcome;
 }
 
-/** `POST /channels/open`: opens a new multi-party state channel. */
+/** `POST /channels/open`: proposes a new Nitro channel (or accepts a peer's proposal when `proposer` + `proposer_sig` are set). */
 export async function openChannel(
   baseUrl: string,
   request: OpenChannelRequest,
@@ -820,18 +899,18 @@ export async function openChannel(
 }
 
 export interface ProposeTurnRequest {
-  readonly channel_id: number;
-  readonly turn_num: number;
-  readonly state_hex: string;
+  readonly channel_id: string;
+  readonly variable_part: WireVariablePart;
+  readonly proposer?: string;
+  readonly proposer_sig?: WireChannelSignature;
 }
 
 export interface ProposeTurnResponse {
-  readonly channel_id: number;
-  readonly turn_num: number;
-  readonly digest_hex: string;
+  readonly sig: WireChannelSignature;
+  readonly outcome: NitroTurnOutcome;
 }
 
-/** `POST /channels/propose-turn`: proposes the next turn's state for a co-signer to counter-sign. */
+/** `POST /channels/propose-turn`: proposes the next turn (or counter-signs a peer's proposed turn when `proposer` + `proposer_sig` are set). */
 export async function proposeTurn(
   baseUrl: string,
   request: ProposeTurnRequest,
@@ -845,23 +924,17 @@ export async function proposeTurn(
 }
 
 export interface SignTurnRequest {
-  readonly channel_id: number;
-  readonly turn_num: number;
-  readonly signature_hex: string;
+  readonly channel_id: string;
+  readonly signer: string;
+  readonly sig: WireChannelSignature;
 }
 
-export interface SignTurnResponse {
-  readonly channel_id: number;
-  readonly turn_num: number;
-  readonly accepted: boolean;
-}
-
-/** `POST /channels/sign-turn`: counter-signs a previously proposed turn. */
+/** `POST /channels/sign-turn`: verifies and merges a peer's signature (ECDSA or 96-byte FROST EIP-1271) into the channel's pending turn. */
 export async function signTurn(
   baseUrl: string,
   request: SignTurnRequest,
-): Promise<SignTurnResponse> {
-  return postJson<SignTurnResponse>(baseUrl, "/channels/sign-turn", request, [
+): Promise<NitroTurnOutcome> {
+  return postJson<NitroTurnOutcome>(baseUrl, "/channels/sign-turn", request, [
     200,
   ]);
 }

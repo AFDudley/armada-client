@@ -707,10 +707,20 @@ test("listChannels GETs /channels", async () => {
   const wire = {
     channels: [
       {
-        channel_id: 1,
-        participants: ["0xa", "0xb"],
-        turn_num: 3,
-        status: "open",
+        channel_id: "0x" + "11".repeat(32),
+        fixed_part: {
+          participants: [
+            "0x000000000000000000000000000000000000000a",
+            "0x000000000000000000000000000000000000000b",
+          ],
+          channel_nonce: 1,
+          app_definition: "0x0000000000000000000000000000000000003002",
+          challenge_duration: 1000,
+        },
+        kind: { kind: "Ledger" as const },
+        latest_turn: null,
+        pending_turn: null,
+        held_collateral_commitment: null,
       },
     ],
   };
@@ -721,63 +731,98 @@ test("listChannels GETs /channels", async () => {
   });
 });
 
-test("openChannel POSTs /channels/open with the participants and amount", async () => {
-  await withFakeFetch(
-    [jsonResponse(200, { channel_id: 1, status: "open" })],
-    async (calls) => {
-      const response = await openChannel("http://daemon.local", {
-        channel_id: 1,
-        participants: ["0xa", "0xb"],
-        amount: 100,
-      });
-      assert.deepStrictEqual(response, { channel_id: 1, status: "open" });
-      assert.strictEqual(calls[0].url, "http://daemon.local/channels/open");
+test("openChannel POSTs /channels/open with the real Nitro FixedPart wire DTO", async () => {
+  const sig = {
+    v: 27,
+    r: "0x" + "22".repeat(32),
+    s: "0x" + "33".repeat(32),
+    raw_hex: "0x",
+  };
+  const wire = {
+    channel_id: "0x" + "11".repeat(32),
+    sig,
+    outcome: {
+      status: "partial" as const,
+      signer_count: 1,
+      participant_count: 2,
     },
-  );
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await openChannel("http://daemon.local", {
+      fixed_part: {
+        participants: [
+          "0x000000000000000000000000000000000000000a",
+          "0x000000000000000000000000000000000000000b",
+        ],
+        channel_nonce: 1,
+        app_definition: "0x0000000000000000000000000000000000003002",
+        challenge_duration: 1000,
+      },
+      initial_outcome: [],
+      kind: { kind: "Ledger" },
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/channels/open");
+  });
 });
 
-test("proposeTurn POSTs /channels/propose-turn with the proposed state", async () => {
-  await withFakeFetch(
-    [jsonResponse(200, { channel_id: 1, turn_num: 2, digest_hex: "0xdd" })],
-    async (calls) => {
-      const response = await proposeTurn("http://daemon.local", {
-        channel_id: 1,
-        turn_num: 2,
-        state_hex: "0xee",
-      });
-      assert.deepStrictEqual(response, {
-        channel_id: 1,
-        turn_num: 2,
-        digest_hex: "0xdd",
-      });
-      assert.strictEqual(
-        calls[0].url,
-        "http://daemon.local/channels/propose-turn",
-      );
+test("proposeTurn POSTs /channels/propose-turn with the real Nitro VariablePart wire DTO", async () => {
+  const sig = {
+    v: 0,
+    r: "0x" + "00".repeat(32),
+    s: "0x" + "00".repeat(32),
+    raw_hex: "0x" + "aa".repeat(96),
+  };
+  const wire = {
+    sig,
+    outcome: {
+      status: "unanimous" as const,
+      channel_id: "0x" + "11".repeat(32),
+      channel_nonce: 1,
+      held_turn: 2,
+      calldata_hex: "0xdeadbeef",
     },
-  );
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await proposeTurn("http://daemon.local", {
+      channel_id: "0x" + "11".repeat(32),
+      variable_part: {
+        outcome: [],
+        app_data_hex: "0x",
+        turn_num: 2,
+        is_final: false,
+      },
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(
+      calls[0].url,
+      "http://daemon.local/channels/propose-turn",
+    );
+  });
 });
 
-test("signTurn POSTs /channels/sign-turn with the counter-signature", async () => {
-  await withFakeFetch(
-    [jsonResponse(200, { channel_id: 1, turn_num: 2, accepted: true })],
-    async (calls) => {
-      const response = await signTurn("http://daemon.local", {
-        channel_id: 1,
-        turn_num: 2,
-        signature_hex: "0xff",
-      });
-      assert.deepStrictEqual(response, {
-        channel_id: 1,
-        turn_num: 2,
-        accepted: true,
-      });
-      assert.strictEqual(
-        calls[0].url,
-        "http://daemon.local/channels/sign-turn",
-      );
-    },
-  );
+test("signTurn POSTs /channels/sign-turn with the real peer signature DTO", async () => {
+  const wire = {
+    status: "unanimous" as const,
+    channel_id: "0x" + "11".repeat(32),
+    channel_nonce: 1,
+    held_turn: 2,
+    calldata_hex: "0xdeadbeef",
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await signTurn("http://daemon.local", {
+      channel_id: "0x" + "11".repeat(32),
+      signer: "0x0000000000000000000000000000000000003003",
+      sig: {
+        v: 0,
+        r: "0x" + "00".repeat(32),
+        s: "0x" + "00".repeat(32),
+        raw_hex: "0x" + "aa".repeat(96),
+      },
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/channels/sign-turn");
+  });
 });
 
 // ---------------------------------------------------------------------------
