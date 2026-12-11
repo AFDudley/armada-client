@@ -8,17 +8,25 @@
  * and `apps/web` (the browser static assets: `dist/api.js`, `dist/app.js`,
  * `index.html`, `src/styles.css`), then stages them under a release
  * directory:
- *
  *   armada-daemon                 <- launcher: exec bin/armada-daemon "$@"
  *   bin/armada-daemon             <- the compiled release binary
  *   web/index.html
  *   web/dist/{api,app}.js(.map)
  *   web/src/styles.css
+ *   web/wasm/armada_wasm.wasm     <- OPTIONAL: only when
+ *                                    `packages/wasm-core/dist/armada_wasm.wasm`
+ *                                    exists in this checkout
+ *   circuits-manifest.json        <- OPTIONAL: only with `--circuits-manifest
+ *                                    <path>` — verification metadata for the
+ *                                    circuit artifacts the release expects
+ *                                    `apps/web`'s `artifactsBaseUrl` to serve,
+ *                                    copied through byte-for-byte
  *   SHA256SUMS                    <- sha256 of every file above, relative paths
  *
- * and packs that directory into a real `.tar.gz` under `--out-dir`
- * (default `dist-release/`) via the real `tar` binary — not a Node-side
- * archive reimplementation. Zero `node` binary, zero `node_modules`, zero
+ * and packs that directory into a real ustar `.tar.gz` under `--out-dir`
+ * (default `dist-release/`) via `tar-mini.mjs` — a dependency-free Node
+ * builtin archiver, not a shelled-out system `tar` (see that module's own
+ * doc comment for why). Zero `node` binary, zero `node_modules`, zero
  * `apps/daemon` JS file anywhere in the staged tree.
  *
  * `scripts/test.mjs --verify-production-pack` is the live oracle: it runs
@@ -46,6 +54,7 @@ import { packDirToTarGz } from "./tar-mini.mjs";
 
 const VERSION = "0.1.0";
 const DAEMON_BIN_REL = "target/release/armada-daemon";
+const WASM_SRC_REL = "packages/wasm-core/dist/armada_wasm.wasm";
 
 /** Mirror `scripts/test.mjs`'s `sqliteLinkEnv`/`cargoRuntimeEnv`: outside
  * the Nix gate, `rusqlite`'s non-bundled feature links the *system*
@@ -63,7 +72,9 @@ function cargoRuntimeEnv() {
     if (!/^[a-z0-9]+-sqlite-[0-9]/.test(name)) continue;
     const libDir = join(storeDir, name, "lib");
     if (existsSync(join(libDir, "libsqlite3.so"))) {
-      const ld = process.env.LD_LIBRARY_PATH ? `${libDir}:${process.env.LD_LIBRARY_PATH}` : libDir;
+      const ld = process.env.LD_LIBRARY_PATH
+        ? `${libDir}:${process.env.LD_LIBRARY_PATH}`
+        : libDir;
       return { ...process.env, SQLITE3_LIB_DIR: libDir, LD_LIBRARY_PATH: ld };
     }
   }
@@ -73,7 +84,12 @@ function cargoRuntimeEnv() {
 function buildDaemonRelease(cwd) {
   const r = spawnSync(
     "cargo",
-    ["build", "--release", "--manifest-path", join(cwd, "crates/daemon/Cargo.toml")],
+    [
+      "build",
+      "--release",
+      "--manifest-path",
+      join(cwd, "crates/daemon/Cargo.toml"),
+    ],
     { cwd, encoding: "utf8", env: cargoRuntimeEnv() },
   );
   if (r.status !== 0) {
@@ -123,19 +139,58 @@ function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** Stage the release tree under `stageDir` (`bin/`, `web/`, the launcher),
- * then write a `SHA256SUMS` manifest over every staged file. */
-function stageRelease(cwd, stageDir, daemonBinPath) {
+/** Stage the release tree under `stageDir` (`bin/`, `web/`, the launcher,
+ * and the two optional additions below), then write a `SHA256SUMS`
+ * manifest over every staged file.
+ *
+ * `circuitsManifestPath`, when non-null, is copied byte-for-byte to
+ * `circuits-manifest.json` at the release root — verification metadata
+ * the release ships alongside the binary, never parsed or validated
+ * here (this packager has no opinion on the manifest's schema).
+ *
+ * `packages/wasm-core/dist/armada_wasm.wasm`, when present in this
+ * checkout, is copied to `web/wasm/armada_wasm.wasm`; absent, `web/wasm/`
+ * is never created — `packages/wasm-core` does not exist yet in this
+ * repo, so this is forward-compatible staging, not a current output. */
+function stageRelease(cwd, stageDir, daemonBinPath, circuitsManifestPath) {
   mkdirSync(join(stageDir, "bin"), { recursive: true });
-  writeFileSync(join(stageDir, "bin/armada-daemon"), readFileSync(daemonBinPath));
+  writeFileSync(
+    join(stageDir, "bin/armada-daemon"),
+    readFileSync(daemonBinPath),
+  );
   chmodSync(join(stageDir, "bin/armada-daemon"), 0o755);
 
   mkdirSync(join(stageDir, "web/dist"), { recursive: true });
   mkdirSync(join(stageDir, "web/src"), { recursive: true });
-  writeFileSync(join(stageDir, "web/index.html"), readFileSync(join(cwd, "apps/web/index.html")));
-  writeFileSync(join(stageDir, "web/src/styles.css"), readFileSync(join(cwd, "apps/web/src/styles.css")));
+  writeFileSync(
+    join(stageDir, "web/index.html"),
+    readFileSync(join(cwd, "apps/web/index.html")),
+  );
+  writeFileSync(
+    join(stageDir, "web/src/styles.css"),
+    readFileSync(join(cwd, "apps/web/src/styles.css")),
+  );
   for (const name of readdirSync(join(cwd, "apps/web/dist"))) {
-    writeFileSync(join(stageDir, "web/dist", name), readFileSync(join(cwd, "apps/web/dist", name)));
+    writeFileSync(
+      join(stageDir, "web/dist", name),
+      readFileSync(join(cwd, "apps/web/dist", name)),
+    );
+  }
+
+  const wasmSrc = join(cwd, WASM_SRC_REL);
+  if (existsSync(wasmSrc)) {
+    mkdirSync(join(stageDir, "web/wasm"), { recursive: true });
+    writeFileSync(
+      join(stageDir, "web/wasm/armada_wasm.wasm"),
+      readFileSync(wasmSrc),
+    );
+  }
+
+  if (circuitsManifestPath !== null) {
+    writeFileSync(
+      join(stageDir, "circuits-manifest.json"),
+      readFileSync(circuitsManifestPath),
+    );
   }
 
   writeFileSync(join(stageDir, "armada-daemon"), launcherScript());
@@ -166,22 +221,41 @@ function packTarball(stageDir, outDir) {
 
 function parseArgs(argv) {
   let outDir = "dist-release";
+  let circuitsManifest = null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--out-dir" && argv[i + 1] !== undefined) {
       outDir = argv[i + 1];
       i++;
+    } else if (argv[i] === "--circuits-manifest" && argv[i + 1] !== undefined) {
+      circuitsManifest = argv[i + 1];
+      i++;
     }
   }
-  return { outDir };
+  return { outDir, circuitsManifest };
 }
 
 function main(argv) {
   const cwd = process.cwd();
-  const { outDir } = parseArgs(argv);
+  const { outDir, circuitsManifest } = parseArgs(argv);
+
+  let circuitsManifestPath = null;
+  if (circuitsManifest !== null) {
+    circuitsManifestPath = isAbsolute(circuitsManifest)
+      ? circuitsManifest
+      : join(cwd, circuitsManifest);
+    if (!existsSync(circuitsManifestPath)) {
+      process.stderr.write(
+        `package-rust-linux.mjs: --circuits-manifest ${circuitsManifest} not found\n`,
+      );
+      process.exit(1);
+    }
+  }
 
   const daemonBinPath = buildDaemonRelease(cwd);
   if (!daemonBinPath) {
-    process.stderr.write("package-rust-linux.mjs: cargo build --release crates/daemon failed\n");
+    process.stderr.write(
+      "package-rust-linux.mjs: cargo build --release crates/daemon failed\n",
+    );
     process.exit(1);
   }
   if (!buildWebAssets(cwd)) {
@@ -191,7 +265,7 @@ function main(argv) {
 
   const stageDir = mkdtempSync(join(tmpdir(), "armada-rust-release-"));
   try {
-    stageRelease(cwd, stageDir, daemonBinPath);
+    stageRelease(cwd, stageDir, daemonBinPath, circuitsManifestPath);
 
     const resolvedOutDir = isAbsolute(outDir) ? outDir : join(cwd, outDir);
     const tarballPath = packTarball(stageDir, resolvedOutDir);
@@ -200,7 +274,10 @@ function main(argv) {
       process.exit(1);
     }
 
-    process.stdout.write(JSON.stringify({ ok: true, tarballPath, releaseName: releaseName() }) + "\n");
+    process.stdout.write(
+      JSON.stringify({ ok: true, tarballPath, releaseName: releaseName() }) +
+        "\n",
+    );
   } finally {
     rmSync(stageDir, { recursive: true, force: true });
   }
