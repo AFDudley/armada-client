@@ -34,7 +34,7 @@ import {
   getOwnedNullifier,
   getErc20Balance,
   type SnarkjsGlobal,
-  type FlatCircuitManifest,
+  type ReleaseManifest,
 } from "../dist/browser-chain.js";
 
 // ---------------------------------------------------------------------------
@@ -333,14 +333,11 @@ test("fetchVerifiedCircuitArtifacts verifies and returns all three real artifact
   const vkeyBytes = new Uint8Array([70, 80, 90]);
   const sha256 = (b: Uint8Array) =>
     createHash("sha256").update(b).digest("hex");
-  const manifest: FlatCircuitManifest = {
+  const manifest: ReleaseManifest = {
     "transact-2x2": {
-      wasm: { path: "transact-2x2/circuit.wasm", sha256: sha256(wasmBytes) },
-      zkey: { path: "transact-2x2/circuit.zkey", sha256: sha256(zkeyBytes) },
-      vkey: {
-        path: "transact-2x2/verification_key.json",
-        sha256: sha256(vkeyBytes),
-      },
+      wasm: sha256(wasmBytes),
+      zkey: sha256(zkeyBytes),
+      vkey: sha256(vkeyBytes),
     },
   };
   await withFakeFetch(
@@ -368,11 +365,11 @@ test("fetchVerifiedCircuitArtifacts fails closed when any one artifact's bytes a
   const vkeyBytes = new Uint8Array([70, 80, 90]);
   const sha256 = (b: Uint8Array) =>
     createHash("sha256").update(b).digest("hex");
-  const manifest: FlatCircuitManifest = {
+  const manifest: ReleaseManifest = {
     shape: {
-      wasm: { path: "shape/circuit.wasm", sha256: sha256(wasmBytes) },
-      zkey: { path: "shape/circuit.zkey", sha256: sha256(zkeyBytes) },
-      vkey: { path: "shape/verification_key.json", sha256: sha256(vkeyBytes) },
+      wasm: sha256(wasmBytes),
+      zkey: sha256(zkeyBytes),
+      vkey: sha256(vkeyBytes),
     },
   };
   const tamperedZkey = new Uint8Array([41, 50, 60]);
@@ -497,7 +494,7 @@ test("tryLoadArmadaWasm resolves to unavailable (never throws) on a 404", async 
   });
 });
 
-test("tryLoadArmadaWasm instantiates a real fetched WASM module and reports ready", async () => {
+test("tryLoadArmadaWasm instantiates a real fetched WASM module and reports ready with a usable core", async () => {
   // The minimal valid WebAssembly module: magic `\0asm` + version 1, zero sections.
   const emptyModule = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -506,8 +503,7 @@ test("tryLoadArmadaWasm instantiates a real fetched WASM module and reports read
     const status = await tryLoadArmadaWasm("/wasm/armada_wasm.wasm");
     assert.strictEqual(status.state, "ready");
     if (status.state === "ready") {
-      assert.ok(status.instance);
-      assert.ok(status.module);
+      assert.ok(status.core);
     }
   });
 });

@@ -17,6 +17,8 @@
  * re-derives `core_model::step`'s transition logic itself.
  */
 
+import { loadArmadaWasm, type ArmadaWasmCore } from "@armada-client/wasm-core";
+
 // ---------------------------------------------------------------------------
 // JSON-RPC 2.0 client
 // ---------------------------------------------------------------------------
@@ -164,6 +166,42 @@ export async function ethGetTransactionReceipt(
   );
 }
 
+/** `eth_estimateGas` decoded from its `0x`-hex result into a plain `bigint`. */
+export async function ethEstimateGas(
+  rpcUrl: string,
+  tx: EthCallRequest,
+): Promise<bigint> {
+  const hex = await rpcCall<string>(rpcUrl, "eth_estimateGas", [tx]);
+  return BigInt(hex);
+}
+
+/**
+ * Polls `eth_getTransactionReceipt` every `pollMs` until a receipt appears,
+ * throwing if `timeoutMs` elapses first — the one place standalone mode
+ * waits for a submitted transaction to mine, so every caller shares one
+ * polling loop instead of re-deriving its own.
+ */
+export async function waitForTransactionReceipt(
+  rpcUrl: string,
+  txHash: string,
+  timeoutMs = 60_000,
+  pollMs = 500,
+): Promise<TransactionReceipt> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const receipt = await ethGetTransactionReceipt(rpcUrl, txHash);
+    if (receipt !== null) {
+      return receipt;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `waitForTransactionReceipt: timed out after ${timeoutMs}ms waiting for ${txHash}`,
+      );
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // EIP-1193 (`window.ethereum`) adapter
 // ---------------------------------------------------------------------------
@@ -270,26 +308,21 @@ export async function verifyArtifactSha256(
 // Circuit artifact manifest (armada-circuits's flat `dev-20261209/manifest.json` layout)
 // ---------------------------------------------------------------------------
 
-export type ArtifactKind = "wasm" | "zkey" | "vkey";
-
-export interface FlatArtifactEntry {
-  readonly path: string;
-  readonly sha256: string;
+export interface ShapeArtifactDigests {
+  readonly wasm: string;
+  readonly zkey: string;
+  readonly vkey: string;
 }
 
-export type CircuitArtifacts = Readonly<
-  Record<ArtifactKind, FlatArtifactEntry>
->;
-
 /**
- * `armada-circuits`'s `dev-20261209/manifest.json`: `Record<shape, CircuitArtifacts>`
- * directly at the top level — "flat" in contrast to `armada-interface`'s
- * nested `circuits.manifest.json` (`{ circuits: Record<shape, CircuitArtifacts> }`,
- * see `packages/core/src/prover/types.ts::ArtifactManifest`). `shape` names
- * one circuit (e.g. a transact input/output arity), matching a Railgun-style
- * circuit-shape naming convention.
+ * `armada-circuits/scripts/release.sh`'s `manifest.json` and
+ * `crates/armada-prover/src/manifest.rs`'s `ReleaseManifest`: a flat
+ * `Record<shape, { wasm, zkey, vkey }>` of pinned SHA-256 digests, one
+ * schema shared byte-for-byte across the release script, the Rust prover,
+ * and this browser client — never a second, independently-shaped manifest
+ * type.
  */
-export type FlatCircuitManifest = Readonly<Record<string, CircuitArtifacts>>;
+export type ReleaseManifest = Readonly<Record<string, ShapeArtifactDigests>>;
 
 export interface VerifiedCircuitArtifacts {
   readonly wasm: Uint8Array;
@@ -316,14 +349,16 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
 }
 
 /**
- * Fetches `shape`'s `wasm`/`zkey`/`vkey` artifacts from `baseUrl` and
- * verifies each against `manifest`'s pinned SHA-256 before returning any
- * bytes — fail-closed (AC-028): a missing `shape` entry or any digest
- * mismatch throws instead of returning unverified/partial bytes.
+ * Fetches `shape`'s `main_${shape}.wasm`/`final.zkey`/`vkey.json` artifacts
+ * from `${baseUrl}/${shape}/...` (matching `armada-circuits/scripts/
+ * release.sh`'s per-shape layout) and verifies each against `manifest`'s
+ * pinned SHA-256 before returning any bytes — fail-closed (AC-028): a
+ * missing `shape` entry or any digest mismatch throws instead of
+ * returning unverified/partial bytes.
  */
 export async function fetchVerifiedCircuitArtifacts(
   baseUrl: string,
-  manifest: FlatCircuitManifest,
+  manifest: ReleaseManifest,
   shape: string,
 ): Promise<VerifiedCircuitArtifacts> {
   const entry = manifest[shape];
@@ -331,15 +366,16 @@ export async function fetchVerifiedCircuitArtifacts(
     throw new CircuitManifestError(shape);
   }
   const base = baseUrl.replace(/\/$/, "");
+  const shapeBase = `${base}/${shape}`;
   const [wasm, zkey, vkey] = await Promise.all([
-    fetchBytes(`${base}/${entry.wasm.path}`).then((b) =>
-      verifyArtifactSha256(b, entry.wasm.sha256),
+    fetchBytes(`${shapeBase}/main_${shape}.wasm`).then((b) =>
+      verifyArtifactSha256(b, entry.wasm),
     ),
-    fetchBytes(`${base}/${entry.zkey.path}`).then((b) =>
-      verifyArtifactSha256(b, entry.zkey.sha256),
+    fetchBytes(`${shapeBase}/final.zkey`).then((b) =>
+      verifyArtifactSha256(b, entry.zkey),
     ),
-    fetchBytes(`${base}/${entry.vkey.path}`).then((b) =>
-      verifyArtifactSha256(b, entry.vkey.sha256),
+    fetchBytes(`${shapeBase}/vkey.json`).then((b) =>
+      verifyArtifactSha256(b, entry.vkey),
     ),
   ]);
   return { wasm, zkey, vkey };
@@ -449,80 +485,22 @@ export async function proveWithSnarkjs(
 }
 
 // ---------------------------------------------------------------------------
-// WasmCoreBridge — a future compiled `armada_wasm.wasm` core state machine
+// WasmCoreBridge — the real compiled `armada_wasm.wasm` core, loaded
+// through `@armada-client/wasm-core`'s own browser-safe ESM wrapper
 // ---------------------------------------------------------------------------
 
-/**
- * The typed surface `apps/web` needs from a compiled `armada_wasm.wasm` (or,
- * eventually, `packages/wasm-core`'s own wrapper around it) — standalone
- * mode's single source of truth for `core_model::step`, mirroring
- * `crates/daemon`'s role in daemon mode. Neither `armada_wasm.wasm` nor
- * `packages/wasm-core` exists in this worktree yet; this interface is the
- * contract a future adapter must satisfy so this module never grows a
- * second, duplicated TypeScript state machine in the meantime.
- */
-export interface WasmCoreAdapter {
-  step(
-    mode: unknown,
-    event: unknown,
-  ): { readonly mode: unknown; readonly effect: unknown };
-}
-
 export type WasmCoreStatus =
-  | {
-      readonly state: "ready";
-      readonly instance: WebAssembly.Instance;
-      readonly module: WebAssembly.Module;
-    }
+  | { readonly state: "ready"; readonly core: ArmadaWasmCore }
   | { readonly state: "unavailable"; readonly reason: string };
 
 /**
- * Builds the one WASM import `crates/armada-wasm`'s compiled module
- * declares — `armada_wasm_host.fill_random`, satisfying `getrandom`'s
- * custom backend (`crates/armada-wasm/Cargo.toml`'s comment) via
- * `globalThis.crypto.getRandomValues`, the exact same contract
- * `packages/wasm-core/src/index.ts`'s own `loadArmadaWasm` wires. This
- * module never calls anything that actually triggers it (every export
- * `tryLoadArmadaWasm`'s own callers use — `wasm_version` — never touches
- * `getrandom`), but the symbol must resolve for `WebAssembly.instantiate`
- * to link at all; a module compiled with zero imports (this file's own
- * unit test fixture) simply never calls it either.
- */
-function buildArmadaWasmImports(): {
-  importObject: WebAssembly.Imports;
-  bind: (instance: WebAssembly.Instance) => void;
-} {
-  const state: { instance?: WebAssembly.Instance } = {};
-  const importObject: WebAssembly.Imports = {
-    armada_wasm_host: {
-      fill_random: (ptr: number, len: number): void => {
-        if (!state.instance) {
-          throw new Error(
-            "armada-wasm: fill_random called before instantiation completed",
-          );
-        }
-        const exports = state.instance.exports as unknown as {
-          memory: WebAssembly.Memory;
-        };
-        const view = new Uint8Array(exports.memory.buffer, ptr, len);
-        globalThis.crypto.getRandomValues(view);
-      },
-    },
-  };
-  return {
-    importObject,
-    bind: (instance) => {
-      state.instance = instance;
-    },
-  };
-}
-
-/**
- * Attempts to fetch and instantiate `wasmUrl`. Resolves to `"unavailable"`
- * (never throws) on any fetch or instantiation failure, so the UI can
- * render an honest status badge instead of crashing the page — standalone
- * browser mode with no `armada_wasm.wasm` deployed yet is an expected,
- * not exceptional, state.
+ * Fetches `wasmUrl`, instantiates it through `@armada-client/wasm-core`'s
+ * `loadArmadaWasm` (the one module allowed to know `armada_wasm.wasm`'s
+ * C-ABI), and returns the typed `ArmadaWasmCore`. Resolves to
+ * `"unavailable"` (never throws) on any fetch or instantiation failure, so
+ * the UI can render an honest status badge instead of crashing the page —
+ * standalone browser mode with no `armada_wasm.wasm` deployed yet is an
+ * expected, not exceptional, state.
  */
 export async function tryLoadArmadaWasm(
   wasmUrl: string,
@@ -536,43 +514,11 @@ export async function tryLoadArmadaWasm(
       };
     }
     const bytes = await res.arrayBuffer();
-    const { importObject, bind } = buildArmadaWasmImports();
-    const { instance, module } = await WebAssembly.instantiate(
-      bytes,
-      importObject,
-    );
-    bind(instance);
-    return { state: "ready", instance, module };
+    const core = await loadArmadaWasm(bytes);
+    return { state: "ready", core };
   } catch (err) {
     return { state: "unavailable", reason: String(err) };
   }
-}
-
-/**
- * Reads `wasm_version()` off an already-`tryLoadArmadaWasm`-instantiated
- * `armada_wasm.wasm` module via its `alloc`/`last_result_ptr`/
- * `last_result_len` C-ABI (`crates/armada-wasm/src/lib.rs`) — the real
- * `"armada-wasm/core-model"` identity string, never a hardcoded guess.
- * Throws if `instance` does not export that surface (e.g. the trivial
- * zero-export module `tryLoadArmadaWasm`'s own unit test instantiates).
- */
-export function readArmadaWasmVersion(instance: WebAssembly.Instance): string {
-  const exports = instance.exports as unknown as {
-    memory: WebAssembly.Memory;
-    wasm_version(): number;
-    last_result_ptr(): number;
-    last_result_len(): number;
-  };
-  const status = exports.wasm_version();
-  if (status !== 0) {
-    throw new Error(
-      `armada-wasm: wasm_version returned non-zero status ${status}`,
-    );
-  }
-  const ptr = exports.last_result_ptr();
-  const len = exports.last_result_len();
-  const bytes = new Uint8Array(exports.memory.buffer, ptr, len).slice();
-  return new TextDecoder().decode(bytes);
 }
 
 // ---------------------------------------------------------------------------

@@ -11,6 +11,9 @@
       "default": "./dist/api.js"
     }
   },
+  "dependencies": {
+    "@armada-client/wasm-core": "*"
+  },
   "scripts": {
     "build": "node build.mjs",
     "test": "tsx --test test/web.test.ts"

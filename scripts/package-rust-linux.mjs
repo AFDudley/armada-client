@@ -101,14 +101,16 @@ function buildDaemonRelease(cwd) {
 }
 
 function buildWebAssets(cwd) {
-  const tsc = join(cwd, "node_modules/.bin/tsc");
-  if (!existsSync(tsc)) return false;
-  const r = spawnSync(tsc, ["-b", "apps/web"], { cwd, encoding: "utf8" });
+  const node = process.execPath;
+  const buildScript = join(cwd, "apps/web/build.mjs");
+  const r = spawnSync(node, [buildScript], { cwd, encoding: "utf8" });
   if (r.status !== 0) process.stderr.write(r.stderr ?? "");
   return (
     r.status === 0 &&
     existsSync(join(cwd, "apps/web/dist/app.js")) &&
-    existsSync(join(cwd, "apps/web/dist/api.js"))
+    existsSync(join(cwd, "apps/web/dist/api.js")) &&
+    existsSync(join(cwd, "apps/web/dist/bundle.js")) &&
+    existsSync(join(cwd, "apps/web/dist/vendor/snarkjs.min.js"))
   );
 }
 
@@ -170,11 +172,12 @@ function stageRelease(cwd, stageDir, daemonBinPath, circuitsManifestPath) {
     join(stageDir, "web/src/styles.css"),
     readFileSync(join(cwd, "apps/web/src/styles.css")),
   );
-  for (const name of readdirSync(join(cwd, "apps/web/dist"))) {
-    writeFileSync(
-      join(stageDir, "web/dist", name),
-      readFileSync(join(cwd, "apps/web/dist", name)),
-    );
+  const webDistSrc = join(cwd, "apps/web/dist");
+  for (const file of listFilesRecursive(webDistSrc)) {
+    const rel = relative(webDistSrc, file);
+    const dest = join(stageDir, "web/dist", rel);
+    mkdirSync(join(dest, ".."), { recursive: true });
+    writeFileSync(dest, readFileSync(file));
   }
 
   const wasmSrc = join(cwd, WASM_SRC_REL);

@@ -29,12 +29,34 @@
  * complete, working browser deliverable on its own.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, copyFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
+
+function buildWasmCore() {
+  const wasmCoreIndex = join(repoRoot, "packages/wasm-core/dist/index.js");
+  if (existsSync(wasmCoreIndex)) {
+    return;
+  }
+  const tsc = join(repoRoot, "node_modules/.bin/tsc");
+  if (!existsSync(tsc)) {
+    throw new Error(
+      "node_modules/.bin/tsc not found — run `npm ci` at the repo root first",
+    );
+  }
+  const result = spawnSync(tsc, ["-b", "packages/wasm-core"], {
+    stdio: "inherit",
+    cwd: repoRoot,
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `tsc -b packages/wasm-core failed with status ${result.status}`,
+    );
+  }
+}
 
 function buildTypescript() {
   const tsc = join(repoRoot, "node_modules/.bin/tsc");
@@ -61,18 +83,11 @@ async function bundleBrowser() {
   if (!existsSync(entry)) {
     throw new Error(`${entry} missing — buildTypescript() must run first`);
   }
-  let esbuild;
-  try {
-    esbuild = await import("esbuild");
-  } catch {
-    console.warn(
-      "esbuild not found in node_modules — skipping dist/bundle.js (dist/app.js's native ESM graph still loads directly)",
-    );
-    return;
-  }
+  const esbuild = await import("esbuild");
+  const outfile = join(here, "dist/bundle.js");
   await esbuild.build({
     entryPoints: [entry],
-    outfile: join(here, "dist/bundle.js"),
+    outfile,
     bundle: true,
     format: "esm",
     platform: "browser",
@@ -80,10 +95,31 @@ async function bundleBrowser() {
     sourcemap: true,
     absWorkingDir: here,
   });
+  const bundleSource = readFileSync(outfile, "utf8");
+  if (/(?:^|[\s"'`(])node:[a-z/]+/.test(bundleSource)) {
+    throw new Error(`${outfile} contains a node: import — not browser-safe`);
+  }
+  if (bundleSource.includes("__require(")) {
+    throw new Error(
+      `${outfile} contains a __require( dynamic-require shim — not browser-safe`,
+    );
+  }
 }
 
+function copySnarkjsVendor() {
+  const src = join(repoRoot, "node_modules/snarkjs/build/snarkjs.min.js");
+  if (!existsSync(src)) {
+    throw new Error(`${src} missing — run \`npm ci\` at the repo root first`);
+  }
+  const vendorDir = join(here, "dist/vendor");
+  mkdirSync(vendorDir, { recursive: true });
+  copyFileSync(src, join(vendorDir, "snarkjs.min.js"));
+}
+
+buildWasmCore();
 buildTypescript();
 await bundleBrowser();
+copySnarkjsVendor();
 console.log(
-  "apps/web build complete: dist/api.js, dist/app.js, dist/browser-chain.js, dist/bundle.js",
+  "apps/web build complete: dist/api.js, dist/app.js, dist/browser-chain.js, dist/bundle.js, dist/vendor/snarkjs.min.js",
 );

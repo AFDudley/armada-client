@@ -41,7 +41,6 @@ import {
   Eip1193RpcAdapter,
   getPoolTreeStatus,
   tryLoadArmadaWasm,
-  readArmadaWasmVersion,
 } from "./browser-chain.js";
 
 function requireElement<T extends HTMLElement>(id: string): T {
@@ -79,8 +78,9 @@ class App {
    * Toggles between Daemon Mode (HTTP API client, `baseUrl()`) and
    * Standalone Browser RPC Mode (direct `fetch`-based JSON-RPC, `rpcUrl()`)
    * — purely a UI-surface switch; neither mode re-derives the other's
-   * state-machine logic (`postAction` still owns daemon mode, a future
-   * `WasmCoreAdapter` would own standalone mode — see `browser-chain.ts`).
+   * state-machine logic (`postAction` still owns daemon mode, the real
+   * `ArmadaWasmCore` from `tryLoadArmadaWasm` owns standalone mode — see
+   * `browser-chain.ts`).
    */
   setMode(mode: "daemon" | "standalone"): void {
     this.activeMode = mode;
@@ -659,7 +659,7 @@ class App {
       return;
     }
     try {
-      const version = readArmadaWasmVersion(status.instance);
+      const version = status.core.version();
       badge.dataset.state = "ready";
       badge.textContent = `ready: ${version}`;
     } catch (err) {

@@ -79,6 +79,8 @@ export interface ActionResponse {
   accepted: boolean;
   mode: ClientMode;
   effect: ClientEffect;
+  receipt?: ActionReceipt;
+  receipts?: readonly ActionReceipt[];
 }
 
 /** Raised when the daemon's HTTP response cannot be the typed shape above —
@@ -122,11 +124,13 @@ export async function getState(baseUrl: string): Promise<StateResponse> {
 export async function postAction(
   baseUrl: string,
   event: ClientEvent,
+  opts?: { calldata?: string; transfer_calldata?: string },
 ): Promise<ActionResponse> {
+  const body = opts === undefined ? event : { ...event, ...opts };
   const response = await fetch(`${baseUrl}/action`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(event),
+    body: JSON.stringify(body),
   });
   if (response.status !== 200 && response.status !== 422) {
     throw new DaemonApiError(
@@ -135,6 +139,72 @@ export async function postAction(
     );
   }
   return (await response.json()) as ActionResponse;
+}
+
+export interface PoolStatusResponse {
+  readonly tree_number: number;
+  readonly next_leaf_index: number;
+  readonly merkle_root: string;
+  readonly tracked_notes: number;
+}
+
+/** `GET /pool/status` (`crates/daemon/src/server.rs::pool_status`): the
+ * daemon's own in-process `PoolScanner`'s Merkle tree position. `404` means
+ * the daemon was started without `--pool-wallet`. */
+export async function getPoolStatus(
+  baseUrl: string,
+): Promise<PoolStatusResponse> {
+  return getJson<PoolStatusResponse>(`${baseUrl}/pool/status`);
+}
+
+export interface PoolSyncResponse extends PoolStatusResponse {
+  readonly ingested: number;
+}
+
+/** `POST /pool/sync` (`crates/daemon/src/server.rs::pool_sync`): syncs the
+ * daemon's `PoolScanner` over `[from_block, to_block]` and returns the
+ * post-sync status plus `ingested` (the number of logs just applied). */
+export async function postPoolSync(
+  baseUrl: string,
+  request: { from_block: number; to_block: number },
+): Promise<PoolSyncResponse> {
+  return postJson<PoolSyncResponse>(baseUrl, "/pool/sync", request, [200]);
+}
+
+export interface ProveRequest {
+  readonly shape: string;
+  readonly inputs: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface G1PointHex {
+  readonly x: string;
+  readonly y: string;
+}
+
+export interface G2PointHex {
+  readonly x: readonly [string, string];
+  readonly y: readonly [string, string];
+}
+
+export interface ProveResponse {
+  readonly proof: {
+    readonly a: G1PointHex;
+    readonly b: G2PointHex;
+    readonly c: G1PointHex;
+  };
+  readonly public_signals: readonly string[];
+}
+
+/** `POST /prover/prove` (`crates/daemon/src/server.rs::prover_prove`):
+ * every input signal is an array of `0x`-prefixed hex BN254 scalar-field
+ * elements (a scalar signal still supplies a one-element array). Returns
+ * the already-self-verified real Groth16 proof as `0x`-hex coordinates.
+ * `404` means the daemon was started without `--prover`. */
+export async function postProverProve(
+  baseUrl: string,
+  request: ProveRequest,
+): Promise<ProveResponse> {
+  return postJson<ProveResponse>(baseUrl, "/prover/prove", request, [200]);
 }
 
 export interface BackupEnvelope {
