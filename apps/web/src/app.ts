@@ -9,6 +9,8 @@
  * No `node:*` import, no duplicated state-machine logic.
  */
 
+import "./global-polyfill.js";
+import { toBeHex } from "ethers";
 import {
   getHealth,
   getState,
@@ -29,9 +31,14 @@ import {
   submitEoi,
   recallEoi,
   signDealAndPay,
+  getConfig,
+  postPoolSync,
+  postPoolMerkleProof,
   DaemonApiError,
   type ClientEvent,
+  type ClientMode,
   type BackupEnvelope,
+  type DaemonConfig,
 } from "./api.js";
 import {
   ethChainId,
@@ -40,8 +47,30 @@ import {
   detectEip1193Provider,
   Eip1193RpcAdapter,
   getPoolTreeStatus,
+  getErc20Balance,
+  waitForTransactionReceipt,
   tryLoadArmadaWasm,
+  type SnarkjsGlobal,
+  type ReleaseManifest,
 } from "./browser-chain.js";
+import {
+  initBrowserWallet,
+  createLiveDaemonProver,
+  createLiveBrowserProver,
+  createDaemonRustProver,
+  createBrowserSnarkjsProver,
+  buildLiveShieldTx,
+  buildLiveDepositFromNoteTx,
+  buildLiveDepositTopUpTx,
+  buildLiveConcludeAndTransferTxs,
+  buildLiveUnshieldTx,
+  scanPoolMerkleTree,
+  type BrowserWallet,
+  type SpendableNote,
+  type PoolMerkleTreeHandle,
+  type ConcludeAndTransferParams,
+} from "./wallet-flow.js";
+import type { ArmadaWasmCore } from "@armada-client/wasm-core";
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -59,12 +88,32 @@ function requireNumber(input: HTMLInputElement): number {
   return value;
 }
 
+/** Best-effort optional global `snarkjs` — absent until Standalone Browser
+ * Mode's `ensureSnarkjsLoaded` lazy-loads the vendor script. */
+function getSnarkjsGlobal(): SnarkjsGlobal | undefined {
+  const globalWithSnarkjs = globalThis as { snarkjs?: SnarkjsGlobal };
+  return globalWithSnarkjs.snarkjs;
+}
+
 class App {
   private readonly baseUrlInput = requireElement<HTMLInputElement>("base-url");
   private readonly modeDisplay = requireElement<HTMLElement>("mode-display");
   private readonly log = requireElement<HTMLElement>("log");
   private backupEnvelope: BackupEnvelope | null = null;
   private activeMode: "daemon" | "standalone" = "daemon";
+  private daemonConfig: DaemonConfig | null = null;
+  private wasmCore: ArmadaWasmCore | null = null;
+  private livePoolSyncedThrough = 0;
+  private liveShieldedNote: (SpendableNote & { commitmentHex: string }) | null =
+    null;
+  private liveHeldNote:
+    | (SpendableNote & { channelId: string; commitmentHex: string })
+    | null = null;
+  private liveFinalSettlement: ConcludeAndTransferParams | null = null;
+  private liveChannelParticipants: readonly string[] = [];
+  private standaloneWallet: BrowserWallet | null = null;
+  private standaloneShieldedNote: SpendableNote | null = null;
+  private standaloneMode: ClientMode = { type: "Idle" };
 
   private baseUrl(): string {
     return this.baseUrlInput.value.replace(/\/$/, "");
@@ -117,6 +166,301 @@ class App {
     }
   }
 
+  private isLiveCapable(): boolean {
+    return (
+      this.daemonConfig?.capabilities.live_executor === true &&
+      this.daemonConfig.capabilities.prover === true &&
+      this.daemonConfig.capabilities.pool_wallet === true
+    );
+  }
+
+  private requireWasmCore(): ArmadaWasmCore {
+    if (this.wasmCore === null) {
+      throw new Error("armada_wasm.wasm core not loaded — connect() first");
+    }
+    return this.wasmCore;
+  }
+
+  private requireLiveContracts(): {
+    usdc: string;
+    pool: string;
+    adjudicator: string;
+  } {
+    const contracts = this.daemonConfig?.contracts;
+    if (
+      contracts?.usdc == null ||
+      contracts.pool == null ||
+      contracts.adjudicator == null
+    ) {
+      throw new Error(
+        "daemon config has no usdc/pool/adjudicator address — connect() first",
+      );
+    }
+    return {
+      usdc: contracts.usdc,
+      pool: contracts.pool,
+      adjudicator: contracts.adjudicator,
+    };
+  }
+
+  private async liveWallet(): Promise<BrowserWallet> {
+    const rootSecretHex =
+      requireElement<HTMLInputElement>("wallet-root-secret").value;
+    return initBrowserWallet(rootSecretHex);
+  }
+
+  /** Syncs the daemon's `PoolScanner` over every block since the last live
+   * sync this session ran (never from genesis on every call). */
+  private async livePoolSync(): Promise<void> {
+    const toBlock = await ethBlockNumber(this.rpcUrl());
+    if (toBlock < this.livePoolSyncedThrough) {
+      return;
+    }
+    await postPoolSync(this.baseUrl(), {
+      from_block: this.livePoolSyncedThrough,
+      to_block: toBlock,
+    });
+    this.livePoolSyncedThrough = toBlock + 1;
+  }
+
+  private async liveShield(grossAmount: bigint): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    try {
+      const wallet = await this.liveWallet();
+      const contracts = this.requireLiveContracts();
+      const plan = await buildLiveShieldTx(
+        wallet,
+        contracts.usdc,
+        contracts.pool,
+        grossAmount,
+      );
+      const response = await postAction(
+        this.baseUrl(),
+        { type: "Shield", amount: Number(plan.netAmount) },
+        { calldata: plan.shieldCalldata },
+      );
+      this.appendLog(
+        `Shield (live) -> accepted=${response.accepted} effect=${response.effect.type}`,
+      );
+      await this.livePoolSync();
+      this.liveShieldedNote = {
+        random: plan.randomHex,
+        value: plan.netAmount,
+        position: -1,
+        commitmentHex: plan.commitmentHex,
+      };
+      await this.refreshState();
+      output.textContent = JSON.stringify(
+        {
+          step: "shield",
+          netAmount: plan.netAmount.toString(10),
+          commitment: plan.commitmentHex,
+        },
+        null,
+        2,
+      );
+    } catch (err) {
+      this.appendLog(`live shield error: ${String(err)}`);
+    }
+  }
+
+  private async liveOpenChannel(
+    channelId: number,
+    amount: number,
+  ): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    try {
+      if (this.liveShieldedNote === null) {
+        throw new Error("no live shielded note yet — run live Shield first");
+      }
+      const wallet = await this.liveWallet();
+      const wasmCore = this.requireWasmCore();
+      const contracts = this.requireLiveContracts();
+      await this.livePoolSync();
+      const proof = await postPoolMerkleProof(
+        this.baseUrl(),
+        this.liveShieldedNote.commitmentHex,
+      );
+      const note: SpendableNote = {
+        random: this.liveShieldedNote.random,
+        value: this.liveShieldedNote.value,
+        position: proof.leaf_index,
+      };
+      // `wasmCore.depositBinding`/`AdjudicatorSol.depositFromNote` both
+      // take a real `bytes32 channelId` (on-chain,
+      // `keccak256(abi.encode(FixedPart))` via `getChannelId`);
+      // `core_model`'s own `ClientEvent.channel_id` is a plain small
+      // integer (the pure state machine's abstract channel identity,
+      // with no `FixedPart` UI to derive a real one from). This app's
+      // live wiring maps the integer straight into a left-padded
+      // `bytes32` as the on-chain channel identity — an honest,
+      // deterministic simplification, not a fabricated one, since this
+      // UI never collected real multi-party `FixedPart` fields to begin
+      // with.
+      const channelIdHex = toBeHex(BigInt(channelId), 32);
+      const prover = createLiveDaemonProver(
+        createDaemonRustProver(this.baseUrl()),
+      );
+      const depositPlan = await buildLiveDepositFromNoteTx(
+        wallet,
+        wasmCore,
+        prover,
+        {
+          note,
+          merkleRoot: BigInt(proof.merkle_root),
+          merkleProofElements: proof.path_elements.map((e) => BigInt(e)),
+          treeNumber: proof.tree_number,
+          usdcAddress: contracts.usdc,
+          poolAddress: contracts.pool,
+          adjudicatorAddress: contracts.adjudicator,
+          channelId: channelIdHex,
+          expectedHeld: 0n,
+          chainId: this.daemonConfig?.chain_id ?? 0,
+        },
+      );
+      const response = await postAction(
+        this.baseUrl(),
+        { type: "OpenYieldChannel", channel_id: channelId, amount },
+        { calldata: depositPlan.calldata },
+      );
+      this.appendLog(
+        `OpenYieldChannel (live) -> accepted=${response.accepted} effect=${response.effect.type}`,
+      );
+      await this.livePoolSync();
+      this.liveHeldNote = {
+        random: depositPlan.depositRandomHex,
+        value: this.liveShieldedNote.value,
+        position: -1,
+        channelId: channelIdHex,
+        commitmentHex: depositPlan.depositCommitment,
+      };
+      await this.refreshState();
+      output.textContent = JSON.stringify(
+        {
+          step: "openChannel",
+          depositCommitment: depositPlan.depositCommitment,
+        },
+        null,
+        2,
+      );
+    } catch (err) {
+      this.appendLog(`live open-channel error: ${String(err)}`);
+    }
+  }
+
+  /**
+   * The daemon's own already-committed `SubmitConcludeShield` route
+   * (`crates/daemon/src/executor.rs`) validates `calldata` as a real
+   * `ArmadaNitroAdjudicator.conclude()` call and its OPTIONAL
+   * `transfer_calldata` as a plain `IERC20.transfer(address,uint256)` —
+   * never a Groth16-proved shielded settlement (see
+   * `wallet-flow.ts::buildLiveConcludeAndTransferTxs`'s own doc comment
+   * for the evidence). `window.__armadaApp.setLiveFinalState(...)` is
+   * this app's CDP-driven seam for supplying the real co-signed
+   * `FixedPart`/`SignedVariablePart` (co-signing itself runs over the
+   * already-existing generic `/channels/*` turn-taking routes, outside
+   * this method).
+   */
+  private async liveSettle(): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    try {
+      const state = await getState(this.baseUrl());
+      if (state.mode.type === "Settling") {
+        const response = await postAction(this.baseUrl(), {
+          type: "SettleShield",
+        });
+        this.appendLog(
+          `SettleShield (live) -> accepted=${response.accepted} effect=${response.effect.type}`,
+        );
+        await this.refreshState();
+        return;
+      }
+      if (state.mode.type !== "Challenged") {
+        throw new Error(
+          `SettleShield (live) needs mode Challenged or Settling, got ${state.mode.type}`,
+        );
+      }
+      if (this.liveFinalSettlement === null) {
+        throw new Error(
+          "no live final settlement supplied — call window.__armadaApp.setLiveFinalState(...) first",
+        );
+      }
+      const plan = buildLiveConcludeAndTransferTxs(this.liveFinalSettlement);
+      const response = await postAction(
+        this.baseUrl(),
+        { type: "SettleShield" },
+        {
+          calldata: plan.concludeCalldata,
+          transfer_calldata: plan.transferCalldata,
+        },
+      );
+      this.appendLog(
+        `SettleShield (live, conclude+transfer) -> accepted=${response.accepted} effect=${response.effect.type}`,
+      );
+      await this.refreshState();
+      output.textContent = JSON.stringify({ step: "settle" }, null, 2);
+    } catch (err) {
+      this.appendLog(`live settle error: ${String(err)}`);
+    }
+  }
+
+  /** Unshields `liveShieldedNote` directly — after `liveSettle` above, the
+   * channel's settled `total` already left the shielded pool as a plain
+   * `IERC20.transfer` (the real daemon's own two-step `SubmitConcludeShield`
+   * route), so there is no shielded settlement note left to unshield for
+   * that specific path; this targets whichever shielded note this session
+   * most recently tracked (the original `liveShield` note, when a channel
+   * was never opened at all). */
+  private async liveUnshield(amount: bigint): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    try {
+      if (this.liveShieldedNote === null) {
+        throw new Error(
+          "no live shielded note tracked — run live Shield first",
+        );
+      }
+      const wallet = await this.liveWallet();
+      const contracts = this.requireLiveContracts();
+      await this.livePoolSync();
+      const proof = await postPoolMerkleProof(
+        this.baseUrl(),
+        this.liveShieldedNote.commitmentHex,
+      );
+      const note: SpendableNote = {
+        random: this.liveShieldedNote.random,
+        value: this.liveShieldedNote.value,
+        position: proof.leaf_index,
+      };
+      const prover = createLiveDaemonProver(
+        createDaemonRustProver(this.baseUrl()),
+      );
+      const plan = await buildLiveUnshieldTx(wallet, prover, {
+        note,
+        merkleRoot: BigInt(proof.merkle_root),
+        merkleProofElements: proof.path_elements.map((e) => BigInt(e)),
+        treeNumber: proof.tree_number,
+        usdcAddress: contracts.usdc,
+        poolAddress: contracts.pool,
+        recipient:
+          this.daemonConfig?.wallet_address ?? wallet.keyset.shieldedAddress,
+        chainId: this.daemonConfig?.chain_id ?? 0,
+      });
+      const response = await postAction(
+        this.baseUrl(),
+        { type: "Unshield", amount: Number(amount) },
+        { calldata: plan.calldata },
+      );
+      this.appendLog(
+        `Unshield (live) -> accepted=${response.accepted} effect=${response.effect.type}`,
+      );
+      this.liveShieldedNote = null;
+      await this.refreshState();
+      output.textContent = JSON.stringify({ step: "unshield" }, null, 2);
+    } catch (err) {
+      this.appendLog(`live unshield error: ${String(err)}`);
+    }
+  }
+
   async connect(): Promise<void> {
     try {
       const health = await getHealth(this.baseUrl());
@@ -131,12 +475,42 @@ class App {
           : String(err);
       this.appendLog(`connect failed: ${message}`);
     }
+    try {
+      this.daemonConfig = await getConfig(this.baseUrl());
+      if (this.daemonConfig.contracts.pool !== null) {
+        requireElement<HTMLInputElement>("pool-address").value =
+          this.daemonConfig.contracts.pool;
+      }
+      this.appendLog(
+        `config: chain_id=${this.daemonConfig.chain_id} live_executor=${this.daemonConfig.capabilities.live_executor} prover=${this.daemonConfig.capabilities.prover} pool_wallet=${this.daemonConfig.capabilities.pool_wallet}`,
+      );
+    } catch (err) {
+      if (err instanceof DaemonApiError && err.status === 404) {
+        this.appendLog(
+          "config: unavailable (older daemon without GET /config)",
+        );
+      } else {
+        this.appendLog(`config failed: ${String(err)}`);
+      }
+    }
+    const wasmUrl = requireElement<HTMLInputElement>("wasm-url").value;
+    const status = await tryLoadArmadaWasm(wasmUrl);
+    if (status.state === "ready") {
+      this.wasmCore = status.core;
+      this.appendLog(`wasm core ready: ${status.core.version()}`);
+    } else {
+      this.appendLog(`wasm core unavailable: ${status.reason}`);
+    }
   }
 
   async shield(): Promise<void> {
     const amount = requireNumber(
       requireElement<HTMLInputElement>("shield-amount"),
     );
+    if (this.isLiveCapable()) {
+      await this.liveShield(BigInt(amount));
+      return;
+    }
     await this.runEvent({ type: "Shield", amount });
   }
 
@@ -147,6 +521,10 @@ class App {
     const amount = requireNumber(
       requireElement<HTMLInputElement>("channel-amount"),
     );
+    if (this.isLiveCapable()) {
+      await this.liveOpenChannel(channel_id, amount);
+      return;
+    }
     await this.runEvent({ type: "OpenYieldChannel", channel_id, amount });
   }
 
@@ -165,6 +543,10 @@ class App {
   }
 
   async settle(): Promise<void> {
+    if (this.isLiveCapable()) {
+      await this.liveSettle();
+      return;
+    }
     await this.runEvent({ type: "SettleShield" });
   }
 
@@ -172,6 +554,10 @@ class App {
     const amount = requireNumber(
       requireElement<HTMLInputElement>("unshield-amount"),
     );
+    if (this.isLiveCapable()) {
+      await this.liveUnshield(BigInt(amount));
+      return;
+    }
     await this.runEvent({ type: "Unshield", amount });
   }
 
@@ -669,6 +1055,316 @@ class App {
   }
 
   // -------------------------------------------------------------------------
+  // Live Wallet — real ERC-20 balance of the connected EIP-1193 account
+  // (the funding source for a real shield), independent of daemon/
+  // standalone mode.
+  // -------------------------------------------------------------------------
+
+  async refreshLiveUsdcBalance(): Promise<void> {
+    const output = requireElement<HTMLElement>("live-usdc-balance");
+    try {
+      const usdcAddress =
+        this.daemonConfig?.contracts.usdc ??
+        requireElement<HTMLInputElement>("standalone-usdc-address").value;
+      if (usdcAddress === "") {
+        throw new Error(
+          "no USDC address known — connect() (daemon mode) or fill in the standalone USDC address field",
+        );
+      }
+      const provider = detectEip1193Provider();
+      if (provider === null) {
+        throw new Error("no window.ethereum detected");
+      }
+      const [account] = await new Eip1193RpcAdapter(provider).requestAccounts();
+      const balance = await getErc20Balance(
+        this.rpcUrl(),
+        usdcAddress,
+        account,
+      );
+      output.textContent = `account ${account}: ${balance.toString(10)} (raw units)`;
+    } catch (err) {
+      output.textContent = `error: ${String(err)}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Standalone Live Flow — real browser-signed shield/unshield against a
+  // live `PoolSol` deployment via the connected EIP-1193 provider, with no
+  // daemon involved anywhere in the path (`scanPoolMerkleTree` is this
+  // mode's only source of Merkle-proof data, matching the daemon's own
+  // `PoolScanner` scope — current tree only).
+  // -------------------------------------------------------------------------
+
+  private async ensureSnarkjsLoaded(): Promise<void> {
+    if (getSnarkjsGlobal() !== undefined) {
+      return;
+    }
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const script = document.createElement("script");
+    script.src = "./dist/vendor/snarkjs.min.js";
+    script.addEventListener("load", () => resolve());
+    script.addEventListener("error", () =>
+      reject(new Error("failed to load ./dist/vendor/snarkjs.min.js")),
+    );
+    document.head.appendChild(script);
+    await promise;
+  }
+
+  async standaloneShield(): Promise<void> {
+    const output = requireElement<HTMLElement>("standalone-receipts-output");
+    try {
+      const rootSecretHex =
+        requireElement<HTMLInputElement>("wallet-root-secret").value;
+      const usdcAddress = requireElement<HTMLInputElement>(
+        "standalone-usdc-address",
+      ).value;
+      const poolAddress =
+        requireElement<HTMLInputElement>("pool-address").value;
+      const grossAmount = BigInt(
+        requireNumber(
+          requireElement<HTMLInputElement>("standalone-shield-amount"),
+        ),
+      );
+      const wallet = await initBrowserWallet(rootSecretHex);
+      this.standaloneWallet = wallet;
+      const plan = await buildLiveShieldTx(
+        wallet,
+        usdcAddress,
+        poolAddress,
+        grossAmount,
+      );
+      const provider = detectEip1193Provider();
+      if (provider === null) {
+        throw new Error("no window.ethereum detected");
+      }
+      const rpcAdapter = new Eip1193RpcAdapter(provider);
+      const [account] = await rpcAdapter.requestAccounts();
+      const approveTxHash = await rpcAdapter.sendTransaction({
+        from: account,
+        to: usdcAddress,
+        data: plan.approveCalldata,
+      });
+      await waitForTransactionReceipt(this.rpcUrl(), approveTxHash);
+      const shieldTxHash = await rpcAdapter.sendTransaction({
+        from: account,
+        to: poolAddress,
+        data: plan.shieldCalldata,
+      });
+      await waitForTransactionReceipt(this.rpcUrl(), shieldTxHash);
+      const toBlock = await ethBlockNumber(this.rpcUrl());
+      const tree = await scanPoolMerkleTree(
+        this.rpcUrl(),
+        poolAddress,
+        0,
+        toBlock,
+      );
+      const position = tree.getLeaves().indexOf(plan.commitmentHex);
+      if (position < 0) {
+        throw new Error(
+          `shielded commitment ${plan.commitmentHex} not found in the scanned tree`,
+        );
+      }
+      this.standaloneShieldedNote = {
+        random: plan.randomHex,
+        value: plan.netAmount,
+        position,
+      };
+      const result = this.requireWasmCore().step(this.standaloneMode, {
+        type: "Shield",
+        amount: Number(plan.netAmount),
+      });
+      this.standaloneMode = result.mode;
+      this.modeDisplay.textContent = JSON.stringify(result.mode, null, 2);
+      output.textContent = JSON.stringify(
+        {
+          approveTxHash,
+          shieldTxHash,
+          netAmount: plan.netAmount.toString(10),
+          commitment: plan.commitmentHex,
+        },
+        null,
+        2,
+      );
+    } catch (err) {
+      output.textContent = `error: ${String(err)}`;
+    }
+  }
+
+  async standaloneUnshield(): Promise<void> {
+    const output = requireElement<HTMLElement>("standalone-receipts-output");
+    try {
+      if (
+        this.standaloneWallet === null ||
+        this.standaloneShieldedNote === null
+      ) {
+        throw new Error("run Standalone: Shield first");
+      }
+      await this.ensureSnarkjsLoaded();
+      const circuitsBaseUrl = requireElement<HTMLInputElement>(
+        "circuits-base-url",
+      ).value.replace(/\/$/, "");
+      const manifestResponse = await fetch(`${circuitsBaseUrl}/manifest.json`);
+      if (!manifestResponse.ok) {
+        throw new Error(
+          `fetch ${circuitsBaseUrl}/manifest.json failed: HTTP ${manifestResponse.status}`,
+        );
+      }
+      const manifest = (await manifestResponse.json()) as ReleaseManifest;
+      const usdcAddress = requireElement<HTMLInputElement>(
+        "standalone-usdc-address",
+      ).value;
+      const poolAddress =
+        requireElement<HTMLInputElement>("pool-address").value;
+      const provider = detectEip1193Provider();
+      if (provider === null) {
+        throw new Error("no window.ethereum detected");
+      }
+      const rpcAdapter = new Eip1193RpcAdapter(provider);
+      const [account] = await rpcAdapter.requestAccounts();
+      const toBlock = await ethBlockNumber(this.rpcUrl());
+      const tree = await scanPoolMerkleTree(
+        this.rpcUrl(),
+        poolAddress,
+        0,
+        toBlock,
+      );
+      const treeStatus = await getPoolTreeStatus(this.rpcUrl(), poolAddress);
+      const transport = createBrowserSnarkjsProver(
+        circuitsBaseUrl,
+        manifest,
+        getSnarkjsGlobal(),
+      );
+      const prover = createLiveBrowserProver(
+        transport,
+        circuitsBaseUrl,
+        manifest,
+      );
+      const note = this.standaloneShieldedNote;
+      const plan = await buildLiveUnshieldTx(this.standaloneWallet, prover, {
+        note,
+        merkleRoot: BigInt(tree.root()),
+        merkleProofElements: tree
+          .merkleProof(note.position)
+          .elements.map((e) => BigInt(e)),
+        treeNumber: Number(treeStatus.treeNumber),
+        usdcAddress,
+        poolAddress,
+        recipient: account,
+        chainId: await ethChainId(this.rpcUrl()),
+      });
+      const txHash = await rpcAdapter.sendTransaction({
+        from: account,
+        to: poolAddress,
+        data: plan.calldata,
+      });
+      await waitForTransactionReceipt(this.rpcUrl(), txHash);
+      const result = this.requireWasmCore().step(this.standaloneMode, {
+        type: "Unshield",
+        amount: Number(note.value),
+      });
+      this.standaloneMode = result.mode;
+      this.modeDisplay.textContent = JSON.stringify(result.mode, null, 2);
+      output.textContent = JSON.stringify({ txHash }, null, 2);
+      this.standaloneShieldedNote = null;
+    } catch (err) {
+      output.textContent = `error: ${String(err)}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // CDP-driven multi-party testing hooks, exposed as `window.__armadaApp`
+  // (see `main()` below) — read-only live-state inspection plus the two
+  // seams a real multi-party Nitro co-sign test needs that this single-
+  // operator UI has no button for: supplying the channel's real co-signed
+  // final state, and driving a counterparty's real on-chain `held > 0`
+  // top-up directly (there is no `core_model::ClientEvent` for a top-up —
+  // `core_model` only ever opens a channel once).
+  // -------------------------------------------------------------------------
+
+  getLiveContext(): {
+    readonly daemonConfig: DaemonConfig | null;
+    readonly liveShieldedNote: SpendableNote | null;
+    readonly liveHeldNote:
+      | (SpendableNote & { readonly channelId: string })
+      | null;
+    readonly liveChannelParticipants: readonly string[];
+    readonly standaloneMode: ClientMode;
+  } {
+    return {
+      daemonConfig: this.daemonConfig,
+      liveShieldedNote: this.liveShieldedNote,
+      liveHeldNote: this.liveHeldNote,
+      liveChannelParticipants: this.liveChannelParticipants,
+      standaloneMode: this.standaloneMode,
+    };
+  }
+
+  setLiveChannelParticipants(participants: readonly string[]): void {
+    this.liveChannelParticipants = participants;
+  }
+
+  setLiveFinalState(params: ConcludeAndTransferParams): void {
+    this.liveFinalSettlement = params;
+  }
+
+  /** Submits a real, already-proved `2x1_owned` `depositFromNote` top-up
+   * directly via the connected EIP-1193 provider (the counterparty's own
+   * signer) — bypassing the daemon's `/action` entirely, since
+   * `core_model` has no event for a top-up to route through it. */
+  async applyLiveTopUp(params: {
+    readonly note: SpendableNote;
+    readonly tree: PoolMerkleTreeHandle;
+    readonly treeNumber: number;
+  }): Promise<string> {
+    if (this.liveHeldNote === null) {
+      throw new Error("no live held note tracked — open a channel first");
+    }
+    const wallet = await this.liveWallet();
+    const wasmCore = this.requireWasmCore();
+    const contracts = this.requireLiveContracts();
+    const heldNote = this.liveHeldNote;
+    const plan = await buildLiveDepositTopUpTx(
+      wallet,
+      wasmCore,
+      createLiveDaemonProver(createDaemonRustProver(this.baseUrl())),
+      {
+        note: params.note,
+        heldNote,
+        tree: params.tree,
+        treeNumber: params.treeNumber,
+        usdcAddress: contracts.usdc,
+        poolAddress: contracts.pool,
+        adjudicatorAddress: contracts.adjudicator,
+        channelId: heldNote.channelId,
+        expectedHeld: heldNote.value,
+        chainId: this.daemonConfig?.chain_id ?? 0,
+      },
+    );
+    const provider = detectEip1193Provider();
+    if (provider === null) {
+      throw new Error(
+        "no window.ethereum detected for the counterparty top-up signer",
+      );
+    }
+    const rpcAdapter = new Eip1193RpcAdapter(provider);
+    const [account] = await rpcAdapter.requestAccounts();
+    const txHash = await rpcAdapter.sendTransaction({
+      from: account,
+      to: contracts.adjudicator,
+      data: plan.calldata,
+    });
+    await waitForTransactionReceipt(this.rpcUrl(), txHash);
+    this.liveHeldNote = {
+      random: plan.mergedRandomHex,
+      value: heldNote.value + params.note.value,
+      position: -1,
+      channelId: heldNote.channelId,
+      commitmentHex: plan.mergedCommitment,
+    };
+    return txHash;
+  }
+
+  // -------------------------------------------------------------------------
   // HubCustodian live status (daemon mode; `GET /hub-custodian/status`).
   // -------------------------------------------------------------------------
 
@@ -781,6 +1477,9 @@ function main(): void {
   bindClick("btn-eip1193-detect", () => app.detectEip1193());
   bindClick("btn-pool-tree-refresh", () => app.refreshPoolTree());
   bindClick("btn-wasm-check", () => app.checkWasmCore());
+  bindClick("btn-live-usdc-refresh", () => app.refreshLiveUsdcBalance());
+  bindClick("btn-standalone-shield", () => app.standaloneShield());
+  bindClick("btn-standalone-unshield", () => app.standaloneUnshield());
   bindClick("btn-hubcustodian-refresh", () => app.refreshHubCustodian());
   bindClick("btn-receipt-check", () => app.checkActionReceipt());
   requireElement<HTMLInputElement>("mode-daemon").addEventListener(
@@ -792,6 +1491,8 @@ function main(): void {
     () => app.setMode("standalone"),
   );
   app.setMode("daemon");
+  const globalWithArmadaApp = globalThis as { __armadaApp?: App };
+  globalWithArmadaApp.__armadaApp = app;
 }
 
 document.addEventListener("DOMContentLoaded", main);

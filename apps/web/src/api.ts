@@ -115,6 +115,58 @@ export async function getState(baseUrl: string): Promise<StateResponse> {
   return getJson<StateResponse>(`${baseUrl}/state`);
 }
 
+export interface DaemonConfig {
+  readonly chain_id: number;
+  readonly contracts: {
+    readonly usdc: string | null;
+    readonly pool: string | null;
+    readonly adjudicator: string | null;
+    readonly hub_custodian: string | null;
+    readonly consensus_app: string | null;
+  };
+  readonly wallet_address: string | null;
+  readonly capabilities: {
+    readonly live_executor: boolean;
+    readonly prover: boolean;
+    readonly pool_wallet: boolean;
+    readonly nitro_peer: boolean;
+    readonly relayer: boolean;
+  };
+}
+
+/** `GET /config` (`crates/daemon/src/server.rs::get_config`): every
+ * configured contract address plus this daemon's own real on-chain
+ * broadcast identity and which optional subsystems are actually wired —
+ * answerable even from a pure, RPC-less daemon instance. */
+export async function getConfig(baseUrl: string): Promise<DaemonConfig> {
+  return getJson<DaemonConfig>(`${baseUrl}/config`);
+}
+
+export interface PoolMerkleProofResponse {
+  readonly commitment: string;
+  readonly tree_number: number;
+  readonly leaf_index: number;
+  readonly merkle_root: string;
+  readonly path_elements: readonly string[];
+}
+
+/** `POST /pool/merkle-proof` (`crates/daemon/src/server.rs::pool_merkle_proof`):
+ * looks up the daemon's own `PoolWalletState`'s real `MerkleTree16` proof
+ * for a commitment this wallet's own scanner already recorded. `404` means
+ * the commitment was never recorded, or belongs to an already rolled-over
+ * tree (`MerkleTree16` only ever keeps the CURRENT tree's own leaves). */
+export async function postPoolMerkleProof(
+  baseUrl: string,
+  commitment: string,
+): Promise<PoolMerkleProofResponse> {
+  return postJson<PoolMerkleProofResponse>(
+    baseUrl,
+    "/pool/merkle-proof",
+    { commitment },
+    [200],
+  );
+}
+
 /**
  * Dispatch one `ClientEvent` through the daemon's `core_model::step`.
  * `200` (accepted) and `422` (`ClientEffect::Reject`) both decode to a typed

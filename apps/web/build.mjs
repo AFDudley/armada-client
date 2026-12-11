@@ -99,7 +99,17 @@ async function bundleBrowser() {
   if (/(?:^|[\s"'`(])node:[a-z/]+/.test(bundleSource)) {
     throw new Error(`${outfile} contains a node: import — not browser-safe`);
   }
-  if (bundleSource.includes("__require(")) {
+  // esbuild's own `__commonJS` helper names every lazy CJS-module wrapper
+  // `__require` (`function __require() { ... }`, zero arguments, called
+  // elsewhere as plain `__require()`) — a harmless, fully self-contained
+  // naming coincidence that appears in any bundle containing even one
+  // bundled CommonJS dependency (`@armada/sdk`'s own dependency graph has
+  // several — bn.js, elliptic, asn1.js). The actual browser-unsafe
+  // pattern this guards against is a genuinely UNRESOLVED external
+  // `require(specifier)` call esbuild could not statically resolve,
+  // which always appears as a CALL with a real argument, never as a
+  // bare zero-arg declaration/invocation.
+  if (/__require\(["'`]/.test(bundleSource)) {
     throw new Error(
       `${outfile} contains a __require( dynamic-require shim — not browser-safe`,
     );

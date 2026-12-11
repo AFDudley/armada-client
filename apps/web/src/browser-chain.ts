@@ -409,6 +409,15 @@ export interface SnarkjsGlobal {
       wasm: Uint8Array,
       zkey: Uint8Array,
     ): Promise<SnarkjsFullProveResult>;
+    /** Optional: only used by `wallet-flow.ts::adaptProverTransport`'s
+     * `ProverAdapter.verify` to re-check a proof client-side when a real
+     * `vkey` was actually fetched (Standalone Browser Mode) — absent for
+     * a `snarkjs` build that only ships `fullProve`. */
+    verify?(
+      vkey: object,
+      publicSignals: readonly string[],
+      proof: object,
+    ): Promise<boolean>;
   };
 }
 

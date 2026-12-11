@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import { createHash } from "node:crypto";
+import { Interface, ZeroAddress, toBeHex } from "ethers";
 
 import {
   DaemonApiError,
@@ -11,6 +12,8 @@ import {
   openChannel,
   proposeTurn,
   signTurn,
+  getConfig,
+  postPoolMerkleProof,
 } from "../dist/api.js";
 import {
   JsonRpcError,
@@ -36,6 +39,20 @@ import {
   type SnarkjsGlobal,
   type ReleaseManifest,
 } from "../dist/browser-chain.js";
+import {
+  adaptProverTransport,
+  initBrowserWallet,
+  buildLiveShieldTx,
+  scanPoolMerkleTree,
+  type ProverTransport,
+} from "../dist/wallet-flow.js";
+import {
+  TransactNote,
+  getTokenDataHash,
+  getTokenDataERC20,
+} from "@armada/sdk/core";
+import { POOL_V2_EVENT_ABI } from "@armada/sdk/internal";
+import poolAbi from "../../../packages/contracts/abi/PoolSol.json" with { type: "json" };
 
 // ---------------------------------------------------------------------------
 // test helpers — a tiny fake `fetch` recording every call and replaying a
@@ -759,6 +776,228 @@ test("signTurn POSTs /channels/sign-turn with the counter-signature", async () =
         calls[0].url,
         "http://daemon.local/channels/sign-turn",
       );
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// api.ts — getConfig / postPoolMerkleProof (Chunk E3b).
+// ---------------------------------------------------------------------------
+
+test("getConfig GETs /config and decodes contracts/capabilities byte-for-byte", async () => {
+  const wire = {
+    chain_id: 31337,
+    contracts: {
+      usdc: "0x" + "aa".repeat(20),
+      pool: "0x" + "bb".repeat(20),
+      adjudicator: "0x" + "cc".repeat(20),
+      hub_custodian: null,
+      consensus_app: null,
+    },
+    wallet_address: "0x" + "dd".repeat(20),
+    capabilities: {
+      live_executor: true,
+      prover: true,
+      pool_wallet: true,
+      nitro_peer: false,
+      relayer: false,
+    },
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const config = await getConfig("http://daemon.local");
+    assert.deepStrictEqual(config, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/config");
+  });
+});
+
+test("postPoolMerkleProof POSTs the commitment and decodes the real MerkleTree16 proof shape", async () => {
+  const wire = {
+    commitment: "0x" + "11".repeat(32),
+    tree_number: 0,
+    leaf_index: 3,
+    merkle_root: "0x" + "22".repeat(32),
+    path_elements: ["0x1", "0x2"],
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postPoolMerkleProof(
+      "http://daemon.local",
+      "0x" + "11".repeat(32),
+    );
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/pool/merkle-proof");
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      commitment: "0x" + "11".repeat(32),
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wallet-flow.ts — adaptProverTransport / buildLiveShieldTx /
+// scanPoolMerkleTree (Chunk E3b).
+// ---------------------------------------------------------------------------
+
+test("adaptProverTransport inverts ProverTransport's EIP-197 G2 swap exactly once", async () => {
+  const stubTransport: ProverTransport = {
+    async prove() {
+      return {
+        proof: {
+          a: { x: "10", y: "20" },
+          b: { x: ["30", "40"], y: ["50", "60"] },
+          c: { x: "70", y: "80" },
+        },
+        publicSignals: ["1", "2"],
+      };
+    },
+  };
+  const adapter = adaptProverTransport(stubTransport);
+  const groth16 = await adapter.prove(
+    { nullifiers: [1n], commitmentsOut: [2n] },
+    { wasm: new Uint8Array(0), zkey: new Uint8Array(0), vkey: {} },
+  );
+  assert.deepStrictEqual(groth16, {
+    a: ["10", "20"],
+    b: [
+      ["40", "30"],
+      ["60", "50"],
+    ],
+    c: ["70", "80"],
+  });
+});
+
+test("adaptProverTransport.verify trusts the proof when no real vkey was resolved (daemon pass-through)", async () => {
+  const adapter = adaptProverTransport({
+    async prove() {
+      throw new Error("not exercised by this test");
+    },
+  });
+  const ok = await adapter.verify(
+    {
+      a: ["0", "0"],
+      b: [
+        ["0", "0"],
+        ["0", "0"],
+      ],
+      c: ["0", "0"],
+    },
+    [1n],
+    {},
+  );
+  assert.strictEqual(ok, true);
+});
+
+const TEST_ROOT_SECRET_HEX = `0x${"ab".repeat(32)}`;
+const TEST_USDC_ADDRESS = `0x${"cc".repeat(20)}`;
+const TEST_POOL_ADDRESS = `0x${"dd".repeat(20)}`;
+
+test("buildLiveShieldTx's net amount is exactly amount - amount/200 (Ruling 15 fee formula)", async () => {
+  const wallet = await initBrowserWallet(TEST_ROOT_SECRET_HEX);
+  const grossAmount = 100_000_000n;
+  const plan = await buildLiveShieldTx(
+    wallet,
+    TEST_USDC_ADDRESS,
+    TEST_POOL_ADDRESS,
+    grossAmount,
+  );
+  assert.strictEqual(plan.netAmount, grossAmount - grossAmount / 200n);
+});
+
+test("buildLiveShieldTx's approve/shield calldata round-trip-decode to the real requested values", async () => {
+  const wallet = await initBrowserWallet(TEST_ROOT_SECRET_HEX);
+  const grossAmount = 100_000_000n;
+  const plan = await buildLiveShieldTx(
+    wallet,
+    TEST_USDC_ADDRESS,
+    TEST_POOL_ADDRESS,
+    grossAmount,
+  );
+  const approveIface = new Interface([
+    "function approve(address spender, uint256 amount) returns (bool)",
+  ]);
+  const decodedApprove = approveIface.decodeFunctionData(
+    "approve",
+    plan.approveCalldata,
+  );
+  assert.strictEqual(
+    (decodedApprove[0] as string).toLowerCase(),
+    TEST_POOL_ADDRESS.toLowerCase(),
+  );
+  assert.strictEqual(decodedApprove[1], grossAmount);
+
+  const poolIface = new Interface(poolAbi);
+  const decodedShield = poolIface.decodeFunctionData(
+    "shield",
+    plan.shieldCalldata,
+  );
+  const requests = decodedShield[0] as {
+    preimage: { npk: string; value: bigint };
+  }[];
+  assert.strictEqual(requests.length, 1);
+  // `ShieldRequest.preimage.value` is the GROSS pre-fee amount — `PoolSol`
+  // itself deducts the fee and inserts a NET-valued leaf (see
+  // `buildLiveShieldTx`'s own doc comment / `scenarios.ts::shieldForAlice`).
+  assert.strictEqual(requests[0].preimage.value, grossAmount);
+  assert.strictEqual(decodedShield[1], ZeroAddress);
+
+  // Independent oracle: recompute the commitment from the ACTUAL decoded
+  // on-chain npk via the same `TransactNote.getHash` formula the daemon's
+  // own `PoolScanner`/`MerkleTree16` reconstruct it with — never re-running
+  // `buildLiveShieldTx` itself.
+  const tokenHash = getTokenDataHash(getTokenDataERC20(TEST_USDC_ADDRESS));
+  const expectedCommitment = toBeHex(
+    TransactNote.getHash(
+      BigInt(requests[0].preimage.npk),
+      tokenHash,
+      plan.netAmount,
+    ),
+    32,
+  );
+  assert.strictEqual(plan.commitmentHex, expectedCommitment);
+});
+
+test("scanPoolMerkleTree decodes a real Shield event log into the exact expected Poseidon leaf", async () => {
+  const npk = 123n;
+  const tokenAddress = `0x${"ee".repeat(20)}`;
+  const value = 100n;
+  const eventIface = new Interface(
+    POOL_V2_EVENT_ABI as unknown as readonly string[],
+  );
+  const encoded = eventIface.encodeEventLog("Shield", [
+    0n,
+    0n,
+    [[toBeHex(npk, 32), [0, tokenAddress, 0n], value]],
+    [
+      [
+        [
+          `0x${"00".repeat(32)}`,
+          `0x${"00".repeat(32)}`,
+          `0x${"00".repeat(32)}`,
+        ],
+        `0x${"00".repeat(32)}`,
+      ],
+    ],
+    [0n],
+  ]);
+  const log = {
+    address: TEST_POOL_ADDRESS,
+    topics: encoded.topics,
+    data: encoded.data,
+    blockNumber: "0x1",
+    transactionHash: "0x02",
+    logIndex: "0x0",
+  };
+  await withFakeFetch(
+    [jsonResponse(200, { jsonrpc: "2.0", id: 1, result: [log] })],
+    async () => {
+      const tree = await scanPoolMerkleTree(
+        "http://rpc.local",
+        TEST_POOL_ADDRESS,
+        0,
+        1,
+      );
+      assert.strictEqual(tree.nextLeafIndex(), 1);
+      const tokenHash = getTokenDataHash(getTokenDataERC20(tokenAddress));
+      const expectedLeaf = TransactNote.getHash(npk, tokenHash, value);
+      assert.strictEqual(BigInt(`0x${tree.getLeaves()[0]}`), expectedLeaf);
     },
   );
 });

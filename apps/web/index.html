@@ -24,6 +24,22 @@
     <h2>Current mode</h2>
     <pre id="mode-display" data-testid="mode-display">(not connected)</pre>
 
+    <h2>Live Wallet</h2>
+    <div class="steps">
+      <div>
+        <label for="wallet-root-secret">Wallet root secret (0x-hex, 32 bytes)</label>
+        <input id="wallet-root-secret" type="text" size="68" data-testid="wallet-root-secret" />
+      </div>
+      <div>
+        <label for="circuits-base-url">Circuits base URL</label>
+        <input id="circuits-base-url" type="text" value="/circuits" size="32" data-testid="circuits-base-url" />
+      </div>
+      <div>
+        <button id="btn-live-usdc-refresh" type="button" data-testid="btn-live-usdc-refresh">Refresh live USDC balance</button>
+      </div>
+    </div>
+    <pre id="live-usdc-balance" data-testid="live-usdc-balance">(not checked)</pre>
+
     <h2>Standalone Browser RPC</h2>
     <div id="standalone-panel" class="standalone-panel">
       <div class="steps">
@@ -59,6 +75,20 @@
         </div>
       </div>
       <pre id="wasm-status" data-testid="wasm-status">(not checked)</pre>
+
+      <div class="steps">
+        <div>
+          <label for="standalone-usdc-address">USDC token address</label>
+          <input id="standalone-usdc-address" type="text" size="42" placeholder="0x..." data-testid="standalone-usdc-address" />
+          <label for="standalone-shield-amount">Shield amount</label>
+          <input id="standalone-shield-amount" type="number" value="100000000" min="0" data-testid="standalone-shield-amount" />
+        </div>
+        <div>
+          <button id="btn-standalone-shield" type="button" data-testid="btn-standalone-shield">Standalone: Shield</button>
+          <button id="btn-standalone-unshield" type="button" data-testid="btn-standalone-unshield">Standalone: Unshield</button>
+        </div>
+      </div>
+      <pre id="standalone-receipts-output" data-testid="standalone-receipts-output"></pre>
     </div>
 
     <h2>Flow</h2>
