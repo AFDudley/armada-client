@@ -128,6 +128,13 @@ export interface DaemonConfig {
   readonly wallet_address: string | null;
   readonly peer_address?: string | null;
   readonly peer_kind?: "eoa" | "hub_custodian_frost" | null;
+  /** W10-2: the Hub Custodian daemon's own `--hub-peer-url`, when this
+   * daemon was started with one (Alice's EOA daemon pointed at its Hub
+   * peer) — `null`/absent when unconfigured. */
+  readonly hub_peer_url?: string | null;
+  /** W10-2: this daemon's own `--rpc-url`, echoed back so a browser
+   * client can auto-configure itself without a human pasting it. */
+  readonly rpc_url?: string | null;
   readonly capabilities: {
     readonly live_executor: boolean;
     readonly prover: boolean;
@@ -745,12 +752,14 @@ export async function postRegisterCheckpoint(
   );
 }
 
-/** One real on-chain submission the daemon made on this client's behalf — `effect` is the SAME `ClientEffect` union `core_model::step` already produced for it, never a second, independently-typed description of what was submitted. */
+/** One real on-chain submission the daemon made on this client's behalf — `effect_kind` is `crates/daemon/src/executor.rs::encode_receipt`'s own `PreparedTx.effect_kind` string (e.g. `"SubmitShield"`, `"RedeemWaUsdc"`), `target` the real contract address called, and `status` the real mined `eth_getTransactionReceipt` status bit — never a second, independently-typed description of what was submitted. */
 export interface ActionReceipt {
+  readonly effect_kind: string;
+  readonly target: string;
   readonly tx_hash: string;
   readonly block_number: number;
-  readonly status: "success" | "reverted" | "pending";
-  readonly effect: ClientEffect;
+  readonly gas_used: number;
+  readonly status: boolean;
 }
 
 export interface ActionReceiptsResponse {
@@ -1063,6 +1072,29 @@ export async function postHubSwapFund(
   ]);
 }
 
+export interface HubSwapFundHubUsdcRequest {
+  readonly channel_id: string;
+  readonly extra_usdc: string;
+}
+
+export interface HubSwapFundHubUsdcResponse {
+  readonly channel_id: string;
+  readonly hub_usdc: string;
+}
+
+/** `POST /hub/swap/fund-hub-usdc`: tops up the Hub's own in-channel USDC balance (valid only from `HoldingYieldAsset`) — e.g. before an exit `waUSDC -> USDC` swap whose `amount_out` exceeds the Hub's current in-channel USDC. */
+export async function postHubSwapFundHubUsdc(
+  baseUrl: string,
+  request: HubSwapFundHubUsdcRequest,
+): Promise<HubSwapFundHubUsdcResponse> {
+  return postJson<HubSwapFundHubUsdcResponse>(
+    baseUrl,
+    "/hub/swap/fund-hub-usdc",
+    request,
+    [200],
+  );
+}
+
 export interface HubSwapQuoteRequest {
   readonly channel_id: string;
   readonly direction: "usdc_to_wausdc" | "wausdc_to_usdc";
@@ -1096,6 +1128,11 @@ export interface HubSwapCountersignRequest {
   readonly proposer_sig: WireChannelSignature;
   /** Optional 32-byte SHIELD settlement `npk` for final close turns (`is_final: true`). */
   readonly user_dest?: string;
+  /** Optional 16-byte/32-byte hex random for a 2-output `1x2_owned` final
+   * SHIELD settlement's Hub output note — permitted ONLY on final close
+   * turns (`is_final: true`); when present `hub_dest =
+   * poseidon_t3::owned_npk(custodian, random)` server-side. */
+  readonly hub_settle_random_hex?: string;
 }
 
 export interface HubSwapCountersignResponse {
@@ -1112,6 +1149,102 @@ export async function postHubSwapCountersign(
   return postJson<HubSwapCountersignResponse>(
     baseUrl,
     "/hub/swap/countersign",
+    request,
+    [200],
+  );
+}
+
+export interface HubVaultDepositWaUsdcRequest {
+  readonly channel_id: string;
+  readonly deposit_calldata: string;
+  readonly deposit_random_hex: string;
+  readonly deposit_commitment_hex: string;
+  readonly value: string;
+}
+
+export interface HubVaultDepositWaUsdcResponse {
+  readonly tx_hash: string;
+  readonly block_number: number;
+  readonly channel_id: string;
+  readonly deposit_random_hex: string;
+  readonly deposit_commitment_hex: string;
+  readonly value: string;
+}
+
+/** `POST /hub/vault/deposit-wausdc` (W10-2, hub self-funding): the Hub
+ * funds its OWN side of an Option 2 swap channel directly — broadcasts
+ * the caller-supplied, real `ArmadaNitroAdjudicator.depositFromNote()`
+ * calldata via the Hub's own gas broadcaster (never a FROST-signed
+ * `HubCustodian.execute()`), and persists the Hub's own public held-note
+ * identity so `getHubSwapChannel` reports it back after a reload/restart. */
+export async function postHubVaultDepositWaUsdc(
+  baseUrl: string,
+  request: HubVaultDepositWaUsdcRequest,
+): Promise<HubVaultDepositWaUsdcResponse> {
+  return postJson<HubVaultDepositWaUsdcResponse>(
+    baseUrl,
+    "/hub/vault/deposit-wausdc",
+    request,
+    [200],
+  );
+}
+
+export interface HubHeldNote {
+  readonly deposit_random_hex: string;
+  readonly deposit_commitment_hex: string;
+  readonly value: string;
+  readonly deposit_tx_hash: string;
+}
+
+export interface HubSwapChannelResponse {
+  readonly channel_id: string;
+  readonly state: string;
+  readonly channel_nonce: number;
+  readonly user_usdc: string;
+  readonly hub_usdc: string;
+  readonly user_wa_usdc: string;
+  readonly hub_wa_usdc: string;
+  readonly turn_num: number;
+  readonly hub_wa_usdc_held_note: HubHeldNote | null;
+}
+
+/** `GET /hub/swap/channel/<channel_id>` (W10-2, hub self-funding): the
+ * persisted Option 2 swap state plus any Hub-self-funded held `waUSDC`
+ * note — lets a browser client recover everything cleanly after a page
+ * reload or daemon restart. `404` means `channel_id` was never
+ * registered via `postHubSwapFund`. */
+export async function getHubSwapChannel(
+  baseUrl: string,
+  channelIdHex: string,
+): Promise<HubSwapChannelResponse> {
+  return getJson<HubSwapChannelResponse>(
+    `${baseUrl}/hub/swap/channel/${channelIdHex}`,
+  );
+}
+
+export interface WalletRedeemWaUsdcRequest {
+  readonly shares: string;
+}
+
+export interface WalletRedeemWaUsdcResponse {
+  readonly tx_hash: string;
+  readonly block_number: number;
+  readonly gas_used: number;
+  readonly shares: string;
+  readonly assets_received: string;
+}
+
+/** `POST /wallet/redeem-wausdc` (W10-2, hub self-funding): Alice's own
+ * EOA daemon redeems her real `waUSDC` shares for USDC via a plain
+ * ERC-4626 `redeem()` call her own signer authorizes directly — `404`
+ * when the daemon was never started with `--wa-usdc`. */
+export async function postWalletRedeemWaUsdc(
+  baseUrl: string,
+  request: WalletRedeemWaUsdcRequest,
+): Promise<WalletRedeemWaUsdcResponse> {
+  return postJson<WalletRedeemWaUsdcResponse>(
+    baseUrl,
+    "/wallet/redeem-wausdc",
     request,
     [200],
   );

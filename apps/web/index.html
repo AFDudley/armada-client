@@ -2,797 +2,985 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <link rel="icon" href="data:," />
-    <title>armada-client — Stage 0 browser daemon client</title>
+    <link rel="icon" type="image/svg+xml" href="./public/favicon.svg" />
+    <title>Armada Shielded Yield — Option 2 Demo</title>
     <link rel="stylesheet" href="./src/styles.css" />
   </head>
   <body>
-    <h1>
-      shield -&gt; HubCustodian yield -&gt; watchtower -&gt; SHIELD settle -&gt;
-      unshield
-    </h1>
+    <div class="armada-shell">
+      <header class="armada-header">
+        <div class="armada-header-identity">
+          <img class="armada-header-mark" src="./public/favicon.svg" alt="" />
+          <h1 class="armada-header-title">Armada Shielded Yield</h1>
+        </div>
+        <div class="armada-header-controls">
+          <span class="armada-tag" data-testid="live-status-tag">
+            <span
+              id="live-status-dot"
+              class="armada-dot"
+              data-testid="live-status-dot"
+            ></span>
+            <span id="live-status-text" data-testid="live-status-text"
+              >not connected</span
+            >
+          </span>
+          <button
+            id="btn-theme-toggle"
+            class="armada-btn-ghost"
+            type="button"
+            data-testid="btn-theme-toggle"
+          >
+            Toggle theme
+          </button>
+        </div>
+      </header>
 
-    <label for="base-url">Daemon URL</label>
-    <input
-      id="base-url"
-      type="text"
-      value="http://127.0.0.1:8080"
-      size="32"
-      data-testid="base-url"
-    />
-    <label for="hub-peer-url">Hub Custodian Peer URL</label>
-    <input
-      id="hub-peer-url"
-      type="text"
-      value=""
-      placeholder="http://127.0.0.1:8081 (optional)"
-      size="32"
-      data-testid="hub-peer-url"
-    />
-    <button id="btn-connect" type="button" data-testid="btn-connect">
-      Connect
-    </button>
+      <section class="armada-hero-grid">
+        <div class="armada-metric-card" data-testid="kpi-wallet-balances">
+          <div class="armada-metric-label">Wallet Balances</div>
+          <div class="armada-metric-value">
+            <span id="kpi-wallet-usdc" data-testid="kpi-wallet-usdc">0</span>
+            USDC
+          </div>
+          <div class="armada-metric-sub">
+            <span id="kpi-wallet-wausdc" data-testid="kpi-wallet-wausdc"
+              >0</span
+            >
+            waUSDC (EOA)
+          </div>
+        </div>
+        <div class="armada-metric-card" data-testid="kpi-shielded-balance">
+          <div class="armada-metric-label">Shielded Balance</div>
+          <div class="armada-metric-value">
+            <span
+              id="kpi-shielded-balance"
+              data-testid="kpi-shielded-balance-value"
+              >0</span
+            >
+          </div>
+          <div class="armada-metric-sub">in the Pool (0zk)</div>
+        </div>
+        <div class="armada-metric-card" data-testid="kpi-channel-position">
+          <div class="armada-metric-label">Yield Channel Position</div>
+          <div class="armada-metric-value">
+            <span id="kpi-channel-usdc" data-testid="kpi-channel-usdc">0</span>
+            USDC /
+            <span id="kpi-channel-wausdc" data-testid="kpi-channel-wausdc"
+              >0</span
+            >
+            waUSDC
+          </div>
+          <div class="armada-metric-sub">
+            ≈
+            <span id="kpi-channel-usd-value" data-testid="kpi-channel-usd-value"
+              >0</span
+            >
+            USDC live value
+          </div>
+        </div>
+        <div class="armada-metric-card" data-testid="kpi-aave-vault">
+          <div class="armada-metric-label">Aave v3 Rate &amp; Hub Vault</div>
+          <div class="armada-metric-value">
+            <span id="kpi-aave-rate" data-testid="kpi-aave-rate">1.0</span>
+          </div>
+          <div class="armada-metric-sub">
+            accrued yield:
+            <span id="kpi-aave-yield" data-testid="kpi-aave-yield">0</span>
+            · hub inventory:
+            <span id="kpi-hub-inventory" data-testid="kpi-hub-inventory"
+              >(unknown)</span
+            >
+          </div>
+        </div>
+      </section>
 
-    <h2>Client mode</h2>
-    <div class="steps">
-      <div>
-        <label
-          ><input
-            id="mode-daemon"
-            type="radio"
-            name="client-mode"
-            value="daemon"
-            checked
-            data-testid="mode-daemon"
-          />
-          Daemon Mode (HTTP API client)</label
-        >
-        <label
-          ><input
-            id="mode-standalone"
-            type="radio"
-            name="client-mode"
-            value="standalone"
-            data-testid="mode-standalone"
-          />
-          Standalone Browser RPC Mode (no daemon)</label
-        >
-      </div>
-    </div>
-    <pre id="active-mode-output" data-testid="active-mode-output">daemon</pre>
+      <section class="armada-flow-grid">
+        <div class="armada-card">
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">Connect</div>
+              <label for="base-url">Daemon URL</label>
+              <input
+                id="base-url"
+                class="armada-input"
+                type="text"
+                value="http://127.0.0.1:8080"
+                size="32"
+                data-testid="base-url"
+              />
+              <label for="hub-peer-url">Hub Custodian Peer URL</label>
+              <input
+                id="hub-peer-url"
+                class="armada-input"
+                type="text"
+                value=""
+                placeholder="http://127.0.0.1:8081 (optional)"
+                size="32"
+                data-testid="hub-peer-url"
+              />
+              <button
+                id="btn-connect"
+                class="armada-btn-primary"
+                type="button"
+                data-testid="btn-connect"
+              >
+                Connect
+              </button>
+            </div>
+          </div>
 
-    <h2>Current mode</h2>
-    <pre id="mode-display" data-testid="mode-display">(not connected)</pre>
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">1. Shield USDC</div>
+              <label for="shield-amount">Shield USDC amount</label>
+              <input
+                id="shield-amount"
+                class="armada-input"
+                type="number"
+                value="100000000"
+                min="0"
+                data-testid="shield-amount"
+              />
+              <button
+                id="btn-shield"
+                class="armada-btn-primary"
+                type="button"
+                data-testid="btn-shield"
+              >
+                1. Shield USDC
+              </button>
+            </div>
+          </div>
 
-    <h2>Live Wallet</h2>
-    <div class="steps">
-      <div>
-        <label for="wallet-root-secret"
-          >Wallet root secret (0x-hex, 32 bytes)</label
-        >
-        <input
-          id="wallet-root-secret"
-          type="text"
-          size="68"
-          data-testid="wallet-root-secret"
-        />
-      </div>
-      <div>
-        <label for="circuits-base-url">Circuits base URL</label>
-        <input
-          id="circuits-base-url"
-          type="text"
-          value="/circuits"
-          size="32"
-          data-testid="circuits-base-url"
-        />
-      </div>
-      <div>
-        <button
-          id="btn-live-usdc-refresh"
-          type="button"
-          data-testid="btn-live-usdc-refresh"
-        >
-          Refresh live USDC balance
-        </button>
-      </div>
-    </div>
-    <pre id="live-usdc-balance" data-testid="live-usdc-balance">
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">2. Open Yield Channel</div>
+              <label for="channel-id">Channel id</label>
+              <input
+                id="channel-id"
+                class="armada-input"
+                type="number"
+                value="1"
+                min="0"
+                data-testid="channel-id"
+              />
+              <label for="channel-amount">Amount</label>
+              <input
+                id="channel-amount"
+                class="armada-input"
+                type="number"
+                value="100000000"
+                min="0"
+                data-testid="channel-amount"
+              />
+              <button
+                id="btn-open-channel"
+                class="armada-btn-primary"
+                type="button"
+                data-testid="btn-open-channel"
+              >
+                2. Open HubCustodian Yield Channel
+              </button>
+            </div>
+          </div>
+
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">3. Swap USDC -&gt; waUSDC</div>
+              <label for="accrue-delta">Yield delta (offline mode only)</label>
+              <input
+                id="accrue-delta"
+                class="armada-input"
+                type="number"
+                value="5000000"
+                min="0"
+                data-testid="accrue-delta"
+              />
+              <button
+                id="btn-accrue"
+                class="armada-btn-primary"
+                type="button"
+                data-testid="btn-accrue"
+              >
+                3. Swap USDC -&gt; waUSDC (Option 2 Yield)
+              </button>
+            </div>
+          </div>
+
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">3b. Swap waUSDC -&gt; USDC</div>
+              <button
+                id="btn-exit-swap"
+                class="armada-btn-secondary"
+                type="button"
+                data-testid="btn-exit-swap"
+              >
+                Swap waUSDC -&gt; USDC
+              </button>
+            </div>
+          </div>
+
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">
+                4. Watchtower Dispute Protection
+              </div>
+              <label for="challenge-turn">Stale challenge turn</label>
+              <input
+                id="challenge-turn"
+                class="armada-input"
+                type="number"
+                value="1"
+                min="0"
+                data-testid="challenge-turn"
+              />
+              <button
+                id="btn-challenge"
+                class="armada-btn-secondary"
+                type="button"
+                data-testid="btn-challenge"
+              >
+                4. Watchtower Dispute Protection
+              </button>
+            </div>
+          </div>
+
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">5. Settle to Shielded Pool</div>
+              <button
+                id="btn-settle"
+                class="armada-btn-primary"
+                type="button"
+                data-testid="btn-settle"
+              >
+                5. Settle via SHIELD
+              </button>
+            </div>
+          </div>
+
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">6. Unshield to EOA</div>
+              <label for="unshield-amount">Unshield amount</label>
+              <input
+                id="unshield-amount"
+                class="armada-input"
+                type="number"
+                value="105000000"
+                min="0"
+                data-testid="unshield-amount"
+              />
+              <button
+                id="btn-unshield"
+                class="armada-btn-primary"
+                type="button"
+                data-testid="btn-unshield"
+              >
+                6. Unshield to EOA
+              </button>
+            </div>
+          </div>
+
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <div class="armada-step-title">7. Redeem waUSDC -&gt; USDC</div>
+              <button
+                id="btn-redeem-wausdc"
+                class="armada-btn-warning"
+                type="button"
+                data-testid="btn-redeem-wausdc"
+              >
+                7. Redeem waUSDC -&gt; USDC
+              </button>
+            </div>
+          </div>
+
+          <h2>Client mode</h2>
+          <div class="armada-segmented">
+            <label
+              ><input
+                id="mode-daemon"
+                type="radio"
+                name="client-mode"
+                value="daemon"
+                checked
+                data-testid="mode-daemon"
+              />
+              Daemon Mode (HTTP API client)</label
+            >
+            <label
+              ><input
+                id="mode-standalone"
+                type="radio"
+                name="client-mode"
+                value="standalone"
+                data-testid="mode-standalone"
+              />
+              Standalone Browser RPC Mode (no daemon)</label
+            >
+          </div>
+          <pre id="active-mode-output" data-testid="active-mode-output">
+daemon</pre
+          >
+
+          <h2>Current mode</h2>
+          <pre id="mode-display" data-testid="mode-display">
+(not connected)</pre
+          >
+
+          <h2>Live Wallet</h2>
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <label for="wallet-root-secret"
+                >Wallet root secret (0x-hex, 32 bytes)</label
+              >
+              <input
+                id="wallet-root-secret"
+                class="armada-input"
+                type="text"
+                size="68"
+                data-testid="wallet-root-secret"
+              />
+              <label for="circuits-base-url">Circuits base URL</label>
+              <input
+                id="circuits-base-url"
+                class="armada-input"
+                type="text"
+                value="/circuits"
+                size="32"
+                data-testid="circuits-base-url"
+              />
+              <button
+                id="btn-live-usdc-refresh"
+                class="armada-btn-secondary"
+                type="button"
+                data-testid="btn-live-usdc-refresh"
+              >
+                Refresh live USDC balance
+              </button>
+            </div>
+          </div>
+          <pre id="live-usdc-balance" data-testid="live-usdc-balance">
 (not checked)</pre
-    >
-
-    <h2>Standalone Browser RPC</h2>
-    <div id="standalone-panel" class="standalone-panel">
-      <div class="steps">
-        <div>
-          <label for="rpc-url">JSON-RPC URL</label>
-          <input
-            id="rpc-url"
-            type="text"
-            value="http://127.0.0.1:8545"
-            size="32"
-            data-testid="rpc-url"
-          />
-          <button
-            id="btn-rpc-connect"
-            type="button"
-            data-testid="btn-rpc-connect"
           >
-            Connect (eth_chainId + eth_blockNumber)
-          </button>
         </div>
-      </div>
-      <pre id="rpc-status-output" data-testid="rpc-status-output"></pre>
 
-      <div class="steps">
-        <div>
-          <button
-            id="btn-eip1193-detect"
-            type="button"
-            data-testid="btn-eip1193-detect"
-          >
-            Detect window.ethereum (EIP-1193)
-          </button>
+        <div class="armada-card">
+          <h2>Watchtower Status</h2>
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <button
+                id="btn-watchtower-refresh"
+                class="armada-btn-secondary"
+                type="button"
+                data-testid="btn-watchtower-refresh"
+              >
+                Refresh watchtower responses
+              </button>
+            </div>
+          </div>
+          <pre id="watchtower-output" data-testid="watchtower-output"></pre>
+
+          <h2>Live Confirmed On-Chain Receipts</h2>
+          <table class="armada-tx-table" data-testid="receipts-table">
+            <thead>
+              <tr>
+                <th>Effect</th>
+                <th>Tx Hash</th>
+                <th>Block</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody
+              id="receipts-table-body"
+              data-testid="receipts-table-body"
+            ></tbody>
+          </table>
+
+          <h3>Receipt lookup</h3>
+          <div class="armada-step">
+            <div class="armada-step-body">
+              <label for="receipt-tx-hash">Tx hash (0x-hex)</label>
+              <input
+                id="receipt-tx-hash"
+                class="armada-input"
+                type="text"
+                size="68"
+                data-testid="receipt-tx-hash"
+              />
+              <label for="receipt-chain-id">Chain id (optional)</label>
+              <input
+                id="receipt-chain-id"
+                class="armada-input"
+                type="number"
+                min="0"
+                data-testid="receipt-chain-id"
+              />
+              <button
+                id="btn-receipt-check"
+                class="armada-btn-secondary"
+                type="button"
+                data-testid="btn-receipt-check"
+              >
+                Check tx receipt
+              </button>
+            </div>
+          </div>
+          <pre
+            id="action-receipts-output"
+            data-testid="action-receipts-output"
+          ></pre>
         </div>
-      </div>
-      <pre id="eip1193-output" data-testid="eip1193-output"></pre>
+      </section>
 
-      <div class="steps">
-        <div>
-          <label for="pool-address">Pool contract address</label>
+      <details class="armada-dev-drawer">
+        <summary>Developer / legacy panels</summary>
+
+        <h2>Standalone Browser RPC</h2>
+        <div id="standalone-panel" class="standalone-panel">
+          <div class="steps">
+            <div>
+              <label for="rpc-url">JSON-RPC URL</label>
+              <input
+                id="rpc-url"
+                type="text"
+                value="http://127.0.0.1:8545"
+                size="32"
+                data-testid="rpc-url"
+              />
+              <button
+                id="btn-rpc-connect"
+                type="button"
+                data-testid="btn-rpc-connect"
+              >
+                Connect (eth_chainId + eth_blockNumber)
+              </button>
+            </div>
+          </div>
+          <pre id="rpc-status-output" data-testid="rpc-status-output"></pre>
+
+          <div class="steps">
+            <div>
+              <button
+                id="btn-eip1193-detect"
+                type="button"
+                data-testid="btn-eip1193-detect"
+              >
+                Detect window.ethereum (EIP-1193)
+              </button>
+            </div>
+          </div>
+          <pre id="eip1193-output" data-testid="eip1193-output"></pre>
+
+          <div class="steps">
+            <div>
+              <label for="pool-address">Pool contract address</label>
+              <input
+                id="pool-address"
+                type="text"
+                size="42"
+                value=""
+                placeholder="0x..."
+                data-testid="pool-address"
+              />
+              <button
+                id="btn-pool-tree-refresh"
+                type="button"
+                data-testid="btn-pool-tree-refresh"
+              >
+                Refresh Pool tree status
+              </button>
+            </div>
+          </div>
+          <pre id="pool-tree-output" data-testid="pool-tree-output"></pre>
+
+          <div class="steps">
+            <div>
+              <label for="wasm-url">armada_wasm.wasm URL</label>
+              <input
+                id="wasm-url"
+                type="text"
+                size="32"
+                value="/wasm/armada_wasm.wasm"
+                data-testid="wasm-url"
+              />
+              <button
+                id="btn-wasm-check"
+                type="button"
+                data-testid="btn-wasm-check"
+              >
+                Check WASM core
+              </button>
+            </div>
+          </div>
+          <pre id="wasm-status" data-testid="wasm-status">(not checked)</pre>
+
+          <div class="steps">
+            <div>
+              <label for="standalone-usdc-address">USDC token address</label>
+              <input
+                id="standalone-usdc-address"
+                type="text"
+                size="42"
+                placeholder="0x..."
+                data-testid="standalone-usdc-address"
+              />
+              <label for="standalone-shield-amount">Shield amount</label>
+              <input
+                id="standalone-shield-amount"
+                type="number"
+                value="100000000"
+                min="0"
+                data-testid="standalone-shield-amount"
+              />
+            </div>
+            <div>
+              <button
+                id="btn-standalone-shield"
+                type="button"
+                data-testid="btn-standalone-shield"
+              >
+                Standalone: Shield
+              </button>
+              <button
+                id="btn-standalone-unshield"
+                type="button"
+                data-testid="btn-standalone-unshield"
+              >
+                Standalone: Unshield
+              </button>
+            </div>
+          </div>
+          <pre
+            id="standalone-receipts-output"
+            data-testid="standalone-receipts-output"
+          ></pre>
+        </div>
+
+        <h2>HubCustodian live status</h2>
+        <div class="steps">
+          <div>
+            <button
+              id="btn-hubcustodian-refresh"
+              type="button"
+              data-testid="btn-hubcustodian-refresh"
+            >
+              Refresh HubCustodian status
+            </button>
+          </div>
+        </div>
+        <div class="steps">
+          <div>
+            <span
+              >groupKeyX:
+              <span
+                id="hubcustodian-group-key-x"
+                data-testid="hubcustodian-group-key-x"
+                >(none)</span
+              ></span
+            >
+            <span
+              >groupKeyY:
+              <span
+                id="hubcustodian-group-key-y"
+                data-testid="hubcustodian-group-key-y"
+                >(none)</span
+              ></span
+            >
+            <span
+              >nonce:
+              <span id="hubcustodian-nonce" data-testid="hubcustodian-nonce"
+                >(none)</span
+              ></span
+            >
+          </div>
+        </div>
+        <pre id="hubcustodian-output" data-testid="hubcustodian-output"></pre>
+
+        <h2>Backup</h2>
+        <div class="steps">
+          <div>
+            <label for="backup-passphrase">Passphrase</label>
+            <input
+              id="backup-passphrase"
+              type="password"
+              size="32"
+              data-testid="backup-passphrase"
+            />
+          </div>
+          <div>
+            <label for="backup-root-secret">Root secret (hex)</label>
+            <input
+              id="backup-root-secret"
+              type="text"
+              size="64"
+              data-testid="backup-root-secret"
+            />
+            <label for="backup-creation-block">Creation block</label>
+            <input
+              id="backup-creation-block"
+              type="number"
+              value="0"
+              min="0"
+              data-testid="backup-creation-block"
+            />
+            <button
+              id="btn-backup-export"
+              type="button"
+              data-testid="btn-backup-export"
+            >
+              Export backup
+            </button>
+          </div>
+          <div>
+            <button
+              id="btn-backup-restore"
+              type="button"
+              data-testid="btn-backup-restore"
+            >
+              Restore from exported backup
+            </button>
+          </div>
+        </div>
+        <pre id="backup-envelope" data-testid="backup-envelope"></pre>
+
+        <h2>Logs</h2>
+        <div class="steps">
+          <div>
+            <label for="logs-from-block">From block</label>
+            <input
+              id="logs-from-block"
+              type="number"
+              min="0"
+              data-testid="logs-from-block"
+            />
+            <label for="logs-to-block">To block</label>
+            <input
+              id="logs-to-block"
+              type="number"
+              min="0"
+              data-testid="logs-to-block"
+            />
+            <label for="logs-contract">Contract</label>
+            <input
+              id="logs-contract"
+              type="text"
+              size="24"
+              data-testid="logs-contract"
+            />
+            <button
+              id="btn-logs-refresh"
+              type="button"
+              data-testid="btn-logs-refresh"
+            >
+              Refresh logs
+            </button>
+          </div>
+        </div>
+        <pre id="logs-output" data-testid="logs-output"></pre>
+
+        <h2>Relayer fees</h2>
+        <div class="steps">
+          <div>
+            <button
+              id="btn-fees-refresh"
+              type="button"
+              data-testid="btn-fees-refresh"
+            >
+              Refresh fee quote
+            </button>
+          </div>
+        </div>
+        <pre id="fees-output" data-testid="fees-output"></pre>
+
+        <h2>MetaLeX Act 1 (cyberSign)</h2>
+        <div class="steps">
+          <label for="metalex-root-secret">Root secret (0x-hex)</label>
           <input
-            id="pool-address"
+            id="metalex-root-secret"
             type="text"
-            size="42"
-            value=""
-            placeholder="0x..."
-            data-testid="pool-address"
+            size="68"
+            placeholder="0x-hex root secret (32 bytes)"
+            data-testid="metalex-root-secret"
           />
-          <button
-            id="btn-pool-tree-refresh"
-            type="button"
-            data-testid="btn-pool-tree-refresh"
-          >
-            Refresh Pool tree status
-          </button>
-        </div>
-      </div>
-      <pre id="pool-tree-output" data-testid="pool-tree-output"></pre>
-
-      <div class="steps">
-        <div>
-          <label for="wasm-url">armada_wasm.wasm URL</label>
+          <label for="metalex-persona-tag">Persona tag</label>
           <input
-            id="wasm-url"
+            id="metalex-persona-tag"
             type="text"
-            size="32"
-            value="/wasm/armada_wasm.wasm"
-            data-testid="wasm-url"
+            value="wallet"
+            data-testid="metalex-persona-tag"
           />
-          <button
-            id="btn-wasm-check"
-            type="button"
-            data-testid="btn-wasm-check"
-          >
-            Check WASM core
-          </button>
-        </div>
-      </div>
-      <pre id="wasm-status" data-testid="wasm-status">(not checked)</pre>
-
-      <div class="steps">
-        <div>
-          <label for="standalone-usdc-address">USDC token address</label>
+          <label for="metalex-index">Engagement index</label>
           <input
-            id="standalone-usdc-address"
-            type="text"
-            size="42"
-            placeholder="0x..."
-            data-testid="standalone-usdc-address"
-          />
-          <label for="standalone-shield-amount">Shield amount</label>
-          <input
-            id="standalone-shield-amount"
+            id="metalex-index"
             type="number"
-            value="100000000"
+            value="1"
+            min="1"
+            data-testid="metalex-index"
+          />
+          <button
+            id="btn-metalex-create-engagement"
+            type="button"
+            data-testid="btn-metalex-create-engagement"
+          >
+            Create engagement
+          </button>
+        </div>
+        <pre
+          id="metalex-engagement-output"
+          data-testid="metalex-engagement-output"
+        ></pre>
+
+        <div class="steps">
+          <button
+            id="btn-metalex-engagements-refresh"
+            type="button"
+            data-testid="btn-metalex-engagements-refresh"
+          >
+            Refresh engagement list
+          </button>
+        </div>
+        <pre
+          id="metalex-engagements-list"
+          data-testid="metalex-engagements-list"
+        ></pre>
+
+        <div class="steps">
+          <label for="metalex-chain-id">Chain id</label>
+          <input
+            id="metalex-chain-id"
+            type="number"
+            placeholder="31337"
             min="0"
-            data-testid="standalone-shield-amount"
+            data-testid="metalex-chain-id"
+          />
+          <label for="metalex-contract-id">Contract id (bytes32, 0x-hex)</label>
+          <input
+            id="metalex-contract-id"
+            type="text"
+            size="68"
+            value="0xcd00000000000000000000000000000000000000000000000000000000000000"
+            data-testid="metalex-contract-id"
+          />
+          <label for="metalex-legal-uri">Legal contract URI</label>
+          <input
+            id="metalex-legal-uri"
+            type="text"
+            value="ipfs://agreement"
+            data-testid="metalex-legal-uri"
+          />
+          <button
+            id="btn-metalex-sign-and-relay"
+            type="button"
+            data-testid="btn-metalex-sign-and-relay"
+          >
+            Sign and relay agreement
+          </button>
+        </div>
+        <pre id="metalex-sign-output" data-testid="metalex-sign-output"></pre>
+
+        <h2>MetaLeX Act 2 (cyberRAISE)</h2>
+        <p>
+          Reuses the engagement derived above ("Root secret" / "Persona tag" /
+          "Engagement index") as cyberRAISE's funded clean address.
+        </p>
+        <div class="steps">
+          <label for="cyberraise-chain-id">Chain id</label>
+          <input
+            id="cyberraise-chain-id"
+            type="number"
+            placeholder="31337"
+            min="0"
+            data-testid="cyberraise-chain-id"
+          />
+          <label for="cyberraise-clean-address"
+            >Clean address (0xClean_3, from the engagement above)</label
+          >
+          <input
+            id="cyberraise-clean-address"
+            type="text"
+            size="42"
+            data-testid="cyberraise-clean-address"
+          />
+          <label for="cyberraise-funding-source">Funding source</label>
+          <select
+            id="cyberraise-funding-source"
+            data-testid="cyberraise-funding-source"
+          >
+            <option value="privacy_pool" selected>
+              PrivacyPool (unshield)
+            </option>
+            <option value="armada_nitro_hub">
+              Fund via Nitro Hub (HubCustodian standing inventory)
+            </option>
+          </select>
+          <button
+            id="btn-cyberraise-fund-from-pool"
+            type="button"
+            data-testid="btn-cyberraise-fund-from-pool"
+          >
+            Fund
+          </button>
+        </div>
+        <div class="steps">
+          <label for="cyberraise-nitro-channel-id"
+            >Nitro channel id (bytes32, 0x-hex)</label
+          >
+          <input
+            id="cyberraise-nitro-channel-id"
+            type="text"
+            size="68"
+            value="0x1100000000000000000000000000000000000000000000000000000000000000"
+            data-testid="cyberraise-nitro-channel-id"
+          />
+          <label for="cyberraise-nitro-amount-hex"
+            >Standing-inventory payout amount (0x-hex)</label
+          >
+          <input
+            id="cyberraise-nitro-amount-hex"
+            type="text"
+            value="0xf4240"
+            data-testid="cyberraise-nitro-amount-hex"
+          />
+          <label for="cyberraise-nitro-channel-update-digest"
+            >Channel-update digest (bytes32, 0x-hex)</label
+          >
+          <input
+            id="cyberraise-nitro-channel-update-digest"
+            type="text"
+            size="68"
+            data-testid="cyberraise-nitro-channel-update-digest"
+          />
+          <label for="cyberraise-nitro-channel-update-signature"
+            >Channel-update FROST GroupSignature (96-byte ABI-encoded
+            commitmentX||commitmentY||z, 0x-hex)</label
+          >
+          <input
+            id="cyberraise-nitro-channel-update-signature"
+            type="text"
+            size="194"
+            data-testid="cyberraise-nitro-channel-update-signature"
+          />
+          <label for="cyberraise-nitro-execute-commitment-x"
+            >Execute GroupSignature commitment X (0x-hex)</label
+          >
+          <input
+            id="cyberraise-nitro-execute-commitment-x"
+            type="text"
+            data-testid="cyberraise-nitro-execute-commitment-x"
+          />
+          <label for="cyberraise-nitro-execute-commitment-y"
+            >Execute GroupSignature commitment Y (0x-hex)</label
+          >
+          <input
+            id="cyberraise-nitro-execute-commitment-y"
+            type="text"
+            data-testid="cyberraise-nitro-execute-commitment-y"
+          />
+          <label for="cyberraise-nitro-execute-z"
+            >Execute GroupSignature Z (0x-hex)</label
+          >
+          <input
+            id="cyberraise-nitro-execute-z"
+            type="text"
+            data-testid="cyberraise-nitro-execute-z"
           />
         </div>
-        <div>
-          <button
-            id="btn-standalone-shield"
-            type="button"
-            data-testid="btn-standalone-shield"
+        <div class="steps">
+          <label for="cyberraise-round-manager">RoundManager address</label>
+          <input
+            id="cyberraise-round-manager"
+            type="text"
+            size="42"
+            data-testid="cyberraise-round-manager"
+          />
+          <label for="cyberraise-deal-manager">DealManager address</label>
+          <input
+            id="cyberraise-deal-manager"
+            type="text"
+            size="42"
+            data-testid="cyberraise-deal-manager"
+          />
+          <label for="cyberraise-cyber-agreement-registry"
+            >CyberAgreementRegistry address</label
           >
-            Standalone: Shield
+          <input
+            id="cyberraise-cyber-agreement-registry"
+            type="text"
+            size="42"
+            value="0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134"
+            data-testid="cyberraise-cyber-agreement-registry"
+          />
+        </div>
+        <div class="steps">
+          <label for="cyberraise-round-id"
+            >Round/deal id (bytes32, 0x-hex)</label
+          >
+          <input
+            id="cyberraise-round-id"
+            type="text"
+            size="68"
+            value="0x1100000000000000000000000000000000000000000000000000000000000000"
+            data-testid="cyberraise-round-id"
+          />
+          <label for="cyberraise-amount-hex">Amount (0x-hex)</label>
+          <input
+            id="cyberraise-amount-hex"
+            type="text"
+            value="0x2710"
+            data-testid="cyberraise-amount-hex"
+          />
+        </div>
+        <div class="steps">
+          <button
+            id="btn-cyberraise-submit-eoi"
+            type="button"
+            data-testid="btn-cyberraise-submit-eoi"
+          >
+            Submit EOI
           </button>
           <button
-            id="btn-standalone-unshield"
+            id="btn-cyberraise-sign-deal-and-pay"
             type="button"
-            data-testid="btn-standalone-unshield"
+            data-testid="btn-cyberraise-sign-deal-and-pay"
           >
-            Standalone: Unshield
+            Sign deal and pay
+          </button>
+          <button
+            id="btn-cyberraise-recall-eoi"
+            type="button"
+            data-testid="btn-cyberraise-recall-eoi"
+          >
+            Recall EOI
           </button>
         </div>
-      </div>
-      <pre
-        id="standalone-receipts-output"
-        data-testid="standalone-receipts-output"
-      ></pre>
-    </div>
+        <div class="steps">
+          <label for="cyberraise-zero-zk-destination"
+            >Shielded 0zk destination</label
+          >
+          <input
+            id="cyberraise-zero-zk-destination"
+            type="text"
+            size="32"
+            value="0zk1qyqqqqdlxjkjvp2h8jay"
+            data-testid="cyberraise-zero-zk-destination"
+          />
+          <button
+            id="btn-cyberraise-return-to-pool"
+            type="button"
+            data-testid="btn-cyberraise-return-to-pool"
+          >
+            Return to 0zk (gaslessShield)
+          </button>
+        </div>
+        <pre id="cyberraise-output" data-testid="cyberraise-output"></pre>
+      </details>
 
-    <h2>Flow</h2>
-    <div class="steps">
-      <div>
-        <label for="shield-amount">Shield USDC amount</label>
-        <input
-          id="shield-amount"
-          type="number"
-          value="100000000"
-          min="0"
-          data-testid="shield-amount"
-        />
-        <button id="btn-shield" type="button" data-testid="btn-shield">
-          1. Shield USDC
-        </button>
-      </div>
-      <div>
-        <label for="channel-id">Channel id</label>
-        <input
-          id="channel-id"
-          type="number"
-          value="1"
-          min="0"
-          data-testid="channel-id"
-        />
-        <label for="channel-amount">Amount</label>
-        <input
-          id="channel-amount"
-          type="number"
-          value="100000000"
-          min="0"
-          data-testid="channel-amount"
-        />
-        <label for="hub-wausdc-amount">Hub waUSDC amount (Option 2)</label>
-        <input
-          id="hub-wausdc-amount"
-          type="number"
-          value="19900000"
-          min="0"
-          data-testid="hub-wausdc-amount"
-        />
-        <label for="hub-wausdc-held-note-random"
-          >Hub waUSDC held note random (hex)</label
-        >
-        <input
-          id="hub-wausdc-held-note-random"
-          type="text"
-          value=""
-          data-testid="hub-wausdc-held-note-random"
-        />
-        <label for="hub-wausdc-held-note-value"
-          >Hub waUSDC held note value</label
-        >
-        <input
-          id="hub-wausdc-held-note-value"
-          type="number"
-          value=""
-          min="0"
-          data-testid="hub-wausdc-held-note-value"
-        />
-        <button
-          id="btn-open-channel"
-          type="button"
-          data-testid="btn-open-channel"
-        >
-          2. Open HubCustodian Yield Channel
-        </button>
-      </div>
-      <div>
-        <label for="accrue-delta">Yield delta (offline mode only)</label>
-        <input
-          id="accrue-delta"
-          type="number"
-          value="5000000"
-          min="0"
-          data-testid="accrue-delta"
-        />
-        <button id="btn-accrue" type="button" data-testid="btn-accrue">
-          3. Swap USDC -&gt; waUSDC (Option 2 Yield)
-        </button>
-      </div>
-      <div>
-        <label for="challenge-turn">Stale challenge turn</label>
-        <input
-          id="challenge-turn"
-          type="number"
-          value="1"
-          min="0"
-          data-testid="challenge-turn"
-        />
-        <button id="btn-challenge" type="button" data-testid="btn-challenge">
-          4. Watchtower Dispute Protection
-        </button>
-      </div>
-      <div>
-        <button id="btn-settle" type="button" data-testid="btn-settle">
-          5. Settle via SHIELD
-        </button>
-      </div>
-      <div>
-        <label for="unshield-amount">Unshield amount</label>
-        <input
-          id="unshield-amount"
-          type="number"
-          value="105000000"
-          min="0"
-          data-testid="unshield-amount"
-        />
-        <button id="btn-unshield" type="button" data-testid="btn-unshield">
-          6. Unshield to EOA
-        </button>
-      </div>
+      <h2>Log</h2>
+      <pre id="log" data-testid="log"></pre>
     </div>
-
-    <h2>HubCustodian live status</h2>
-    <div class="steps">
-      <div>
-        <button
-          id="btn-hubcustodian-refresh"
-          type="button"
-          data-testid="btn-hubcustodian-refresh"
-        >
-          Refresh HubCustodian status
-        </button>
-      </div>
-    </div>
-    <div class="steps">
-      <div>
-        <span
-          >groupKeyX:
-          <span
-            id="hubcustodian-group-key-x"
-            data-testid="hubcustodian-group-key-x"
-            >(none)</span
-          ></span
-        >
-        <span
-          >groupKeyY:
-          <span
-            id="hubcustodian-group-key-y"
-            data-testid="hubcustodian-group-key-y"
-            >(none)</span
-          ></span
-        >
-        <span
-          >nonce:
-          <span id="hubcustodian-nonce" data-testid="hubcustodian-nonce"
-            >(none)</span
-          ></span
-        >
-      </div>
-    </div>
-    <pre id="hubcustodian-output" data-testid="hubcustodian-output"></pre>
-
-    <h2>Backup</h2>
-    <div class="steps">
-      <div>
-        <label for="backup-passphrase">Passphrase</label>
-        <input
-          id="backup-passphrase"
-          type="password"
-          size="32"
-          data-testid="backup-passphrase"
-        />
-      </div>
-      <div>
-        <label for="backup-root-secret">Root secret (hex)</label>
-        <input
-          id="backup-root-secret"
-          type="text"
-          size="64"
-          data-testid="backup-root-secret"
-        />
-        <label for="backup-creation-block">Creation block</label>
-        <input
-          id="backup-creation-block"
-          type="number"
-          value="0"
-          min="0"
-          data-testid="backup-creation-block"
-        />
-        <button
-          id="btn-backup-export"
-          type="button"
-          data-testid="btn-backup-export"
-        >
-          Export backup
-        </button>
-      </div>
-      <div>
-        <button
-          id="btn-backup-restore"
-          type="button"
-          data-testid="btn-backup-restore"
-        >
-          Restore from exported backup
-        </button>
-      </div>
-    </div>
-    <pre id="backup-envelope" data-testid="backup-envelope"></pre>
-
-    <h2>Logs</h2>
-    <div class="steps">
-      <div>
-        <label for="logs-from-block">From block</label>
-        <input
-          id="logs-from-block"
-          type="number"
-          min="0"
-          data-testid="logs-from-block"
-        />
-        <label for="logs-to-block">To block</label>
-        <input
-          id="logs-to-block"
-          type="number"
-          min="0"
-          data-testid="logs-to-block"
-        />
-        <label for="logs-contract">Contract</label>
-        <input
-          id="logs-contract"
-          type="text"
-          size="24"
-          data-testid="logs-contract"
-        />
-        <button
-          id="btn-logs-refresh"
-          type="button"
-          data-testid="btn-logs-refresh"
-        >
-          Refresh logs
-        </button>
-      </div>
-    </div>
-    <pre id="logs-output" data-testid="logs-output"></pre>
-
-    <h2>Watchtower</h2>
-    <div class="steps">
-      <div>
-        <button
-          id="btn-watchtower-refresh"
-          type="button"
-          data-testid="btn-watchtower-refresh"
-        >
-          Refresh watchtower responses
-        </button>
-      </div>
-    </div>
-    <pre id="watchtower-output" data-testid="watchtower-output"></pre>
-
-    <h2>Action Tx Receipts</h2>
-    <div class="steps">
-      <div>
-        <label for="receipt-tx-hash">Tx hash (0x-hex)</label>
-        <input
-          id="receipt-tx-hash"
-          type="text"
-          size="68"
-          data-testid="receipt-tx-hash"
-        />
-        <label for="receipt-chain-id">Chain id (optional)</label>
-        <input
-          id="receipt-chain-id"
-          type="number"
-          min="0"
-          data-testid="receipt-chain-id"
-        />
-        <button
-          id="btn-receipt-check"
-          type="button"
-          data-testid="btn-receipt-check"
-        >
-          Check tx receipt
-        </button>
-      </div>
-    </div>
-    <pre id="action-receipts-output" data-testid="action-receipts-output"></pre>
-
-    <h2>Relayer fees</h2>
-    <div class="steps">
-      <div>
-        <button
-          id="btn-fees-refresh"
-          type="button"
-          data-testid="btn-fees-refresh"
-        >
-          Refresh fee quote
-        </button>
-      </div>
-    </div>
-    <pre id="fees-output" data-testid="fees-output"></pre>
-
-    <h2>MetaLeX Act 1 (cyberSign)</h2>
-    <div class="steps">
-      <label for="metalex-root-secret">Root secret (0x-hex)</label>
-      <input
-        id="metalex-root-secret"
-        type="text"
-        size="68"
-        placeholder="0x-hex root secret (32 bytes)"
-        data-testid="metalex-root-secret"
-      />
-      <label for="metalex-persona-tag">Persona tag</label>
-      <input
-        id="metalex-persona-tag"
-        type="text"
-        value="wallet"
-        data-testid="metalex-persona-tag"
-      />
-      <label for="metalex-index">Engagement index</label>
-      <input
-        id="metalex-index"
-        type="number"
-        value="1"
-        min="1"
-        data-testid="metalex-index"
-      />
-      <button
-        id="btn-metalex-create-engagement"
-        type="button"
-        data-testid="btn-metalex-create-engagement"
-      >
-        Create engagement
-      </button>
-    </div>
-    <pre
-      id="metalex-engagement-output"
-      data-testid="metalex-engagement-output"
-    ></pre>
-
-    <div class="steps">
-      <button
-        id="btn-metalex-engagements-refresh"
-        type="button"
-        data-testid="btn-metalex-engagements-refresh"
-      >
-        Refresh engagement list
-      </button>
-    </div>
-    <pre
-      id="metalex-engagements-list"
-      data-testid="metalex-engagements-list"
-    ></pre>
-
-    <div class="steps">
-      <label for="metalex-chain-id">Chain id</label>
-      <input
-        id="metalex-chain-id"
-        type="number"
-        placeholder="31337"
-        min="0"
-        data-testid="metalex-chain-id"
-      />
-      <label for="metalex-contract-id">Contract id (bytes32, 0x-hex)</label>
-      <input
-        id="metalex-contract-id"
-        type="text"
-        size="68"
-        value="0xcd00000000000000000000000000000000000000000000000000000000000000"
-        data-testid="metalex-contract-id"
-      />
-      <label for="metalex-legal-uri">Legal contract URI</label>
-      <input
-        id="metalex-legal-uri"
-        type="text"
-        value="ipfs://agreement"
-        data-testid="metalex-legal-uri"
-      />
-      <button
-        id="btn-metalex-sign-and-relay"
-        type="button"
-        data-testid="btn-metalex-sign-and-relay"
-      >
-        Sign and relay agreement
-      </button>
-    </div>
-    <pre id="metalex-sign-output" data-testid="metalex-sign-output"></pre>
-
-    <h2>MetaLeX Act 2 (cyberRAISE)</h2>
-    <p>
-      Reuses the engagement derived above ("Root secret" / "Persona tag" /
-      "Engagement index") as cyberRAISE's funded clean address.
-    </p>
-    <div class="steps">
-      <label for="cyberraise-chain-id">Chain id</label>
-      <input
-        id="cyberraise-chain-id"
-        type="number"
-        placeholder="31337"
-        min="0"
-        data-testid="cyberraise-chain-id"
-      />
-      <label for="cyberraise-clean-address"
-        >Clean address (0xClean_3, from the engagement above)</label
-      >
-      <input
-        id="cyberraise-clean-address"
-        type="text"
-        size="42"
-        data-testid="cyberraise-clean-address"
-      />
-      <label for="cyberraise-funding-source">Funding source</label>
-      <select
-        id="cyberraise-funding-source"
-        data-testid="cyberraise-funding-source"
-      >
-        <option value="privacy_pool" selected>PrivacyPool (unshield)</option>
-        <option value="armada_nitro_hub">
-          Fund via Nitro Hub (HubCustodian standing inventory)
-        </option>
-      </select>
-      <button
-        id="btn-cyberraise-fund-from-pool"
-        type="button"
-        data-testid="btn-cyberraise-fund-from-pool"
-      >
-        Fund
-      </button>
-    </div>
-    <div class="steps">
-      <label for="cyberraise-nitro-channel-id"
-        >Nitro channel id (bytes32, 0x-hex)</label
-      >
-      <input
-        id="cyberraise-nitro-channel-id"
-        type="text"
-        size="68"
-        value="0x1100000000000000000000000000000000000000000000000000000000000000"
-        data-testid="cyberraise-nitro-channel-id"
-      />
-      <label for="cyberraise-nitro-amount-hex"
-        >Standing-inventory payout amount (0x-hex)</label
-      >
-      <input
-        id="cyberraise-nitro-amount-hex"
-        type="text"
-        value="0xf4240"
-        data-testid="cyberraise-nitro-amount-hex"
-      />
-      <label for="cyberraise-nitro-channel-update-digest"
-        >Channel-update digest (bytes32, 0x-hex)</label
-      >
-      <input
-        id="cyberraise-nitro-channel-update-digest"
-        type="text"
-        size="68"
-        data-testid="cyberraise-nitro-channel-update-digest"
-      />
-      <label for="cyberraise-nitro-channel-update-signature"
-        >Channel-update FROST GroupSignature (96-byte ABI-encoded
-        commitmentX||commitmentY||z, 0x-hex)</label
-      >
-      <input
-        id="cyberraise-nitro-channel-update-signature"
-        type="text"
-        size="194"
-        data-testid="cyberraise-nitro-channel-update-signature"
-      />
-      <label for="cyberraise-nitro-execute-commitment-x"
-        >Execute GroupSignature commitment X (0x-hex)</label
-      >
-      <input
-        id="cyberraise-nitro-execute-commitment-x"
-        type="text"
-        data-testid="cyberraise-nitro-execute-commitment-x"
-      />
-      <label for="cyberraise-nitro-execute-commitment-y"
-        >Execute GroupSignature commitment Y (0x-hex)</label
-      >
-      <input
-        id="cyberraise-nitro-execute-commitment-y"
-        type="text"
-        data-testid="cyberraise-nitro-execute-commitment-y"
-      />
-      <label for="cyberraise-nitro-execute-z"
-        >Execute GroupSignature Z (0x-hex)</label
-      >
-      <input
-        id="cyberraise-nitro-execute-z"
-        type="text"
-        data-testid="cyberraise-nitro-execute-z"
-      />
-    </div>
-    <div class="steps">
-      <label for="cyberraise-round-manager">RoundManager address</label>
-      <input
-        id="cyberraise-round-manager"
-        type="text"
-        size="42"
-        data-testid="cyberraise-round-manager"
-      />
-      <label for="cyberraise-deal-manager">DealManager address</label>
-      <input
-        id="cyberraise-deal-manager"
-        type="text"
-        size="42"
-        data-testid="cyberraise-deal-manager"
-      />
-      <label for="cyberraise-cyber-agreement-registry"
-        >CyberAgreementRegistry address</label
-      >
-      <input
-        id="cyberraise-cyber-agreement-registry"
-        type="text"
-        size="42"
-        value="0xa9E808B8eCBB60Bb19abF026B5b863215BC4c134"
-        data-testid="cyberraise-cyber-agreement-registry"
-      />
-    </div>
-    <div class="steps">
-      <label for="cyberraise-round-id">Round/deal id (bytes32, 0x-hex)</label>
-      <input
-        id="cyberraise-round-id"
-        type="text"
-        size="68"
-        value="0x1100000000000000000000000000000000000000000000000000000000000000"
-        data-testid="cyberraise-round-id"
-      />
-      <label for="cyberraise-amount-hex">Amount (0x-hex)</label>
-      <input
-        id="cyberraise-amount-hex"
-        type="text"
-        value="0x2710"
-        data-testid="cyberraise-amount-hex"
-      />
-    </div>
-    <div class="steps">
-      <button
-        id="btn-cyberraise-submit-eoi"
-        type="button"
-        data-testid="btn-cyberraise-submit-eoi"
-      >
-        Submit EOI
-      </button>
-      <button
-        id="btn-cyberraise-sign-deal-and-pay"
-        type="button"
-        data-testid="btn-cyberraise-sign-deal-and-pay"
-      >
-        Sign deal and pay
-      </button>
-      <button
-        id="btn-cyberraise-recall-eoi"
-        type="button"
-        data-testid="btn-cyberraise-recall-eoi"
-      >
-        Recall EOI
-      </button>
-    </div>
-    <div class="steps">
-      <label for="cyberraise-zero-zk-destination"
-        >Shielded 0zk destination</label
-      >
-      <input
-        id="cyberraise-zero-zk-destination"
-        type="text"
-        size="32"
-        value="0zk1qyqqqqdlxjkjvp2h8jay"
-        data-testid="cyberraise-zero-zk-destination"
-      />
-      <button
-        id="btn-cyberraise-return-to-pool"
-        type="button"
-        data-testid="btn-cyberraise-return-to-pool"
-      >
-        Return to 0zk (gaslessShield)
-      </button>
-    </div>
-    <pre id="cyberraise-output" data-testid="cyberraise-output"></pre>
-
-    <h2>Log</h2>
-    <pre id="log" data-testid="log"></pre>
 
     <script type="module" src="./dist/bundle.js"></script>
   </body>

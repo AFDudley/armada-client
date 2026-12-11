@@ -24,6 +24,7 @@ import {
   getActionReceipts,
   postRegisterCheckpoint,
   openChannel,
+  getChannel,
   proposeTurn,
   signTurn,
   createMetalexEngagement,
@@ -39,9 +40,16 @@ import {
   postPoolSync,
   postPoolMerkleProof,
   postHubSwapFund,
+  postHubSwapFundHubUsdc,
   postHubSwapQuote,
   postHubSwapCountersign,
+  getHubInventory,
+  postHubVaultWrap,
+  postHubVaultShieldWaUsdc,
+  postHubVaultDepositWaUsdc,
+  postWalletRedeemWaUsdc,
   DaemonApiError,
+  type ActionReceipt,
   type ClientEvent,
   type ClientMode,
   type BackupEnvelope,
@@ -54,17 +62,14 @@ import {
 import {
   buildDualAssetOutcome,
   addressToDestinationBytes32,
+  computeOwnedNoteNpk,
   buildPerAssetShieldTransferTx,
   applyAtomicSwapBalances,
+  readWaUsdcPreviewDeposit,
+  readWaUsdcConvertToAssets,
   type DualAssetChannelBalances,
   type Option2SwapAssets,
 } from "./option2-swap.js";
-import { ownedNpk } from "@armada/sdk/internal";
-import {
-  TransactNote,
-  getTokenDataERC20,
-  getTokenDataHash,
-} from "@armada/sdk/core";
 import {
   ethChainId,
   ethBlockNumber,
@@ -154,6 +159,7 @@ class App {
   private standaloneWallet: BrowserWallet | null = null;
   private standaloneShieldedNote: SpendableNote | null = null;
   private standaloneMode: ClientMode = { type: "Idle" };
+  private dashboardIntervalArmed = false;
 
   private baseUrl(): string {
     return this.baseUrlInput.value.replace(/\/$/, "");
@@ -211,6 +217,15 @@ class App {
 
   private freshRandomHex16(): string {
     const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  /** A fresh 32-byte hex root secret — used for a throwaway in-browser
+   * wallet (the Hub's own funding wallet in `hubSelfFundWaUsdc`), never
+   * persisted. */
+  private freshRandomHex32(): string {
+    const bytes = new Uint8Array(32);
     globalThis.crypto.getRandomValues(bytes);
     return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   }
@@ -308,6 +323,11 @@ class App {
     readonly isFinal: boolean;
     readonly registerWatchtower?: boolean;
     readonly userDest?: string;
+    /** Only valid alongside `isFinal: true` — a fresh 16-byte random for a
+     * 2-output `1x2_owned` final SHIELD settlement's Hub output note
+     * (`crates/daemon/src/hub_option2.rs::handle_swap_countersign`'s
+     * `hub_settle_random_hex` gate). */
+    readonly hubSettleRandomHex?: string;
   }): Promise<{
     readonly channelId: string;
     readonly sigs: readonly AdjudicatorChannelSignature[];
@@ -345,6 +365,9 @@ class App {
       proposer: aliceAddr,
       proposer_sig: aliceProp.sig,
       ...(params.userDest !== undefined ? { user_dest: params.userDest } : {}),
+      ...(params.hubSettleRandomHex !== undefined
+        ? { hub_settle_random_hex: params.hubSettleRandomHex }
+        : {}),
     });
     const aliceOutcome = await signTurn(this.baseUrl(), {
       channel_id: channelId,
@@ -469,63 +492,91 @@ class App {
     };
   }
 
-  /** `PoolSol`'s own `hashPreimage`/`TransactNote.getHash` 3-ary Poseidon
-   * commitment formula for a CONTRACT-OWNED note — re-derived from
-   * `./option2-swap.ts::ownedCommitmentHex` (not exported there) so this
-   * app can locate the Hub Custodian's own real on-chain `waUSDC`
-   * `depositFromNote` held note by its public `random` (see
-   * `recordHubWaUsdcHeldNote` below). */
-  private computeOwnedCommitmentHex(
-    owner: string,
-    randomHex: string,
-    assetAddress: string,
-    value: bigint,
-  ): string {
-    const tokenHash = getTokenDataHash(getTokenDataERC20(assetAddress));
-    const npk = ownedNpk(
-      owner as `0x${string}`,
-      BigInt(`0x${randomHex.replace(/^0x/, "")}`),
+  /** ADR-0017 Option 2 (W10-2, hub self-funding) — zero-cheese: the Hub
+   * Custodian funds its OWN side of a fresh Option 2 swap channel with a
+   * REAL on-chain `waUSDC` deposit, never a DOM-injected held-note
+   * random/value. Reads the Hub's own live inventory + the real Aave v3
+   * `waUSDC.previewDeposit(shieldNet)` rate to size a gross shield amount
+   * with a small safety buffer, wraps more USDC into `waUSDC` on the Hub's
+   * own vault if its balance is short, shields it from a fresh in-browser
+   * Hub funding wallet, and broadcasts a real `depositFromNote(waUSDC)`
+   * against `channelIdHex` via the Hub's own `POST /hub/vault/
+   * deposit-wausdc` — which persists the held-note identity server-side
+   * so `GET /hub/swap/channel/<id>` recovers it after a reload/restart. */
+  private async hubSelfFundWaUsdc(
+    hubUrl: string,
+    channelIdHex: string,
+    shieldNet: bigint,
+    contracts: { adjudicator: string; pool: string; waUsdc: string },
+  ): Promise<bigint> {
+    const inventory = await getHubInventory(hubUrl);
+    const expectedShares = await readWaUsdcPreviewDeposit(
+      this.rpcUrl(),
+      contracts.waUsdc,
+      shieldNet,
     );
-    return toBeHex(TransactNote.getHash(npk, tokenHash, value), 32);
-  }
-
-  /** Records the Hub Custodian's own real on-chain `waUSDC`
-   * `AdjudicatorSol.depositFromNote` held note from `#hub-wausdc-held-
-   * note-random`/`#hub-wausdc-held-note-value` — in Nitro, `depositRandom`
-   * is public calldata of `depositFromNote`, so Alice always knows this
-   * value from the on-chain tx without any wallet-decryption seam. A no-op
-   * when the random field is left blank (no Option 2 channel open yet). */
-  private recordHubWaUsdcHeldNote(
-    adjudicatorAddress: string,
-    waUsdcAddress: string,
-  ): void {
-    const randomHex = requireElement<HTMLInputElement>(
-      "hub-wausdc-held-note-random",
-    )
-      .value.trim()
-      .replace(/^0x/, "");
-    if (randomHex === "") {
-      return;
+    const hubWaUsdcNeeded = expectedShares + 200_000n;
+    const hubShieldGross = (hubWaUsdcNeeded * 200n) / 199n + 2n;
+    if (BigInt(inventory.wa_usdc_balance) < hubShieldGross) {
+      await postHubVaultWrap(hubUrl, {
+        assets: (hubShieldGross + 1_000_000n).toString(10),
+      });
     }
-    const valueStr = requireElement<HTMLInputElement>(
-      "hub-wausdc-held-note-value",
-    ).value.trim();
-    const value =
-      valueStr === ""
-        ? (this.liveOption2Balances?.hubWaUsdc ?? 0n)
-        : BigInt(valueStr);
-    const commitmentHex = this.computeOwnedCommitmentHex(
-      adjudicatorAddress,
-      randomHex,
-      waUsdcAddress,
-      value,
+    const hubWallet = await initBrowserWallet(this.freshRandomHex32());
+    const hubShieldPlan = await buildLiveShieldTx(
+      hubWallet,
+      contracts.waUsdc,
+      contracts.pool,
+      hubShieldGross,
     );
-    this.hubWaUsdcHeldNote = {
-      random: randomHex,
-      value,
-      position: -1,
-      commitmentHex,
+    await postHubVaultShieldWaUsdc(hubUrl, {
+      shares: hubShieldGross.toString(10),
+      shield_calldata: hubShieldPlan.shieldCalldata,
+    });
+    await this.livePoolSync();
+    const hubProof = await postPoolMerkleProof(
+      this.baseUrl(),
+      hubShieldPlan.commitmentHex,
+    );
+    const hubNote: SpendableNote = {
+      random: hubShieldPlan.randomHex,
+      value: hubShieldPlan.netAmount,
+      position: hubProof.leaf_index,
     };
+    const prover = createLiveDaemonProver(
+      createDaemonRustProver(this.baseUrl()),
+    );
+    const hubDepositPlan = await buildLiveDepositFromNoteTx(
+      hubWallet,
+      this.requireWasmCore(),
+      prover,
+      {
+        note: hubNote,
+        merkleRoot: BigInt(hubProof.merkle_root),
+        merkleProofElements: hubProof.path_elements.map((e) => BigInt(e)),
+        treeNumber: hubProof.tree_number,
+        usdcAddress: contracts.waUsdc,
+        poolAddress: contracts.pool,
+        adjudicatorAddress: contracts.adjudicator,
+        channelId: channelIdHex,
+        expectedHeld: 0n,
+        chainId: this.daemonConfig?.chain_id ?? 0,
+      },
+    );
+    const deposited = await postHubVaultDepositWaUsdc(hubUrl, {
+      channel_id: channelIdHex,
+      deposit_calldata: hubDepositPlan.calldata,
+      deposit_random_hex: hubDepositPlan.depositRandomHex,
+      deposit_commitment_hex: hubDepositPlan.depositCommitment,
+      value: hubShieldPlan.netAmount.toString(10),
+    });
+    this.hubWaUsdcHeldNote = {
+      random: deposited.deposit_random_hex,
+      value: BigInt(deposited.value),
+      position: -1,
+      commitmentHex: deposited.deposit_commitment_hex,
+    };
+    return BigInt(deposited.value);
   }
 
   private async liveWallet(): Promise<BrowserWallet> {
@@ -684,12 +735,16 @@ class App {
         const hubAddr = this.hubPeerConfig.peer_address;
         let initialOutcome: readonly AdjudicatorSingleAssetExit[] = [];
         if (contracts.waUsdc !== null) {
-          const hubWaUsdcInput =
-            requireElement<HTMLInputElement>("hub-wausdc-amount").value.trim();
-          const hubWaUsdc =
-            hubWaUsdcInput === ""
-              ? this.liveShieldedNote.value
-              : BigInt(hubWaUsdcInput);
+          const hubWaUsdc = await this.hubSelfFundWaUsdc(
+            hubUrl,
+            channelIdHex,
+            this.liveShieldedNote.value,
+            {
+              adjudicator: contracts.adjudicator,
+              pool: contracts.pool,
+              waUsdc: contracts.waUsdc,
+            },
+          );
           this.liveOption2Assets = {
             usdc: contracts.usdc,
             waUsdc: contracts.waUsdc,
@@ -707,7 +762,6 @@ class App {
             balances: this.liveOption2Balances,
             allocationType: 0,
           });
-          this.recordHubWaUsdcHeldNote(contracts.adjudicator, contracts.waUsdc);
         }
         const wireOutcome = this.toWireVariablePart({
           outcome: initialOutcome,
@@ -750,6 +804,7 @@ class App {
         );
       }
       await this.refreshState();
+      void this.refreshLiveDashboard();
       output.textContent = JSON.stringify(
         {
           step: "openChannel",
@@ -912,15 +967,21 @@ class App {
 
   /**
    * ADR-0017 Option 2 (I5/I7) final settlement: co-signs Turn 3
-   * (`turn_num=3, isFinal=true`, `allocationType=3` SHIELD) paying Alice's
-   * `userWaUsdc` shares on asset index 1 (`waUSDC`) to her fresh
-   * `settleNpk` and the Hub's `hubUsdc` on asset index 0 (`USDC`) to the
-   * Hub, then submits `conclude()` plus an INDEPENDENT per-asset
-   * `AdjudicatorSol.transfer(assetIndex=1, ...)` that spends only the
-   * channel's `waUSDC` held note (`./option2-swap.js::
-   * buildPerAssetShieldTransferTx`), leaving asset index 0 (`USDC`)
-   * completely untouched in the adjudicator for the Hub's own later
-   * redemption.
+   * (`turn_num=3, isFinal=true`, `allocationType=3` SHIELD) — automatically
+   * picks `assetIndex=1` (`waUSDC`) when `finalBalances.userWaUsdc > 0`
+   * (`SettleDirectWaUsdc`, matching `crates/daemon/src/hub_option2.rs`'s
+   * own `before.user_wa_usdc > 0` branch) or `assetIndex=0` (`USDC`)
+   * otherwise (`SettleUsdc`), paying Alice's own balance on that asset to
+   * her fresh `settleNpk`. When the Hub ALSO holds a nonzero balance on
+   * that same asset (e.g. the small self-funding buffer left over after
+   * an atomic swap), a 2-output `1x2_owned` close pays the Hub's leftover
+   * to a real `HubCustodianSol`-owned note (`computeOwnedNoteNpk`) instead
+   * of a bare ForceMove destination — never left stranded on a plain
+   * address allocation. Submits `conclude()` plus an INDEPENDENT per-asset
+   * `AdjudicatorSol.transfer(assetIndex, ...)` that spends only the
+   * settled asset's own channel-held note (`./option2-swap.js::
+   * buildPerAssetShieldTransferTx`), leaving the OTHER asset completely
+   * untouched in the adjudicator for later redemption.
    */
   private async liveOption2Settle(output: HTMLElement): Promise<void> {
     const hubUrl = this.hubPeerUrl();
@@ -933,28 +994,33 @@ class App {
     ) {
       throw new Error("Option 2 settle needs an open live Option 2 channel");
     }
-    if (this.hubWaUsdcHeldNote === null) {
-      throw new Error(
-        "no Hub waUSDC held note recorded — set #hub-wausdc-held-note-random/#hub-wausdc-held-note-value first",
-      );
-    }
     const hubAddr = this.hubPeerConfig?.peer_address ?? null;
     if (hubAddr === null) {
       throw new Error("Hub peer missing peer_address in /config");
     }
     const wallet = await this.liveWallet();
     const contracts = this.requireLiveContracts();
-    const waUsdc = this.liveOption2Assets.waUsdc;
+    const finalBalances = this.liveOption2Balances;
+    const assetIndex = finalBalances.userWaUsdc > 0n ? 1 : 0;
+    const assetAddress =
+      assetIndex === 1 ? this.liveOption2Assets.waUsdc : contracts.usdc;
+    const hubAmountOnAsset =
+      assetIndex === 1 ? finalBalances.hubWaUsdc : finalBalances.hubUsdc;
     const settleRandomHex = this.freshRandomHex16();
     const settleNpkHex = computeSettleNpk(
       wallet.keyset.masterPublicKey,
       settleRandomHex,
     );
-    const finalBalances = this.liveOption2Balances;
+    const hubSettleRandomHex =
+      hubAmountOnAsset > 0n ? this.freshRandomHex16() : undefined;
+    const hubDest =
+      hubSettleRandomHex !== undefined
+        ? computeOwnedNoteNpk(hubAddr, hubSettleRandomHex)
+        : addressToDestinationBytes32(hubAddr);
     const finalOutcome = buildDualAssetOutcome({
       assets: this.liveOption2Assets,
       userDest: settleNpkHex,
-      hubDest: addressToDestinationBytes32(hubAddr),
+      hubDest,
       balances: finalBalances,
       allocationType: 3, // AllocationType.SHIELD
     });
@@ -965,18 +1031,26 @@ class App {
       isFinal: true,
       registerWatchtower: false,
       userDest: settleNpkHex,
+      hubSettleRandomHex,
     });
     this.appendLog(
-      `HubCustodian FROST final SHIELD settlement co-signed (turn 3, Option 2) hub_swap_state=${coSigned.hubSwapState}`,
+      `HubCustodian FROST final SHIELD settlement co-signed (turn 3, Option 2, assetIndex=${assetIndex}) hub_swap_state=${coSigned.hubSwapState}`,
     );
     await this.livePoolSync();
+    const settledHeldNoteSource =
+      assetIndex === 1 ? this.hubWaUsdcHeldNote : this.liveHeldNote;
+    if (settledHeldNoteSource === null) {
+      throw new Error(
+        `no held note tracked for assetIndex=${assetIndex} — open and fund the channel first`,
+      );
+    }
     const heldProof = await postPoolMerkleProof(
       this.baseUrl(),
-      this.hubWaUsdcHeldNote.commitmentHex,
+      settledHeldNoteSource.commitmentHex,
     );
     const heldNote: SpendableNote = {
-      random: this.hubWaUsdcHeldNote.random,
-      value: this.hubWaUsdcHeldNote.value,
+      random: settledHeldNoteSource.random,
+      value: settledHeldNoteSource.value,
       position: heldProof.leaf_index,
     };
     const prover = createLiveDaemonProver(
@@ -994,8 +1068,8 @@ class App {
         sigs: coSigned.sigs,
       },
       channelId: this.liveHeldNote.channelId,
-      assetIndex: 1,
-      assetAddress: waUsdc,
+      assetIndex,
+      assetAddress,
       adjudicatorAddress: contracts.adjudicator,
       poolAddress: contracts.pool,
       chainId: this.daemonConfig?.chain_id ?? 0,
@@ -1004,6 +1078,9 @@ class App {
       merkleProofElements: heldProof.path_elements.map((e) => BigInt(e)),
       treeNumber: heldProof.tree_number,
       settleRandomHex,
+      ...(hubAmountOnAsset > 0n
+        ? { hubAddress: hubAddr, hubSettleRandomHex }
+        : {}),
     });
     const response = await postAction(
       this.baseUrl(),
@@ -1022,9 +1099,10 @@ class App {
       value: plan.payoutAmount,
       position: -1,
       commitmentHex: plan.settleCommitmentHex,
-      tokenAddress: waUsdc,
+      tokenAddress: assetAddress,
     };
     await this.refreshState();
+    void this.refreshLiveDashboard();
     output.textContent = JSON.stringify(
       {
         step: "settle",
@@ -1091,13 +1169,182 @@ class App {
       );
       this.liveShieldedNote = null;
       await this.refreshState();
+      void this.refreshLiveDashboard();
       output.textContent = JSON.stringify({ step: "unshield" }, null, 2);
     } catch (err) {
       this.appendLog(`live unshield error: ${String(err)}`);
     }
   }
 
+  /** W10-B zero-cheese auto-config: if `#base-url` is still its default
+   * (or blank) and this page was actually served over `http(s)` (never a
+   * `file:`/test harness), point it at `window.location.origin` — a human
+   * running the one-command demo never pastes a URL. */
+  private autoConfigureFromLocation(): void {
+    if (typeof globalThis.location === "undefined") {
+      return;
+    }
+    const origin = globalThis.location.origin;
+    if (!/^https?:/.test(origin)) {
+      return;
+    }
+    const baseUrlInput = requireElement<HTMLInputElement>("base-url");
+    const current = baseUrlInput.value.trim();
+    if (current === "" || current === "http://127.0.0.1:8080") {
+      baseUrlInput.value = origin;
+    }
+  }
+
+  /** W10-B zero-cheese auto-config: a human never pastes a hex root
+   * secret — reuses the one already persisted in `localStorage` from a
+   * prior session, or mints and persists a fresh 32-byte one. */
+  private autoConfigureWalletSecret(): void {
+    const input = requireElement<HTMLInputElement>("wallet-root-secret");
+    if (input.value.trim() !== "") {
+      return;
+    }
+    const storageKey = "armada-wallet-root-secret";
+    try {
+      const stored = globalThis.localStorage?.getItem(storageKey);
+      if (stored !== null && stored !== undefined && stored !== "") {
+        input.value = stored;
+        return;
+      }
+    } catch {
+      // localStorage unavailable (e.g. privacy mode) — fall through to a
+      // fresh, unpersisted secret rather than blocking connect().
+    }
+    const fresh = `0x${this.freshRandomHex32()}`;
+    input.value = fresh;
+    try {
+      globalThis.localStorage?.setItem(storageKey, fresh);
+    } catch {
+      // best-effort persistence only.
+    }
+  }
+
+  /** Best-effort live KPI dashboard refresh (wallet balances, shielded
+   * balance, yield channel position, Aave v3 rate, Hub inventory) — never
+   * throws into its caller; every action handler calls this after its own
+   * work, and `connect()` also arms a gentle 5s interval while a live
+   * Option 2 session is connected. */
+  async refreshLiveDashboard(): Promise<void> {
+    try {
+      const walletAddress = this.daemonConfig?.wallet_address ?? null;
+      const usdc = this.daemonConfig?.contracts.usdc ?? null;
+      const waUsdc = this.daemonConfig?.contracts.wa_usdc ?? null;
+      if (walletAddress !== null && usdc !== null) {
+        const usdcBalance = await getErc20Balance(
+          this.rpcUrl(),
+          usdc,
+          walletAddress,
+        );
+        requireElement<HTMLElement>("kpi-wallet-usdc").textContent =
+          usdcBalance.toString(10);
+      }
+      if (walletAddress !== null && waUsdc !== null) {
+        const waUsdcBalance = await getErc20Balance(
+          this.rpcUrl(),
+          waUsdc,
+          walletAddress,
+        );
+        requireElement<HTMLElement>("kpi-wallet-wausdc").textContent =
+          waUsdcBalance.toString(10);
+        const rate = await readWaUsdcConvertToAssets(
+          this.rpcUrl(),
+          waUsdc,
+          10n ** 18n,
+        );
+        requireElement<HTMLElement>("kpi-aave-rate").textContent =
+          rate.toString(10);
+      }
+      requireElement<HTMLElement>("kpi-shielded-balance").textContent = (
+        this.liveShieldedNote?.value ?? 0n
+      ).toString(10);
+      if (this.liveOption2Balances !== null) {
+        requireElement<HTMLElement>("kpi-channel-usdc").textContent =
+          this.liveOption2Balances.userUsdc.toString(10);
+        requireElement<HTMLElement>("kpi-channel-wausdc").textContent =
+          this.liveOption2Balances.userWaUsdc.toString(10);
+        const waUsdcValueInUsdc =
+          waUsdc !== null && this.liveOption2Balances.userWaUsdc > 0n
+            ? await readWaUsdcConvertToAssets(
+                this.rpcUrl(),
+                waUsdc,
+                this.liveOption2Balances.userWaUsdc,
+              )
+            : 0n;
+        requireElement<HTMLElement>("kpi-channel-usd-value").textContent = (
+          this.liveOption2Balances.userUsdc + waUsdcValueInUsdc
+        ).toString(10);
+      }
+      const hubUrl = this.hubPeerUrl();
+      if (hubUrl !== null) {
+        const inventory = await getHubInventory(hubUrl);
+        requireElement<HTMLElement>("kpi-hub-inventory").textContent =
+          `usdc=${inventory.usdc_balance} waUsdc=${inventory.wa_usdc_balance}`;
+      }
+      const receipts = await getActionReceipts(this.baseUrl());
+      this.renderReceiptsTable(receipts.receipts);
+      requireElement<HTMLElement>("live-status-text").textContent =
+        this.isLiveCapable() ? "live" : "connected";
+    } catch {
+      // best-effort dashboard refresh — never blocks or fails an action.
+    }
+  }
+
+  private renderReceiptsTable(receipts: readonly ActionReceipt[]): void {
+    const body = requireElement<HTMLElement>("receipts-table-body");
+    body.textContent = "";
+    for (const receipt of receipts) {
+      const row = body.ownerDocument.createElement("tr");
+      const cells = [
+        receipt.effect_kind,
+        receipt.tx_hash,
+        String(receipt.block_number),
+        receipt.status ? "confirmed" : "reverted",
+      ];
+      for (const [index, text] of cells.entries()) {
+        const cell = body.ownerDocument.createElement("td");
+        cell.textContent = text;
+        if (index === 1) {
+          cell.className = "armada-tx-hash";
+        }
+        row.appendChild(cell);
+      }
+      body.appendChild(row);
+    }
+  }
+
+  /** Toggles `[data-theme]` between `dark` (default) and `light` on
+   * `<html>`, persisting the choice to `localStorage`. */
+  toggleTheme(): void {
+    const root = document.documentElement;
+    const next = root.dataset.theme === "light" ? "dark" : "light";
+    root.dataset.theme = next;
+    try {
+      globalThis.localStorage?.setItem("armada-theme", next);
+    } catch {
+      // best-effort persistence only.
+    }
+  }
+
+  /** Applies a previously persisted theme choice, if any — called once on
+   * page load, before any user interaction. */
+  applyPersistedTheme(): void {
+    try {
+      const stored = globalThis.localStorage?.getItem("armada-theme");
+      if (stored === "light" || stored === "dark") {
+        document.documentElement.dataset.theme = stored;
+      }
+    } catch {
+      // best-effort only — the CSS default (dark) applies either way.
+    }
+  }
+
   async connect(): Promise<void> {
+    this.autoConfigureFromLocation();
+    this.autoConfigureWalletSecret();
     try {
       const health = await getHealth(this.baseUrl());
       this.appendLog(
@@ -1120,6 +1367,16 @@ class App {
       this.appendLog(
         `config: chain_id=${this.daemonConfig.chain_id} live_executor=${this.daemonConfig.capabilities.live_executor} prover=${this.daemonConfig.capabilities.prover} pool_wallet=${this.daemonConfig.capabilities.pool_wallet}`,
       );
+      if (this.daemonConfig.hub_peer_url != null) {
+        const hubPeerInput = requireElement<HTMLInputElement>("hub-peer-url");
+        if (hubPeerInput.value.trim() === "") {
+          hubPeerInput.value = this.daemonConfig.hub_peer_url;
+        }
+      }
+      if (this.daemonConfig.rpc_url != null) {
+        requireElement<HTMLInputElement>("rpc-url").value =
+          this.daemonConfig.rpc_url;
+      }
       const hubUrl = this.hubPeerUrl();
       if (hubUrl !== null) {
         const hubCfg = await getConfig(hubUrl);
@@ -1173,6 +1430,18 @@ class App {
     } else {
       this.appendLog(`wasm core unavailable: ${status.reason}`);
     }
+    requireElement<HTMLElement>("live-status-dot").classList.remove(
+      "armada-dot--error",
+    );
+    requireElement<HTMLElement>("live-status-text").textContent =
+      this.isLiveCapable() ? "live" : "connected";
+    if (!this.dashboardIntervalArmed && this.isOption2Capable()) {
+      this.dashboardIntervalArmed = true;
+      globalThis.setInterval(() => {
+        void this.refreshLiveDashboard();
+      }, 5000);
+    }
+    await this.refreshLiveDashboard();
   }
 
   async shield(): Promise<void> {
@@ -1276,6 +1545,7 @@ class App {
         `Option 2 swap (live) turn 2 hub_swap_state=${coSigned.hubSwapState} -> accepted=${response.accepted} effect=${response.effect.type}`,
       );
       await this.refreshState();
+      void this.refreshLiveDashboard();
       output.textContent = JSON.stringify(
         {
           step: "swap",
@@ -1288,6 +1558,104 @@ class App {
       );
     } catch (err) {
       this.appendLog(`live Option 2 swap error: ${String(err)}`);
+    }
+  }
+
+  async exitSwap(): Promise<void> {
+    if (this.isOption2Capable()) {
+      await this.liveOption2ExitSwap();
+    }
+  }
+
+  /**
+   * ADR-0017 Option 2 (I2/I3/I4/AC-041) — the atomic `waUSDC -> USDC` exit
+   * swap: tops up the Hub's own in-channel USDC first (`POST /hub/swap/
+   * fund-hub-usdc`) if its current balance would not cover the quoted
+   * `amount_out`, requests a live off-chain quote reading the real Aave v3
+   * `waUSDC.previewRedeem` rate, builds the post-swap dual-asset outcome
+   * for the channel's own next turn (read live off `GET /channels/:id`'s
+   * `latest_turn.variable_part.turn_num + 1`, never a hardcoded turn
+   * number), has Alice sign it FIRST, submits it to the Hub's Lean-proved
+   * signing gate, merges the Hub's FROST signature and arms Alice's
+   * watchtower.
+   */
+  private async liveOption2ExitSwap(): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    try {
+      const hubUrl = this.hubPeerUrl();
+      if (
+        hubUrl === null ||
+        this.liveOption2Assets === null ||
+        this.liveOption2Balances === null ||
+        this.liveHeldNote === null
+      ) {
+        throw new Error("no live Option 2 channel open — open a channel first");
+      }
+      const aliceAddr = this.daemonConfig?.peer_address ?? null;
+      const hubAddr = this.hubPeerConfig?.peer_address ?? null;
+      if (aliceAddr === null || hubAddr === null) {
+        throw new Error("daemon or hub peer missing peer_address in /config");
+      }
+      const amountIn = this.liveOption2Balances.userWaUsdc;
+      if (amountIn <= 0n) {
+        throw new Error("no userWaUsdc balance to exit-swap");
+      }
+      const channelId = this.liveHeldNote.channelId;
+      const quote = await postHubSwapQuote(hubUrl, {
+        channel_id: channelId,
+        direction: "wausdc_to_usdc",
+        amount_in: amountIn.toString(10),
+      });
+      const amountOut = BigInt(quote.amount_out);
+      if (this.liveOption2Balances.hubUsdc < amountOut) {
+        await postHubSwapFundHubUsdc(hubUrl, {
+          channel_id: channelId,
+          extra_usdc: (amountOut - this.liveOption2Balances.hubUsdc).toString(
+            10,
+          ),
+        });
+      }
+      const after = applyAtomicSwapBalances(this.liveOption2Balances, {
+        direction: quote.direction,
+        amountIn: BigInt(quote.amount_in),
+        amountOut,
+      });
+      const outcome = buildDualAssetOutcome({
+        assets: this.liveOption2Assets,
+        userDest: addressToDestinationBytes32(aliceAddr),
+        hubDest: addressToDestinationBytes32(hubAddr),
+        balances: after,
+        allocationType: 0, // AllocationType.Simple (intermediate turn)
+      });
+      const channelRecord = await getChannel(this.baseUrl(), channelId);
+      const currentTurn =
+        channelRecord.latest_turn?.variable_part.turn_num ?? 0;
+      const nextTurn = currentTurn + 1;
+      const coSigned = await this.coSignOption2SwapTurn({
+        outcome,
+        appData: "0x",
+        turnNum: nextTurn,
+        isFinal: false,
+        registerWatchtower: true,
+      });
+      this.liveOption2Balances = after;
+      this.appendLog(
+        `Option 2 exit swap (live) turn ${nextTurn} hub_swap_state=${coSigned.hubSwapState}`,
+      );
+      await this.refreshState();
+      void this.refreshLiveDashboard();
+      output.textContent = JSON.stringify(
+        {
+          step: "exit-swap",
+          direction: quote.direction,
+          amountIn: quote.amount_in,
+          amountOut: quote.amount_out,
+        },
+        null,
+        2,
+      );
+    } catch (err) {
+      this.appendLog(`live Option 2 exit swap error: ${String(err)}`);
     }
   }
 
@@ -1307,6 +1675,12 @@ class App {
   }
 
   async unshield(): Promise<void> {
+    if (this.isLiveCapable() && this.liveShieldedNote !== null) {
+      // The exact tracked settlement note's own value — never a
+      // DOM-guessed `#unshield-amount` once a live channel has settled.
+      await this.liveUnshield(this.liveShieldedNote.value);
+      return;
+    }
     const amount = requireNumber(
       requireElement<HTMLInputElement>("unshield-amount"),
     );
@@ -1315,6 +1689,45 @@ class App {
       return;
     }
     await this.runEvent({ type: "Unshield", amount });
+  }
+
+  /** `POST /wallet/redeem-wausdc` (W10-2, hub self-funding): redeems
+   * Alice's EOA `waUSDC` balance read live off-chain — never a
+   * DOM-guessed share amount — for real USDC via a plain ERC-4626
+   * `redeem()` call her own daemon signer authorizes directly. */
+  async redeemWaUsdc(): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    try {
+      const waUsdc = this.daemonConfig?.contracts.wa_usdc ?? null;
+      const walletAddress = this.daemonConfig?.wallet_address ?? null;
+      if (waUsdc === null || walletAddress === null) {
+        throw new Error(
+          "no wa_usdc configured or wallet_address unknown — connect() first",
+        );
+      }
+      const shares = await getErc20Balance(
+        this.rpcUrl(),
+        waUsdc,
+        walletAddress,
+      );
+      if (shares <= 0n) {
+        throw new Error("no waUSDC balance to redeem");
+      }
+      const result = await postWalletRedeemWaUsdc(this.baseUrl(), {
+        shares: shares.toString(10),
+      });
+      this.appendLog(
+        `RedeemWaUsdc (live) -> tx=${result.tx_hash} assets_received=${result.assets_received}`,
+      );
+      await this.refreshLiveDashboard();
+      output.textContent = JSON.stringify(
+        { step: "redeem-wausdc", ...result },
+        null,
+        2,
+      );
+    } catch (err) {
+      this.appendLog(`live redeem waUSDC error: ${String(err)}`);
+    }
   }
 
   async backupExportAction(): Promise<void> {
@@ -2193,6 +2606,12 @@ function main(): void {
   bindClick("btn-standalone-unshield", () => app.standaloneUnshield());
   bindClick("btn-hubcustodian-refresh", () => app.refreshHubCustodian());
   bindClick("btn-receipt-check", () => app.checkActionReceipt());
+  bindClick("btn-exit-swap", () => app.exitSwap());
+  bindClick("btn-redeem-wausdc", () => app.redeemWaUsdc());
+  requireElement<HTMLButtonElement>("btn-theme-toggle").addEventListener(
+    "click",
+    () => app.toggleTheme(),
+  );
   requireElement<HTMLInputElement>("mode-daemon").addEventListener(
     "change",
     () => app.setMode("daemon"),
@@ -2202,8 +2621,18 @@ function main(): void {
     () => app.setMode("standalone"),
   );
   app.setMode("daemon");
+  app.applyPersistedTheme();
   const globalWithArmadaApp = globalThis as { __armadaApp?: App };
   globalWithArmadaApp.__armadaApp = app;
+  // W10-B zero-cheese auto-config: a human running the one-command demo
+  // never clicks Connect — only a real `http(s)` page load (never a
+  // `file:` static open) auto-connects.
+  if (
+    typeof globalThis.location !== "undefined" &&
+    /^https?:/.test(globalThis.location.protocol)
+  ) {
+    void app.connect();
+  }
 }
 
 document.addEventListener("DOMContentLoaded", main);

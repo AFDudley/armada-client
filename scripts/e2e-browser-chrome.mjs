@@ -647,9 +647,6 @@ async function runLivePosFlow(
 ) {
   const ethers = await import("ethers");
   const walletFlow = await import(join(cwd, "apps/web/dist/wallet-flow.js"));
-  const browserChain = await import(
-    join(cwd, "apps/web/dist/browser-chain.js")
-  );
   const api = await import(join(cwd, "apps/web/dist/api.js"));
   const aaveLiveBorrower = await import(
     join(cwd, "scripts/lib/aave-live-borrower.mjs")
@@ -693,9 +690,6 @@ async function runLivePosFlow(
   const erc20Iface = new ethers.Interface([
     "function transfer(address to, uint256 amount) returns (bool)",
   ]);
-  const waUsdcIface = new ethers.Interface([
-    "function redeem(uint256 shares, address receiver, address owner) returns (uint256)",
-  ]);
 
   const abiCoder = ethers.AbiCoder.defaultAbiCoder();
   const SINGLE_ASSET_EXIT_ARRAY_TYPE =
@@ -728,52 +722,26 @@ async function runLivePosFlow(
 
   const rootSecretHex = `0x${randomBytes(32).toString("hex")}`;
   const channelNonce = Math.floor(Date.now() / 1000) % 1_000_000_000;
-  // Choose shieldGross/hubShieldGross so Hub's net shielded waUSDC matches
-  // live waUSDC.previewDeposit(shieldNet) exactly (zero leftover hubWaUsdc
-  // after Alice's full swap -> single-output 1x1_owned per-asset transfer).
-  const waUsdcRead = new ethers.Contract(
-    waUsdcAddr,
-    ["function previewDeposit(uint256 assets) view returns (uint256)"],
-    provider,
-  );
-  function exactGrossForNet(targetNet) {
-    const base = (targetNet * 200n) / 199n;
-    for (let d = 0n; d <= 5n; d++) {
-      const g = base + d;
-      if (g - (g * 50n) / 10_000n === targetNet) return g;
-    }
-    return null;
-  }
-  let shieldGross = 20_000_000n;
-  let shieldNet = shieldGross - (shieldGross * 50n) / 10_000n;
-  let hubShieldGross = null;
-  for (let i = 0n; i < 20n; i++) {
-    const candGross = 20_000_000n + i * 200n;
-    const candNet = candGross - (candGross * 50n) / 10_000n;
-    const expectedShares = await waUsdcRead.previewDeposit(candNet);
-    const matchingHubGross = exactGrossForNet(expectedShares);
-    if (matchingHubGross !== null) {
-      shieldGross = candGross;
-      shieldNet = candNet;
-      hubShieldGross = matchingHubGross;
-      break;
-    }
-  }
-  if (hubShieldGross === null) {
-    throw new Error(
-      "failed to match hubShieldGross to live waUSDC.previewDeposit",
-    );
-  }
-  const hubWrapAssets = 50_000_000n;
+  // Zero-cheese: a plain round shield amount — the Hub's own matching
+  // `waUSDC` liquidity is sized live, in-browser, by `app.ts::
+  // hubSelfFundWaUsdc` (W10-B), never pre-computed here to force a
+  // zero-leftover `1x1_owned` settle; any nonzero leftover now correctly
+  // exercises the real `1x2_owned` Hub-owned-note settlement path.
+  const shieldGross = 20_000_000n; // 20.00 USDC
+  const shieldNet = shieldGross - (shieldGross * 50n) / 10_000n;
+  const operatorFundAssets = 100_000_000n; // 100 USDC — initial operator liquidity
   const collateralAmount = 400_000_000n; // 400 USDC (safe on fresh + repeat runs)
   const borrowAmount = 280_000_000n; // 280 USDC, safely under 75% LTV
 
+  // Zero-cheese: Alice's daemon was started with `--hub-peer-url`/
+  // `--evm-rpc-url` already (see `main()` below) — `#hub-peer-url`/
+  // `#rpc-url` are NEVER injected here; Chrome's own `connect()` reads
+  // them straight off a real `GET /config` (`app.ts::autoConfigureFrom
+  // Location`/the `hub_peer_url`/`rpc_url` population in `connect()`).
   await evalJson(
     cdp,
     `(() => {
       document.getElementById('base-url').value = ${JSON.stringify(baseUrl)};
-      document.getElementById('hub-peer-url').value = ${JSON.stringify(hubPeerUrl)};
-      document.getElementById('rpc-url').value = ${JSON.stringify(rpcUrl)};
       document.getElementById('wallet-root-secret').value = ${JSON.stringify(rootSecretHex)};
     })()`,
   );
@@ -799,10 +767,32 @@ async function runLivePosFlow(
     !config.capabilities?.nitro_peer ||
     config.peer_kind !== "eoa" ||
     config.peer_address?.toLowerCase() !== aliceWallet.address.toLowerCase() ||
-    config.contracts?.wa_usdc?.toLowerCase() !== waUsdcAddr.toLowerCase()
+    config.contracts?.wa_usdc?.toLowerCase() !== waUsdcAddr.toLowerCase() ||
+    config.hub_peer_url !== hubPeerUrl ||
+    config.rpc_url !== rpcUrl
   ) {
     throw new Error(`Alice daemon config invalid: ${JSON.stringify(config)}`);
   }
+
+  // Zero-cheese: verify Chrome's own `connect()` actually auto-configured
+  // `#hub-peer-url`/`#rpc-url` from this SAME `GET /config` response —
+  // never a Node-side DOM injection of either field.
+  const autoConfigured = await evalJson(
+    cdp,
+    `(() => ({
+      hubPeerUrl: document.getElementById('hub-peer-url').value,
+      rpcUrl: document.getElementById('rpc-url').value,
+    }))()`,
+  );
+  if (
+    autoConfigured.hubPeerUrl !== hubPeerUrl ||
+    autoConfigured.rpcUrl !== rpcUrl
+  ) {
+    throw new Error(
+      `Chrome did not auto-configure #hub-peer-url/#rpc-url from GET /config: ${JSON.stringify(autoConfigured)} (expected hubPeerUrl=${hubPeerUrl} rpcUrl=${rpcUrl})`,
+    );
+  }
+
   const hubConfig = await (await fetch(`${hubPeerUrl}/config`)).json();
   if (
     !hubConfig.capabilities?.nitro_peer ||
@@ -821,64 +811,29 @@ async function runLivePosFlow(
     aliceWallet.address,
   );
 
-  // 1. testAccounts[1] -> HubCustodianSol: fund it with real USDC, then wrap
-  //    it into real Aave v3 waUSDC via the Hub's own vault route.
+  // 1. The one genuinely external on-chain actor this flow still needs in
+  //    Node: an operator funding HubCustodianSol with real USDC liquidity
+  //    (100 USDC) — everything downstream of this (sizing the Hub's own
+  //    matching `waUSDC`, wrapping more if short, shielding it, and the
+  //    Hub's own `depositFromNote(waUSDC)` broadcast) happens live,
+  //    in-browser, the moment Chrome clicks "Open HubCustodian Yield
+  //    Channel" (`app.ts::hubSelfFundWaUsdc`, W10-B zero-cheese).
   const fundTx = await custodianRelayerWallet.sendTransaction({
     to: usdcAddr,
     data: erc20Iface.encodeFunctionData("transfer", [
       hubCustodianAddr,
-      hubWrapAssets,
+      operatorFundAssets,
     ]),
   });
   const fundReceipt = await fundTx.wait();
   if (!fundReceipt || fundReceipt.status !== 1) {
     throw new Error(`testAccounts[1] -> HubCustodianSol USDC funding failed`);
   }
-  const wrapResult = await api.postHubVaultWrap(hubPeerUrl, {
-    assets: hubWrapAssets.toString(10),
-  });
-  const hubWaUsdcAfterWrap = await readErc20Balance(
-    rpcUrl,
-    waUsdcAddr,
-    hubCustodianAddr,
-  );
-  if (hubWaUsdcAfterWrap <= 0n || BigInt(wrapResult.shares_minted) <= 0n) {
-    throw new Error(
-      `HubCustodianSol did not mint real waUSDC on wrap: ${JSON.stringify(wrapResult)}`,
-    );
-  }
 
   // 2. Record the live Aave v3 waUSDC exchange rate before any borrowing.
   const initialWaUsdcRate = await aaveLiveBorrower.readWaUsdcExchangeRate(
     provider,
     waUsdcAddr,
-  );
-
-  // 3. Shield waUSDC from HubCustodianSol into PoolSol (real FROST execute())
-  //    and deposit that note into [aliceEOA, HubCustodianSol] via a real
-  //    1x1 depositFromNote proof, built here with a throwaway hub wallet.
-  const hubWallet = await walletFlow.initBrowserWallet(
-    `0x${randomBytes(32).toString("hex")}`,
-  );
-  const hubShieldPlan = await walletFlow.buildLiveShieldTx(
-    hubWallet,
-    waUsdcAddr,
-    poolAddr,
-    hubShieldGross,
-  );
-  await api.postHubVaultShieldWaUsdc(hubPeerUrl, {
-    shares: hubShieldGross.toString(10),
-    shield_calldata: hubShieldPlan.shieldCalldata,
-  });
-
-  const toBlockBeforeHubDeposit = await browserChain.ethBlockNumber(rpcUrl);
-  await api.postPoolSync(baseUrl, {
-    from_block: 0,
-    to_block: toBlockBeforeHubDeposit,
-  });
-  const hubNoteProof = await api.postPoolMerkleProof(
-    baseUrl,
-    hubShieldPlan.commitmentHex,
   );
 
   const fixedPart = {
@@ -888,61 +843,6 @@ async function runLivePosFlow(
     challengeDuration: 1000n,
   };
   const channelIdHex = walletFlow.computeChannelId(fixedPart);
-
-  const wasmStatusNode = await browserChain.tryLoadArmadaWasm(
-    `${baseUrl}/wasm/armada_wasm.wasm`,
-  );
-  if (wasmStatusNode.state !== "ready") {
-    throw new Error(
-      `Node-side armada_wasm.wasm load failed: ${JSON.stringify(wasmStatusNode)}`,
-    );
-  }
-  const hubProver = walletFlow.createLiveDaemonProver(
-    walletFlow.createDaemonRustProver(baseUrl),
-  );
-  const hubDepositPlan = await walletFlow.buildLiveDepositFromNoteTx(
-    hubWallet,
-    wasmStatusNode.core,
-    hubProver,
-    {
-      note: {
-        random: hubShieldPlan.randomHex,
-        value: hubShieldPlan.netAmount,
-        position: hubNoteProof.leaf_index,
-      },
-      merkleRoot: BigInt(hubNoteProof.merkle_root),
-      merkleProofElements: hubNoteProof.path_elements.map((e) => BigInt(e)),
-      treeNumber: hubNoteProof.tree_number,
-      usdcAddress: waUsdcAddr,
-      poolAddress: poolAddr,
-      adjudicatorAddress: adjudicatorAddr,
-      channelId: channelIdHex,
-      expectedHeld: 0n,
-      chainId: config.chain_id,
-    },
-  );
-  const hubDepositTx = await custodianRelayerWallet.sendTransaction({
-    to: adjudicatorAddr,
-    data: hubDepositPlan.calldata,
-  });
-  const hubDepositReceipt = await hubDepositTx.wait();
-  if (!hubDepositReceipt || hubDepositReceipt.status !== 1) {
-    throw new Error(
-      `Hub's real AdjudicatorSol.depositFromNote(waUSDC) reverted: ${hubDepositTx.hash}`,
-    );
-  }
-
-  // Feed Chrome the Hub's real on-chain waUSDC held note + funding amount —
-  // `depositRandom` is public calldata of `depositFromNote`, so Alice always
-  // knows this value from the on-chain tx (never a wallet-decryption seam).
-  await evalJson(
-    cdp,
-    `(() => {
-      document.getElementById('hub-wausdc-held-note-random').value = ${JSON.stringify(hubDepositPlan.depositRandomHex)};
-      document.getElementById('hub-wausdc-held-note-value').value = ${JSON.stringify(hubShieldPlan.netAmount.toString())};
-      document.getElementById('hub-wausdc-amount').value = ${JSON.stringify(hubShieldPlan.netAmount.toString())};
-    })()`,
-  );
 
   // 4. Shield USDC (real approve + PoolSol.shield)
   const leavesBefore = await readPoolNextLeafIndex(rpcUrl, poolAddr);
@@ -1235,16 +1135,13 @@ async function runLivePosFlow(
     15_000,
   );
 
-  // 12. Unshield waUSDC to EOA (real 1x1 Rust prove + PoolSol.transact) +
-  //     real Aave v3 waUSDC.redeem() recovering real USDC.
+  // 12. Unshield waUSDC to EOA — `app.ts::unshield` auto-detects the
+  //     tracked settlement note's own value (zero-cheese: never a
+  //     DOM-guessed `#unshield-amount`).
   const waUsdcBeforeUnshield = await readErc20Balance(
     rpcUrl,
     waUsdcAddr,
     aliceWallet.address,
-  );
-  await evalJson(
-    cdp,
-    `document.getElementById('unshield-amount').value = ${JSON.stringify(hubUsdcSettled.toString())}`,
   );
   await clickButton(cdp, "btn-unshield");
   await waitForMode(cdp, (m) => m.type === "Unshielded", 240_000);
@@ -1260,24 +1157,27 @@ async function runLivePosFlow(
       `live Option 2 unshield did not credit expected waUSDC on-chain: credit=${waUsdcCredit} max=${userWaUsdcSettled} before=${waUsdcBeforeUnshield} after=${waUsdcAfterUnshield}`,
     );
   }
-  const aliceWaUsdc = new ethers.Contract(waUsdcAddr, waUsdcIface, aliceWallet);
-  const redeemTx = await aliceWaUsdc.redeem(
-    waUsdcCredit,
-    aliceWallet.address,
-    aliceWallet.address,
-  );
-  const redeemReceipt = await redeemTx.wait();
-  if (!redeemReceipt || redeemReceipt.status !== 1) {
-    throw new Error(`Alice's real waUSDC.redeem() reverted: ${redeemTx.hash}`);
+
+  // 12b. Redeem waUSDC -> USDC — click #btn-redeem-wausdc in Chrome (zero
+  //      Node-side `aliceWaUsdc.redeem()` — a real `POST /wallet/
+  //      redeem-wausdc` broadcast, driven entirely through the UI).
+  await clickButton(cdp, "btn-redeem-wausdc");
+  const redeemDeadline = Date.now() + 120_000;
+  let usdcAfterRedeem = usdcAfterShield;
+  while (Date.now() < redeemDeadline) {
+    usdcAfterRedeem = await readErc20Balance(
+      rpcUrl,
+      usdcAddr,
+      aliceWallet.address,
+    );
+    if (usdcAfterRedeem > usdcAfterShield) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
   }
-  const usdcAfterRedeem = await readErc20Balance(
-    rpcUrl,
-    usdcAddr,
-    aliceWallet.address,
-  );
   if (usdcAfterRedeem <= usdcAfterShield) {
     throw new Error(
-      `expected a real USDC credit from waUSDC.redeem(): afterShield=${usdcAfterShield} afterRedeem=${usdcAfterRedeem}`,
+      `expected a real USDC credit from clicking #btn-redeem-wausdc: afterShield=${usdcAfterShield} afterRedeem=${usdcAfterRedeem}`,
     );
   }
 
@@ -1300,6 +1200,7 @@ async function runLivePosFlow(
     "SubmitConcludeShield",
     "SubmitTransferShield",
     "SubmitUnshield",
+    "RedeemWaUsdc",
   ]) {
     if (!kinds.includes(required)) {
       throw new Error(
@@ -1318,11 +1219,8 @@ async function runLivePosFlow(
     channelNonce,
     participants: fixedPart.participants,
     hubCustodianFrostPeerKind: hubConfig.peer_kind,
-    hubWrapResult: wrapResult,
-    hubDepositTxHash: hubDepositTx.hash,
     challengeTxHash: challengeTx.hash,
     watchtowerCheckpointTxHash: watchtowerTxHash,
-    redeemTxHash: redeemTx.hash,
     hubRedeemResult,
     usdcBefore: usdcBefore.toString(),
     usdcAfterShield: usdcAfterShield.toString(),
@@ -1454,55 +1352,59 @@ async function main(argv) {
           "--deploy-block",
           String(deployBlock),
         );
+
+        // Zero-cheese: the Hub Custodian FROST daemon must already be up
+        // (its own ephemeral port known) BEFORE Alice's daemon spawns, so
+        // `--hub-peer-url` carries its REAL address — Chrome's own
+        // `connect()` reads it straight back off `GET /config`, never a
+        // Node-side DOM injection.
+        const share1 = join(manifestDir, "share-1");
+        const share2 = join(manifestDir, "share-2");
+        if (!existsSync(share1) || !existsSync(share2)) {
+          throw new Error(
+            `liveFullMode requires FROST share files next to manifest (${share1}, ${share2})`,
+          );
+        }
+        const hubChainIdHex = await rpcJson(args.rpc, "eth_chainId", []);
+        const hubChainId = Number.parseInt(hubChainIdHex, 16);
+        const hubWalletSignerKey = readAccountKey(
+          manifestDir,
+          manifest.testAccounts[1],
+        );
+        const hubDbPath = join(workDir, "hub-custodian.sqlite3");
+        const hubDaemonArgs = [
+          "--listen",
+          "127.0.0.1:0",
+          "--db",
+          hubDbPath,
+          "--evm-rpc-url",
+          args.rpc,
+          "--hub-custodian",
+          manifest.charterHubCustodian.hubCustodianSol,
+          "--wa-usdc",
+          manifest.assets.waUSDC,
+          "--usdc-address",
+          manifest.armada.usdc,
+          "--pool",
+          manifest.armadaSol.pool,
+          "--adjudicator",
+          manifest.charterAdjudicatorSol.adjudicatorSol,
+          "--chain-id",
+          String(hubChainId),
+          "--wallet-signer",
+          hubWalletSignerKey,
+          "--relayer-sender",
+          manifest.testAccounts[1].address,
+          "--frost-shares",
+          `${share1},${share2}`,
+          "--poll-interval-ms",
+          "0",
+        ];
+        hubDaemon = await spawnDaemon(resolved.binPath, hubDaemonArgs);
+        daemonArgs.push("--hub-peer-url", hubDaemon.baseUrl);
       }
     }
     daemon = await spawnDaemon(resolved.binPath, daemonArgs);
-
-    if (liveFullMode) {
-      const share1 = join(manifestDir, "share-1");
-      const share2 = join(manifestDir, "share-2");
-      if (!existsSync(share1) || !existsSync(share2)) {
-        throw new Error(
-          `liveFullMode requires FROST share files next to manifest (${share1}, ${share2})`,
-        );
-      }
-      const hubChainIdHex = await rpcJson(args.rpc, "eth_chainId", []);
-      const hubChainId = Number.parseInt(hubChainIdHex, 16);
-      const hubWalletSignerKey = readAccountKey(
-        manifestDir,
-        manifest.testAccounts[1],
-      );
-      const hubDbPath = join(workDir, "hub-custodian.sqlite3");
-      const hubDaemonArgs = [
-        "--listen",
-        "127.0.0.1:0",
-        "--db",
-        hubDbPath,
-        "--evm-rpc-url",
-        args.rpc,
-        "--hub-custodian",
-        manifest.charterHubCustodian.hubCustodianSol,
-        "--wa-usdc",
-        manifest.assets.waUSDC,
-        "--usdc-address",
-        manifest.armada.usdc,
-        "--pool",
-        manifest.armadaSol.pool,
-        "--adjudicator",
-        manifest.charterAdjudicatorSol.adjudicatorSol,
-        "--chain-id",
-        String(hubChainId),
-        "--wallet-signer",
-        hubWalletSignerKey,
-        "--relayer-sender",
-        manifest.testAccounts[1].address,
-        "--frost-shares",
-        `${share1},${share2}`,
-        "--poll-interval-ms",
-        "0",
-      ];
-      hubDaemon = await spawnDaemon(resolved.binPath, hubDaemonArgs);
-    }
 
     const userDataDir = mkdtempSync(
       join(tmpdir(), "e2e-browser-chrome-profile-"),

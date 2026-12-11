@@ -18,7 +18,11 @@ import {
   postHubVaultWrap,
   postHubVaultRedeem,
   postHubVaultShieldWaUsdc,
+  postHubVaultDepositWaUsdc,
+  getHubSwapChannel,
+  postWalletRedeemWaUsdc,
   postHubSwapFund,
+  postHubSwapFundHubUsdc,
   postHubSwapQuote,
   postHubSwapCountersign,
 } from "../dist/api.js";
@@ -696,10 +700,12 @@ test("getActionReceipts GETs /action/receipts and decodes real tx_hash/block_num
   const wire = {
     receipts: [
       {
+        effect_kind: "SubmitShield",
+        target: "0x" + "11".repeat(20),
         tx_hash: "0xaa",
         block_number: 10,
-        status: "success",
-        effect: { type: "SubmitShield", amount: 100 },
+        gas_used: 120_000,
+        status: true,
       },
     ],
   };
@@ -1087,6 +1093,182 @@ test("getConfig decodes an Option 2 daemon's wa_usdc contract + hub_vault capabi
     const config = await getConfig("http://daemon.local");
     assert.deepStrictEqual(config, wire);
     assert.strictEqual(calls[0].url, "http://daemon.local/config");
+  });
+});
+
+test("getConfig decodes hub_peer_url/rpc_url (W10-2, hub self-funding auto-config)", async () => {
+  const wire = {
+    chain_id: 31337,
+    contracts: {
+      usdc: null,
+      pool: null,
+      adjudicator: null,
+      hub_custodian: null,
+      consensus_app: null,
+    },
+    wallet_address: null,
+    hub_peer_url: "http://127.0.0.1:8081",
+    rpc_url: "http://127.0.0.1:8545",
+    capabilities: {
+      live_executor: false,
+      prover: false,
+      pool_wallet: false,
+      nitro_peer: false,
+      relayer: false,
+    },
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const config = await getConfig("http://daemon.local");
+    assert.deepStrictEqual(config, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/config");
+  });
+});
+
+test("postHubSwapCountersign POSTs hub_settle_random_hex for a 1x2_owned final close", async () => {
+  const sig = {
+    v: 0,
+    r: "0x" + "00".repeat(32),
+    s: "0x" + "00".repeat(32),
+    raw_hex: "0x" + "aa".repeat(96),
+  };
+  const wire = {
+    sig,
+    outcome: {
+      status: "unanimous" as const,
+      channel_id: "0x" + "11".repeat(32),
+      channel_nonce: 1,
+      held_turn: 3,
+      calldata_hex: "0xdeadbeef",
+    },
+    hub_swap_state: "Settled",
+  };
+  const requestBody = {
+    channel_id: "0x" + "11".repeat(32),
+    variable_part: {
+      outcome: [],
+      app_data_hex: "0x",
+      turn_num: 3,
+      is_final: true,
+    },
+    proposer: "0x000000000000000000000000000000000000000a",
+    proposer_sig: sig,
+    hub_settle_random_hex: "0x" + "07".repeat(16),
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubSwapCountersign(
+      "http://daemon.local",
+      requestBody,
+    );
+    assert.deepStrictEqual(response, wire);
+    assert.deepStrictEqual(
+      JSON.parse(String(calls[0].init?.body)),
+      requestBody,
+    );
+  });
+});
+
+test("postHubVaultDepositWaUsdc POSTs the Hub's own depositFromNote(waUSDC) calldata and decodes the held-note identity", async () => {
+  const wire = {
+    tx_hash: "0x" + "11".repeat(32),
+    block_number: 42,
+    channel_id: "0x" + "22".repeat(32),
+    deposit_random_hex: "0x" + "33".repeat(16),
+    deposit_commitment_hex: "0x" + "44".repeat(32),
+    value: "19900000",
+  };
+  const requestBody = {
+    channel_id: "0x" + "22".repeat(32),
+    deposit_calldata: "0xdeadbeef",
+    deposit_random_hex: "0x" + "33".repeat(16),
+    deposit_commitment_hex: "0x" + "44".repeat(32),
+    value: "19900000",
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubVaultDepositWaUsdc(
+      "http://daemon.local",
+      requestBody,
+    );
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(
+      calls[0].url,
+      "http://daemon.local/hub/vault/deposit-wausdc",
+    );
+    assert.deepStrictEqual(
+      JSON.parse(String(calls[0].init?.body)),
+      requestBody,
+    );
+  });
+});
+
+test("getHubSwapChannel GETs /hub/swap/channel/<id> and decodes the persisted state plus held note", async () => {
+  const wire = {
+    channel_id: "0x" + "22".repeat(32),
+    state: "SwapFunded",
+    channel_nonce: 1,
+    user_usdc: "1000000",
+    hub_usdc: "0",
+    user_wa_usdc: "0",
+    hub_wa_usdc: "19900000",
+    turn_num: 1,
+    hub_wa_usdc_held_note: {
+      deposit_random_hex: "0x" + "33".repeat(16),
+      deposit_commitment_hex: "0x" + "44".repeat(32),
+      value: "19900000",
+      deposit_tx_hash: "0x" + "11".repeat(32),
+    },
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await getHubSwapChannel(
+      "http://daemon.local",
+      "0x" + "22".repeat(32),
+    );
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(
+      calls[0].url,
+      `http://daemon.local/hub/swap/channel/0x${"22".repeat(32)}`,
+    );
+  });
+});
+
+test("postWalletRedeemWaUsdc POSTs shares and decodes the real redeem outcome", async () => {
+  const wire = {
+    tx_hash: "0x" + "55".repeat(32),
+    block_number: 7,
+    gas_used: 120_000,
+    shares: "49800000",
+    assets_received: "49900000",
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postWalletRedeemWaUsdc("http://daemon.local", {
+      shares: "49800000",
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(
+      calls[0].url,
+      "http://daemon.local/wallet/redeem-wausdc",
+    );
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      shares: "49800000",
+    });
+  });
+});
+
+test("postHubSwapFundHubUsdc POSTs channel_id/extra_usdc and decodes the topped-up hub_usdc", async () => {
+  const wire = { channel_id: "0x" + "22".repeat(32), hub_usdc: "5000000" };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubSwapFundHubUsdc("http://daemon.local", {
+      channel_id: "0x" + "22".repeat(32),
+      extra_usdc: "5000000",
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(
+      calls[0].url,
+      "http://daemon.local/hub/swap/fund-hub-usdc",
+    );
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      channel_id: "0x" + "22".repeat(32),
+      extra_usdc: "5000000",
+    });
   });
 });
 

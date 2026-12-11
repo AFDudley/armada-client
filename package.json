@@ -19,7 +19,8 @@
   "scripts": {
     "build": "tsc -b",
     "test": "node scripts/test.mjs",
-    "check": "npm run build && npm test"
+    "check": "npm run build && npm test",
+    "demo": "node scripts/run-demo.mjs"
   },
   "devDependencies": {
     "@types/node": "18.19.130",

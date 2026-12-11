@@ -494,6 +494,29 @@ fn parse_amount_u64(field: &str, s: &str) -> Result<u64, String> {
     u256_to_u64(field, parse_decimal_u256(field, s)?)
 }
 
+/// Parses `hub_settle_random_hex` as a real 16-byte or 32-byte hex-encoded
+/// `U256` field element — the exact random a `1x2_owned` final SHIELD
+/// settlement's Hub output note's `npk = PoseidonT3(addressWord(custodian),
+/// random)` (`crate::poseidon_t3::owned_npk`) is keyed on, so it must be
+/// non-zero (a zero random collides with every other zero-random owned
+/// note for the same owner) and strictly less than the BN254 scalar field
+/// modulus (`crate::poseidon::SNARK_SCALAR_FIELD`) — the SAME range every
+/// other field element this crate feeds into Poseidon must satisfy.
+fn parse_hub_settle_random(field: &str, raw: &str) -> Result<U256, String> {
+    let digits = raw.strip_prefix("0x").unwrap_or(raw);
+    if digits.len() != 32 && digits.len() != 64 {
+        return Err(format!("'{field}' must be 16 or 32 bytes of hex, got {} bytes", digits.len().div_ceil(2)));
+    }
+    let value = U256::from_str_radix(digits, 16).map_err(|e| format!("malformed '{field}': {e}"))?;
+    if value == U256::ZERO {
+        return Err(format!("'{field}' must be non-zero"));
+    }
+    if value >= crate::poseidon::SNARK_SCALAR_FIELD {
+        return Err(format!("'{field}' must be less than the BN254 scalar field modulus"));
+    }
+    Ok(value)
+}
+
 /// Decodes `calldata_hex` (`0x`-prefixed), failing closed (`Err`, never a
 /// best-effort partial parse) unless it is at least 4 bytes and starts
 /// with the real compiled `ArmadaNitroAdjudicator.depositFromNote()`
@@ -1095,6 +1118,16 @@ struct SwapCountersignRequest {
     /// distinct from the Hub custodian's own destination.
     #[serde(default)]
     user_dest: Option<String>,
+    /// Optional 16-byte/32-byte hex `U256` random for a 2-output
+    /// `1x2_owned` final SHIELD settlement's Hub output note. Permitted
+    /// ONLY on final close turns (`variable_part.is_final == true`); when
+    /// present, `hub_dest = poseidon_t3::owned_npk(custodian, random)`
+    /// instead of the plain `destination_of(custodian)` ForceMove
+    /// destination — guaranteeing the Hub's leftover balance on a 2-output
+    /// close settles into a REAL `HubCustodianSol`-owned note in
+    /// `PoolSol`, never a bare ForceMove address allocation.
+    #[serde(default)]
+    hub_settle_random_hex: Option<String>,
 }
 
 /// `POST /hub/swap/countersign` — the SOLE gate (AC-041) for Option 2 Hub
@@ -1145,7 +1178,19 @@ pub fn handle_swap_countersign(rt: &HubVaultRuntime, mgr: &mut NitroPeerManager,
         return bad_request(&e.to_string());
     }
 
-    let hub_dest = destination_of(custodian);
+    if !vp.is_final && req.hub_settle_random_hex.is_some() {
+        return bad_request("'hub_settle_random_hex' is only permitted on final close turns (is_final=true)");
+    }
+    let hub_dest = match &req.hub_settle_random_hex {
+        Some(raw) => {
+            let random = match parse_hub_settle_random("hub_settle_random_hex", raw) {
+                Ok(v) => v,
+                Err(e) => return bad_request(&e),
+            };
+            crate::poseidon_t3::owned_npk(custodian, random)
+        }
+        None => destination_of(custodian),
+    };
     let user_dest = match &req.user_dest {
         None => destination_of(proposer),
         Some(raw) => {
@@ -1457,5 +1502,43 @@ mod tests {
         let db_path = scratch_db("get-channel-malformed-id");
         let resp = handle_swap_get_channel_route(&db_path, "not-hex");
         assert_eq!(resp.status, 400, "body was: {}", resp.body);
+    }
+
+    #[test]
+    fn parse_hub_settle_random_accepts_16_and_32_byte_hex_and_rejects_out_of_range() {
+        assert_eq!(parse_hub_settle_random("f", "0x01").is_err(), true, "1-byte hex must be rejected");
+        assert!(parse_hub_settle_random("f", &format!("0x{:032x}", 7)).is_ok(), "16-byte hex must parse");
+        assert!(parse_hub_settle_random("f", &format!("0x{:064x}", 7)).is_ok(), "32-byte hex must parse");
+        assert!(parse_hub_settle_random("f", &format!("0x{:064x}", 0)).is_err(), "zero must be rejected");
+        let modulus_hex = format!("0x{:064x}", crate::poseidon::SNARK_SCALAR_FIELD);
+        assert!(parse_hub_settle_random("f", &modulus_hex).is_err(), "the modulus itself must be rejected (>= check)");
+    }
+
+    #[test]
+    fn countersign_rejects_hub_settle_random_hex_on_a_non_final_turn() {
+        use armada_crypto::{PersonaSigningKey, Zeroizing};
+        use crate::nitro_abi::VariablePart;
+
+        let rt = runtime_with_undialed_rpc();
+        let mgr_db_path = scratch_db("countersign-hub-settle-non-final-mgr");
+        let mut mgr = NitroPeerManager::new(mgr_db_path, Zeroizing::new([0x44u8; 32])).expect("new mgr");
+        let user_key = [0x11u8; 32];
+        let user_address = PersonaSigningKey::from_key_material(Zeroizing::new(user_key)).expect("valid key").address;
+        let vp = VariablePart { outcome: Vec::new(), app_data: vec![9, 9, 9], turn_num: 1, is_final: false };
+        let channel_id = B256::from([0x22; 32]);
+        let sig = nitro_peer::sign_variable_part(&user_key, channel_id, &vp).expect("signs");
+        let body = serde_json::json!({
+            "channel_id": channel_id.to_string(),
+            "variable_part": nitro_peer::wire_variable_part(&vp),
+            "proposer": user_address.to_string(),
+            "proposer_sig": nitro_peer::wire_channel_signature(&sig),
+            "hub_settle_random_hex": format!("0x{:032x}", 7),
+        })
+        .to_string();
+
+        let db_path = scratch_db("countersign-hub-settle-non-final");
+        let resp = handle_swap_countersign(&rt, &mut mgr, &db_path, body.as_bytes());
+        assert_eq!(resp.status, 400, "body was: {}", resp.body);
+        assert!(resp.body.contains("hub_settle_random_hex"), "body was: {}", resp.body);
     }
 }
