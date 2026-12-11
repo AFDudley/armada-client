@@ -1591,7 +1591,7 @@ fn linux_daemon_live_shield_prover_and_receipt_restart_on_pos() {
 fn two_daemons_eoa_and_hub_custodian_frost_peer_clear_live_pos_challenge() {
     let (manifest, client) = live_client();
     let rpc_url = live_rpc_url(&manifest);
-    let manifest_path = std::env::var("FIXTURENET_MANIFEST").expect("FIXTURENET_MANIFEST");
+    let manifest_path = env_var_or_panic("ARMADA_FIXTURENET_MANIFEST");
     let manifest_dir = Path::new(&manifest_path).parent().expect("manifest parent dir");
     let share1 = manifest_dir.join("share-1");
     let share2 = manifest_dir.join("share-2");
