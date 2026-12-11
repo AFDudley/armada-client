@@ -27,6 +27,7 @@ pub mod metalex_funding;
 pub mod metalex_nitro;
 pub mod nitro_abi;
 pub mod nitro_peer;
+pub mod option2_swap;
 pub mod pool_wallet;
 pub mod poseidon;
 pub mod poseidon_t3;
