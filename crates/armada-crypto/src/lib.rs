@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aave_vault;
 pub mod backup;
 pub mod deposit_binding;
 pub mod generated;

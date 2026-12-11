@@ -19,6 +19,7 @@ pub mod dto;
 pub mod executor;
 pub mod http;
 pub mod hub_custodian_rpc;
+pub mod hub_vault;
 pub mod json;
 pub mod metalex;
 pub mod metalex_cyberraise;
