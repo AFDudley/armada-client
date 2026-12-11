@@ -123,6 +123,7 @@ export interface DaemonConfig {
     readonly adjudicator: string | null;
     readonly hub_custodian: string | null;
     readonly consensus_app: string | null;
+    readonly wa_usdc?: string | null;
   };
   readonly wallet_address: string | null;
   readonly peer_address?: string | null;
@@ -133,6 +134,7 @@ export interface DaemonConfig {
     readonly pool_wallet: boolean;
     readonly nitro_peer: boolean;
     readonly relayer: boolean;
+    readonly hub_vault?: boolean;
   };
 }
 
@@ -937,4 +939,178 @@ export async function signTurn(
   return postJson<NitroTurnOutcome>(baseUrl, "/channels/sign-turn", request, [
     200,
   ]);
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0017 Option 2 — Hub Custodian FROST daemon's vault/swap routes (Wave
+// B1, `crates/daemon`'s own HTTP surface for the real Aave v3 `waUSDC`
+// vault + the atomic `[USDC, waUSDC]` swap's Lean-proved `core_model::
+// hub_swap_step` signing gate). Every shape below mirrors Wave B1's shared
+// HTTP contract byte-for-byte; this worktree owns zero `crates/` code, so
+// (same forward-contract precedent as `getActionReceipts` above) these
+// typed clients land before Wave B1's routes do — `apps/web`/
+// `scripts/e2e-browser-chrome.mjs` never grow a second, duplicated client
+// for them once Wave B1 merges.
+// ---------------------------------------------------------------------------
+
+export interface HubInventoryResponse {
+  readonly custodian: string;
+  readonly usdc: string;
+  readonly wa_usdc: string;
+  readonly usdc_balance: string;
+  readonly wa_usdc_balance: string;
+  readonly max_redeem: string;
+  readonly assets_per_1e18_shares: string;
+}
+
+/** `GET /hub/inventory`: the Hub Custodian's own real on-chain USDC/waUSDC balances plus its current ERC-4626 redeem capacity and share→asset rate — never cached. */
+export async function getHubInventory(
+  baseUrl: string,
+): Promise<HubInventoryResponse> {
+  return getJson<HubInventoryResponse>(`${baseUrl}/hub/inventory`);
+}
+
+export interface HubVaultWrapRequest {
+  readonly assets: string;
+  readonly max_slippage_bps?: number;
+}
+
+export interface HubVaultWrapResponse {
+  readonly tx_hashes: readonly string[];
+  readonly assets_in: string;
+  readonly shares_minted: string;
+  readonly preview_shares: string;
+}
+
+/** `POST /hub/vault/wrap`: the custodian approves and deposits `assets` USDC into the real Aave v3 `waUSDC` ERC-4626 vault, minting `shares_minted` real `waUSDC` on the custodian's own address. */
+export async function postHubVaultWrap(
+  baseUrl: string,
+  request: HubVaultWrapRequest,
+): Promise<HubVaultWrapResponse> {
+  return postJson<HubVaultWrapResponse>(baseUrl, "/hub/vault/wrap", request, [
+    200,
+  ]);
+}
+
+export interface HubVaultRedeemRequest {
+  readonly shares: string;
+  readonly max_slippage_bps?: number;
+}
+
+export interface HubVaultRedeemResponse {
+  readonly tx_hashes: readonly string[];
+  readonly shares_in: string;
+  readonly assets_received: string;
+  readonly preview_assets: string;
+}
+
+/** `POST /hub/vault/redeem`: the custodian redeems `shares` real `waUSDC` back into USDC on the real Aave v3 vault (I7 slippage-checked against `preview_assets`). */
+export async function postHubVaultRedeem(
+  baseUrl: string,
+  request: HubVaultRedeemRequest,
+): Promise<HubVaultRedeemResponse> {
+  return postJson<HubVaultRedeemResponse>(
+    baseUrl,
+    "/hub/vault/redeem",
+    request,
+    [200],
+  );
+}
+
+export interface HubVaultShieldWaUsdcRequest {
+  readonly shares: string;
+  readonly shield_calldata: string;
+}
+
+export interface HubVaultShieldWaUsdcResponse {
+  readonly tx_hashes: readonly string[];
+}
+
+/** `POST /hub/vault/shield-wausdc`: the custodian approves `shares` real `waUSDC` to `PoolSol` and submits the caller-supplied, real FROST-`execute()`'d `shield_calldata`, minting a contract-owned `waUSDC` note the custodian's own channel deposit then spends. */
+export async function postHubVaultShieldWaUsdc(
+  baseUrl: string,
+  request: HubVaultShieldWaUsdcRequest,
+): Promise<HubVaultShieldWaUsdcResponse> {
+  return postJson<HubVaultShieldWaUsdcResponse>(
+    baseUrl,
+    "/hub/vault/shield-wausdc",
+    request,
+    [200],
+  );
+}
+
+export interface HubSwapFundRequest {
+  readonly channel_id: string;
+  readonly channel_nonce: number;
+  readonly user_usdc: string;
+  readonly hub_wa_usdc: string;
+}
+
+export interface HubSwapFundResponse {
+  readonly channel_id: string;
+  readonly state: string;
+  readonly user_usdc: string;
+  readonly hub_wa_usdc: string;
+}
+
+/** `POST /hub/swap/fund`: registers `channel_id`'s real on-chain Turn 0 `[USDC, waUSDC]` funding with the Hub's own `core_model::hub_swap_step` state machine, so a later `/hub/swap/quote`/`/hub/swap/countersign` call has a funded channel to swap against. */
+export async function postHubSwapFund(
+  baseUrl: string,
+  request: HubSwapFundRequest,
+): Promise<HubSwapFundResponse> {
+  return postJson<HubSwapFundResponse>(baseUrl, "/hub/swap/fund", request, [
+    200,
+  ]);
+}
+
+export interface HubSwapQuoteRequest {
+  readonly channel_id: string;
+  readonly direction: "usdc_to_wausdc" | "wausdc_to_usdc";
+  readonly amount_in: string;
+  readonly ttl_secs?: number;
+}
+
+export interface HubSwapQuoteResponse {
+  readonly channel_id: string;
+  readonly direction: "usdc_to_wausdc" | "wausdc_to_usdc";
+  readonly amount_in: string;
+  readonly amount_out: string;
+  readonly rate_assets_per_1e18_shares: string;
+  readonly expires_at_unix_secs: number;
+}
+
+/** `POST /hub/swap/quote`: a live off-chain quote reading the real Aave v3 `waUSDC.previewDeposit`/`convertToAssets` rate (I4) — never itself a binding signature, only an input `quoteFromOffchainRate`-shaped payload for the caller's own `./option2-swap.js` outcome construction. */
+export async function postHubSwapQuote(
+  baseUrl: string,
+  request: HubSwapQuoteRequest,
+): Promise<HubSwapQuoteResponse> {
+  return postJson<HubSwapQuoteResponse>(baseUrl, "/hub/swap/quote", request, [
+    200,
+  ]);
+}
+
+export interface HubSwapCountersignRequest {
+  readonly channel_id: string;
+  readonly variable_part: WireVariablePart;
+  readonly proposer: string;
+  readonly proposer_sig: WireChannelSignature;
+}
+
+export interface HubSwapCountersignResponse {
+  readonly sig: WireChannelSignature;
+  readonly outcome: NitroTurnOutcome;
+  readonly hub_swap_state: string;
+}
+
+/** `POST /hub/swap/countersign` (AC-041): the Hub's Lean-proved `core_model::hub_swap_step` signing gate — verifies the proposer's own already-applied Turn FIRST (`I3`), refuses (`400`) anything that is not a valid `core_model::hub_swap_step` transition, and only then emits its own real 96-byte 2-of-3 FROST EIP-1271 signature. Never submitted to directly via `/channels/propose-turn` (that route stays ECDSA-only and rejects an Option 2 swap channel's own proposer — asserted live by Chrome's AC-041 negative check). */
+export async function postHubSwapCountersign(
+  baseUrl: string,
+  request: HubSwapCountersignRequest,
+): Promise<HubSwapCountersignResponse> {
+  return postJson<HubSwapCountersignResponse>(
+    baseUrl,
+    "/hub/swap/countersign",
+    request,
+    [200],
+  );
 }

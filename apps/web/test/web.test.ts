@@ -14,6 +14,13 @@ import {
   signTurn,
   getConfig,
   postPoolMerkleProof,
+  getHubInventory,
+  postHubVaultWrap,
+  postHubVaultRedeem,
+  postHubVaultShieldWaUsdc,
+  postHubSwapFund,
+  postHubSwapQuote,
+  postHubSwapCountersign,
 } from "../dist/api.js";
 import {
   JsonRpcError,
@@ -873,6 +880,213 @@ test("postPoolMerkleProof POSTs the commitment and decodes the real MerkleTree16
     assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
       commitment: "0x" + "11".repeat(32),
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// api.ts — ADR-0017 Option 2 Hub Custodian FROST daemon vault/swap routes
+// (Wave B2, against Wave B1's shared HTTP contract).
+// ---------------------------------------------------------------------------
+
+test("getHubInventory GETs /hub/inventory and decodes the real wire shape", async () => {
+  const wire = {
+    custodian: "0x" + "11".repeat(20),
+    usdc: "0x" + "22".repeat(20),
+    wa_usdc: "0x" + "33".repeat(20),
+    usdc_balance: "1000000",
+    wa_usdc_balance: "2000000",
+    max_redeem: "2000000",
+    assets_per_1e18_shares: "1000050000000000000",
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await getHubInventory("http://daemon.local");
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/hub/inventory");
+  });
+});
+
+test("postHubVaultWrap POSTs assets/max_slippage_bps and decodes tx_hashes/shares_minted", async () => {
+  const wire = {
+    tx_hashes: ["0xaa", "0xbb"],
+    assets_in: "50000000",
+    shares_minted: "49800000",
+    preview_shares: "49800000",
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubVaultWrap("http://daemon.local", {
+      assets: "50000000",
+      max_slippage_bps: 50,
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/hub/vault/wrap");
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      assets: "50000000",
+      max_slippage_bps: 50,
+    });
+  });
+});
+
+test("postHubVaultRedeem POSTs shares/max_slippage_bps and decodes assets_received", async () => {
+  const wire = {
+    tx_hashes: ["0xcc"],
+    shares_in: "49800000",
+    assets_received: "49900000",
+    preview_assets: "49900000",
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubVaultRedeem("http://daemon.local", {
+      shares: "49800000",
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/hub/vault/redeem");
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      shares: "49800000",
+    });
+  });
+});
+
+test("postHubVaultShieldWaUsdc POSTs shares/shield_calldata and decodes tx_hashes", async () => {
+  const wire = { tx_hashes: ["0xdd"] };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubVaultShieldWaUsdc("http://daemon.local", {
+      shares: "19900000",
+      shield_calldata: "0xdeadbeef",
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(
+      calls[0].url,
+      "http://daemon.local/hub/vault/shield-wausdc",
+    );
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      shares: "19900000",
+      shield_calldata: "0xdeadbeef",
+    });
+  });
+});
+
+test("postHubSwapFund POSTs channel_id/channel_nonce/user_usdc/hub_wa_usdc and decodes the registered state", async () => {
+  const wire = {
+    channel_id: "0x" + "11".repeat(32),
+    state: "Funded",
+    user_usdc: "19900000",
+    hub_wa_usdc: "19900000",
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubSwapFund("http://daemon.local", {
+      channel_id: "0x" + "11".repeat(32),
+      channel_nonce: 1,
+      user_usdc: "19900000",
+      hub_wa_usdc: "19900000",
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/hub/swap/fund");
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      channel_id: "0x" + "11".repeat(32),
+      channel_nonce: 1,
+      user_usdc: "19900000",
+      hub_wa_usdc: "19900000",
+    });
+  });
+});
+
+test("postHubSwapQuote POSTs channel_id/direction/amount_in/ttl_secs and decodes the real off-chain rate", async () => {
+  const wire = {
+    channel_id: "0x" + "11".repeat(32),
+    direction: "usdc_to_wausdc" as const,
+    amount_in: "19900000",
+    amount_out: "19850000",
+    rate_assets_per_1e18_shares: "1000050000000000000",
+    expires_at_unix_secs: 1_700_000_060,
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubSwapQuote("http://daemon.local", {
+      channel_id: "0x" + "11".repeat(32),
+      direction: "usdc_to_wausdc",
+      amount_in: "19900000",
+      ttl_secs: 60,
+    });
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/hub/swap/quote");
+    assert.deepStrictEqual(JSON.parse(String(calls[0].init?.body)), {
+      channel_id: "0x" + "11".repeat(32),
+      direction: "usdc_to_wausdc",
+      amount_in: "19900000",
+      ttl_secs: 60,
+    });
+  });
+});
+
+test("postHubSwapCountersign POSTs the proposer's signed turn and decodes the Hub's FROST sig + hub_swap_state (AC-041)", async () => {
+  const sig = {
+    v: 0,
+    r: "0x" + "00".repeat(32),
+    s: "0x" + "00".repeat(32),
+    raw_hex: "0x" + "aa".repeat(96),
+  };
+  const wire = {
+    sig,
+    outcome: {
+      status: "unanimous" as const,
+      channel_id: "0x" + "11".repeat(32),
+      channel_nonce: 1,
+      held_turn: 2,
+      calldata_hex: "0xdeadbeef",
+    },
+    hub_swap_state: "Swapped",
+  };
+  const requestBody = {
+    channel_id: "0x" + "11".repeat(32),
+    variable_part: {
+      outcome: [],
+      app_data_hex: "0x",
+      turn_num: 2,
+      is_final: false,
+    },
+    proposer: "0x000000000000000000000000000000000000000a",
+    proposer_sig: sig,
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const response = await postHubSwapCountersign(
+      "http://daemon.local",
+      requestBody,
+    );
+    assert.deepStrictEqual(response, wire);
+    assert.strictEqual(
+      calls[0].url,
+      "http://daemon.local/hub/swap/countersign",
+    );
+    assert.deepStrictEqual(
+      JSON.parse(String(calls[0].init?.body)),
+      requestBody,
+    );
+  });
+});
+
+test("getConfig decodes an Option 2 daemon's wa_usdc contract + hub_vault capability", async () => {
+  const wire = {
+    chain_id: 31337,
+    contracts: {
+      usdc: "0x" + "aa".repeat(20),
+      pool: "0x" + "bb".repeat(20),
+      adjudicator: "0x" + "cc".repeat(20),
+      hub_custodian: "0x" + "ee".repeat(20),
+      consensus_app: "0x" + "ff".repeat(20),
+      wa_usdc: "0x" + "11".repeat(20),
+    },
+    wallet_address: "0x" + "dd".repeat(20),
+    capabilities: {
+      live_executor: true,
+      prover: true,
+      pool_wallet: true,
+      nitro_peer: true,
+      relayer: false,
+      hub_vault: true,
+    },
+  };
+  await withFakeFetch([jsonResponse(200, wire)], async (calls) => {
+    const config = await getConfig("http://daemon.local");
+    assert.deepStrictEqual(config, wire);
+    assert.strictEqual(calls[0].url, "http://daemon.local/config");
   });
 });
 

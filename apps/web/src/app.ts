@@ -38,6 +38,9 @@ import {
   getConfig,
   postPoolSync,
   postPoolMerkleProof,
+  postHubSwapFund,
+  postHubSwapQuote,
+  postHubSwapCountersign,
   DaemonApiError,
   type ClientEvent,
   type ClientMode,
@@ -48,6 +51,20 @@ import {
   type WireChannelSignature,
   type NitroTurnOutcome,
 } from "./api.js";
+import {
+  buildDualAssetOutcome,
+  addressToDestinationBytes32,
+  buildPerAssetShieldTransferTx,
+  applyAtomicSwapBalances,
+  type DualAssetChannelBalances,
+  type Option2SwapAssets,
+} from "./option2-swap.js";
+import { ownedNpk } from "@armada/sdk/internal";
+import {
+  TransactNote,
+  getTokenDataERC20,
+  getTokenDataHash,
+} from "@armada/sdk/core";
 import {
   ethChainId,
   ethBlockNumber,
@@ -69,7 +86,6 @@ import {
   createBrowserSnarkjsProver,
   buildLiveShieldTx,
   buildLiveDepositFromNoteTx,
-  buildLiveDepositTopUpTx,
   buildLiveConcludeAndTransferTxs,
   buildLiveUnshieldTx,
   scanPoolMerkleTree,
@@ -80,7 +96,6 @@ import {
   type AdjudicatorFixedPart,
   type AdjudicatorSingleAssetExit,
   type AdjudicatorChannelSignature,
-  type PoolMerkleTreeHandle,
   type ConcludeAndTransferFinalState,
 } from "./wallet-flow.js";
 import type { ArmadaWasmCore } from "@armada-client/wasm-core";
@@ -118,14 +133,24 @@ class App {
   private hubPeerConfig: DaemonConfig | null = null;
   private wasmCore: ArmadaWasmCore | null = null;
   private livePoolSyncedThrough = 0;
-  private liveShieldedNote: (SpendableNote & { commitmentHex: string }) | null =
-    null;
+  private liveShieldedNote:
+    | (SpendableNote & { commitmentHex: string; tokenAddress?: string })
+    | null = null;
   private liveHeldNote:
     | (SpendableNote & { channelId: string; commitmentHex: string })
     | null = null;
-  private liveFinalSettlement: ConcludeAndTransferFinalState | null = null;
   private liveFixedPart: AdjudicatorFixedPart | null = null;
   private liveChannelParticipants: readonly string[] = [];
+  // ADR-0017 Option 2 — the channel's own dual-asset `[USDC, waUSDC]`
+  // ledger (I2), and the Hub Custodian's own real on-chain `waUSDC`
+  // deposit note held by the channel (`AdjudicatorSol.depositFromNote`'s
+  // own public `depositRandom` calldata — see `#hub-wausdc-held-note-*`
+  // in `index.html`), spent by `#btn-settle`'s `transfer(assetIndex=1)`.
+  private liveOption2Assets: Option2SwapAssets | null = null;
+  private liveOption2Balances: DualAssetChannelBalances | null = null;
+  private hubWaUsdcHeldNote:
+    | (SpendableNote & { commitmentHex: string })
+    | null = null;
   private standaloneWallet: BrowserWallet | null = null;
   private standaloneShieldedNote: SpendableNote | null = null;
   private standaloneMode: ClientMode = { type: "Idle" };
@@ -194,8 +219,9 @@ class App {
    * configured Hub Custodian FROST peer daemon (2-of-3 FROST EIP-1271 96-byte
    * signature), verifying both signatures cryptographically on both daemons.
    * For non-final turns, automatically arms Alice's watchtower via
-   * `POST /watchtower/register-checkpoint`. */
-  async coSignLiveTurn(params: {
+   * `POST /watchtower/register-checkpoint`. Private — driven only from a
+   * real button handler below (`liveSettle`), never a standalone CDP hook. */
+  private async coSignLiveTurn(params: {
     readonly outcome?: readonly AdjudicatorSingleAssetExit[];
     readonly appData?: string;
     readonly turnNum: number;
@@ -265,6 +291,88 @@ class App {
   }
 
   /**
+   * ADR-0017 Option 2 (I3/AC-041) — co-signs a dual-asset `[USDC, waUSDC]`
+   * Nitro turn where Alice signs her own proposed turn FIRST
+   * (`POST /channels/propose-turn` against her own daemon, self-signed),
+   * then submits that already-Alice-signed turn to the Hub's Lean-proved
+   * `core_model::hub_swap_step` signing gate (`POST /hub/swap/countersign`)
+   * instead of the plain `/channels/propose-turn` `coSignLiveTurn` above
+   * uses — AC-041's whole point is that the Hub never blind-signs a swap
+   * turn through the generic route. Only then merges the Hub's real
+   * 96-byte 2-of-3 FROST signature on Alice's daemon.
+   */
+  private async coSignOption2SwapTurn(params: {
+    readonly outcome: readonly AdjudicatorSingleAssetExit[];
+    readonly appData?: string;
+    readonly turnNum: number;
+    readonly isFinal: boolean;
+    readonly registerWatchtower?: boolean;
+  }): Promise<{
+    readonly channelId: string;
+    readonly sigs: readonly AdjudicatorChannelSignature[];
+    readonly outcome: NitroTurnOutcome;
+    readonly hubSwapState: string;
+  }> {
+    const hubUrl = this.hubPeerUrl();
+    if (hubUrl === null || this.hubPeerConfig === null) {
+      throw new Error(
+        "no Hub Custodian FROST peer connected — set #hub-peer-url and connect() first",
+      );
+    }
+    if (this.liveHeldNote === null) {
+      throw new Error("no live Option 2 channel open — open a channel first");
+    }
+    const aliceAddr = this.daemonConfig?.peer_address ?? null;
+    const hubAddr = this.hubPeerConfig.peer_address ?? null;
+    if (aliceAddr === null || hubAddr === null) {
+      throw new Error("daemon or hub peer missing peer_address in /config");
+    }
+    const channelId = this.liveHeldNote.channelId;
+    const wireVp = this.toWireVariablePart({
+      outcome: params.outcome,
+      appData: params.appData ?? "0x",
+      turnNum: params.turnNum,
+      isFinal: params.isFinal,
+    });
+    const aliceProp = await proposeTurn(this.baseUrl(), {
+      channel_id: channelId,
+      variable_part: wireVp,
+    });
+    const hubResp = await postHubSwapCountersign(hubUrl, {
+      channel_id: channelId,
+      variable_part: wireVp,
+      proposer: aliceAddr,
+      proposer_sig: aliceProp.sig,
+    });
+    const aliceOutcome = await signTurn(this.baseUrl(), {
+      channel_id: channelId,
+      signer: hubAddr,
+      sig: hubResp.sig,
+    });
+    if (aliceOutcome.status !== "unanimous") {
+      throw new Error(
+        `Option 2 turn ${params.turnNum} did not reach unanimity: ${JSON.stringify(aliceOutcome)}`,
+      );
+    }
+    if (params.registerWatchtower !== false && !params.isFinal) {
+      await postRegisterCheckpoint(this.baseUrl(), {
+        channel_id: aliceOutcome.channel_nonce,
+        held_turn: aliceOutcome.held_turn,
+        calldata_hex: aliceOutcome.calldata_hex,
+      });
+    }
+    return {
+      channelId,
+      sigs: [
+        this.toAdjudicatorSig(aliceProp.sig),
+        this.toAdjudicatorSig(hubResp.sig),
+      ],
+      outcome: aliceOutcome,
+      hubSwapState: hubResp.hub_swap_state,
+    };
+  }
+
+  /**
    * Toggles between Daemon Mode (HTTP API client, `baseUrl()`) and
    * Standalone Browser RPC Mode (direct `fetch`-based JSON-RPC, `rpcUrl()`)
    * — purely a UI-surface switch; neither mode re-derives the other's
@@ -315,6 +423,17 @@ class App {
     );
   }
 
+  /** ADR-0017 Option 2 — live-capable, a connected Hub Custodian FROST
+   * peer, and a daemon configured with a real `waUSDC` ERC-4626 vault
+   * address (Wave B1's own `GET /config` `contracts.wa_usdc`). */
+  private isOption2Capable(): boolean {
+    return (
+      this.isLiveCapable() &&
+      this.hubPeerUrl() !== null &&
+      this.daemonConfig?.contracts.wa_usdc != null
+    );
+  }
+
   private requireWasmCore(): ArmadaWasmCore {
     if (this.wasmCore === null) {
       throw new Error("armada_wasm.wasm core not loaded — connect() first");
@@ -327,6 +446,7 @@ class App {
     pool: string;
     adjudicator: string;
     consensusApp: string | null;
+    waUsdc: string | null;
   } {
     const contracts = this.daemonConfig?.contracts;
     if (
@@ -343,6 +463,66 @@ class App {
       pool: contracts.pool,
       adjudicator: contracts.adjudicator,
       consensusApp: contracts.consensus_app ?? null,
+      waUsdc: contracts.wa_usdc ?? null,
+    };
+  }
+
+  /** `PoolSol`'s own `hashPreimage`/`TransactNote.getHash` 3-ary Poseidon
+   * commitment formula for a CONTRACT-OWNED note — re-derived from
+   * `./option2-swap.ts::ownedCommitmentHex` (not exported there) so this
+   * app can locate the Hub Custodian's own real on-chain `waUSDC`
+   * `depositFromNote` held note by its public `random` (see
+   * `recordHubWaUsdcHeldNote` below). */
+  private computeOwnedCommitmentHex(
+    owner: string,
+    randomHex: string,
+    assetAddress: string,
+    value: bigint,
+  ): string {
+    const tokenHash = getTokenDataHash(getTokenDataERC20(assetAddress));
+    const npk = ownedNpk(
+      owner as `0x${string}`,
+      BigInt(`0x${randomHex.replace(/^0x/, "")}`),
+    );
+    return toBeHex(TransactNote.getHash(npk, tokenHash, value), 32);
+  }
+
+  /** Records the Hub Custodian's own real on-chain `waUSDC`
+   * `AdjudicatorSol.depositFromNote` held note from `#hub-wausdc-held-
+   * note-random`/`#hub-wausdc-held-note-value` — in Nitro, `depositRandom`
+   * is public calldata of `depositFromNote`, so Alice always knows this
+   * value from the on-chain tx without any wallet-decryption seam. A no-op
+   * when the random field is left blank (no Option 2 channel open yet). */
+  private recordHubWaUsdcHeldNote(
+    adjudicatorAddress: string,
+    waUsdcAddress: string,
+  ): void {
+    const randomHex = requireElement<HTMLInputElement>(
+      "hub-wausdc-held-note-random",
+    )
+      .value.trim()
+      .replace(/^0x/, "");
+    if (randomHex === "") {
+      return;
+    }
+    const valueStr = requireElement<HTMLInputElement>(
+      "hub-wausdc-held-note-value",
+    ).value.trim();
+    const value =
+      valueStr === ""
+        ? (this.liveOption2Balances?.hubWaUsdc ?? 0n)
+        : BigInt(valueStr);
+    const commitmentHex = this.computeOwnedCommitmentHex(
+      adjudicatorAddress,
+      randomHex,
+      waUsdcAddress,
+      value,
+    );
+    this.hubWaUsdcHeldNote = {
+      random: randomHex,
+      value,
+      position: -1,
+      commitmentHex,
     };
   }
 
@@ -484,6 +664,12 @@ class App {
       };
       // When a live Hub Custodian FROST peer is configured, co-sign turn 0 over
       // HTTP between Alice's daemon (ECDSA) and Hub Custodian daemon (2-of-3 FROST).
+      // ADR-0017 Option 2: when the daemon is also configured with a real
+      // `waUSDC` vault (`contracts.waUsdc`), Turn 0's canonical outcome is
+      // the dual-asset `[USDC, waUSDC]` exit `userUsdc=netAmount, hubUsdc=0,
+      // userWaUsdc=0, hubWaUsdc=#hub-wausdc-amount` (I4) instead of an empty
+      // outcome, and the Hub's own real on-chain `waUSDC` funding is
+      // registered via `POST /hub/swap/fund` once Turn 0 is unanimous.
       const hubUrl = this.hubPeerUrl();
       if (
         hubUrl !== null &&
@@ -492,27 +678,70 @@ class App {
         this.liveFixedPart !== null
       ) {
         const wireFp = this.toWireFixedPart(this.liveFixedPart);
+        const aliceAddr = this.daemonConfig.peer_address;
+        const hubAddr = this.hubPeerConfig.peer_address;
+        let initialOutcome: readonly AdjudicatorSingleAssetExit[] = [];
+        if (contracts.waUsdc !== null) {
+          const hubWaUsdcInput =
+            requireElement<HTMLInputElement>("hub-wausdc-amount").value.trim();
+          const hubWaUsdc =
+            hubWaUsdcInput === ""
+              ? this.liveShieldedNote.value
+              : BigInt(hubWaUsdcInput);
+          this.liveOption2Assets = {
+            usdc: contracts.usdc,
+            waUsdc: contracts.waUsdc,
+          };
+          this.liveOption2Balances = {
+            userUsdc: this.liveShieldedNote.value,
+            hubUsdc: 0n,
+            userWaUsdc: 0n,
+            hubWaUsdc,
+          };
+          initialOutcome = buildDualAssetOutcome({
+            assets: this.liveOption2Assets,
+            userDest: addressToDestinationBytes32(aliceAddr),
+            hubDest: addressToDestinationBytes32(hubAddr),
+            balances: this.liveOption2Balances,
+            allocationType: 0,
+          });
+          this.recordHubWaUsdcHeldNote(contracts.adjudicator, contracts.waUsdc);
+        }
+        const wireOutcome = this.toWireVariablePart({
+          outcome: initialOutcome,
+          appData: "0x",
+          turnNum: 0,
+          isFinal: false,
+        }).outcome;
         const aliceOpen = await openChannel(this.baseUrl(), {
           fixed_part: wireFp,
-          initial_outcome: [],
+          initial_outcome: wireOutcome,
           kind: { kind: "Ledger" },
         });
         const hubOpen = await openChannel(hubUrl, {
           fixed_part: wireFp,
-          initial_outcome: [],
+          initial_outcome: wireOutcome,
           kind: { kind: "Ledger" },
-          proposer: this.daemonConfig.peer_address,
+          proposer: aliceAddr,
           proposer_sig: aliceOpen.sig,
         });
         const openOutcome = await signTurn(this.baseUrl(), {
           channel_id: aliceOpen.channel_id,
-          signer: this.hubPeerConfig.peer_address,
+          signer: hubAddr,
           sig: hubOpen.sig,
         });
         if (openOutcome.status !== "unanimous") {
           throw new Error(
             `channel open turn 0 did not reach unanimity: ${JSON.stringify(openOutcome)}`,
           );
+        }
+        if (contracts.waUsdc !== null && this.liveOption2Balances !== null) {
+          await postHubSwapFund(hubUrl, {
+            channel_id: aliceOpen.channel_id,
+            channel_nonce: channelId,
+            user_usdc: this.liveOption2Balances.userUsdc.toString(10),
+            hub_wa_usdc: this.liveOption2Balances.hubWaUsdc.toString(10),
+          });
         }
         this.appendLog(
           `HubCustodian FROST channel turn 0 co-signed: channelId=${aliceOpen.channel_id}`,
@@ -539,11 +768,9 @@ class App {
    * `transfer_calldata` (`ArmadaNitroAdjudicator.transfer(assetIndex,
    * channelId, outcomeBytes, stateHash, indices, remainderRandom,
    * transactions)` — matches `armada-charter-lifecycle/scenarios.ts`'s own
-   * `transfer` step). `window.__armadaApp.setLiveFinalState(...)` is this
-   * app's CDP-driven seam for supplying the real co-signed
-   * `FixedPart`/`SignedVariablePart` (co-signing itself runs over the
-   * already-existing generic `/channels/*` turn-taking routes, outside
-   * this method).
+   * `transfer` step). The real co-signed `FixedPart`/`SignedVariablePart`
+   * is produced here, live, via `coSignLiveTurn`/`coSignOption2SwapTurn`
+   * below — never injected from outside the class.
    */
   private async liveSettle(): Promise<void> {
     const output = requireElement<HTMLElement>("action-receipts-output");
@@ -564,68 +791,70 @@ class App {
           `SettleShield (live) needs mode Challenged or Settling, got ${state.mode.type}`,
         );
       }
-      if (this.liveHeldNote === null) {
-        throw new Error("no live held note tracked — open a channel first");
+      if (this.liveHeldNote === null || this.liveFixedPart === null) {
+        throw new Error(
+          "no live held note/fixedPart tracked — open a channel first",
+        );
+      }
+      if (
+        this.isOption2Capable() &&
+        this.liveOption2Assets !== null &&
+        this.liveOption2Balances !== null
+      ) {
+        await this.liveOption2Settle(output);
+        return;
       }
       const wallet = await this.liveWallet();
       const contracts = this.requireLiveContracts();
-      let finalSettlement = this.liveFinalSettlement;
-      if (finalSettlement === null) {
-        if (this.hubPeerUrl() === null || this.liveFixedPart === null) {
-          throw new Error(
-            "no live final settlement supplied — connect #hub-peer-url or call window.__armadaApp.setLiveFinalState(...) first",
-          );
-        }
-        const settleRandomHex = this.freshRandomHex16();
-        const settleNpkHex = computeSettleNpk(
-          wallet.keyset.masterPublicKey,
-          settleRandomHex,
-        );
-        const finalOutcome: readonly AdjudicatorSingleAssetExit[] = [
-          {
-            asset: contracts.usdc,
-            assetMetadata: { assetType: 0, metadata: "0x" },
-            allocations: [
-              {
-                destination: settleNpkHex,
-                amount: this.liveHeldNote.value,
-                allocationType: 3, // AllocationType.SHIELD
-                metadata: "0x",
-              },
-              {
-                destination: ZeroHash,
-                amount: 0n,
-                allocationType: 3,
-                metadata: "0x",
-              },
-            ],
-          },
-        ];
-        const coSigned = await this.coSignLiveTurn({
-          outcome: finalOutcome,
-          appData: "0x",
-          turnNum: 3,
-          isFinal: true,
-          registerWatchtower: false,
-        });
-        finalSettlement = {
-          channelId: this.liveHeldNote.channelId,
-          settleRandomHex,
-          fixedPart: this.liveFixedPart,
-          finalSignedState: {
-            variablePart: {
-              outcome: finalOutcome,
-              appData: "0x",
-              turnNum: 3n,
-              isFinal: true,
+      const settleRandomHex = this.freshRandomHex16();
+      const settleNpkHex = computeSettleNpk(
+        wallet.keyset.masterPublicKey,
+        settleRandomHex,
+      );
+      const finalOutcome: readonly AdjudicatorSingleAssetExit[] = [
+        {
+          asset: contracts.usdc,
+          assetMetadata: { assetType: 0, metadata: "0x" },
+          allocations: [
+            {
+              destination: settleNpkHex,
+              amount: this.liveHeldNote.value,
+              allocationType: 3, // AllocationType.SHIELD
+              metadata: "0x",
             },
-            sigs: coSigned.sigs,
+            {
+              destination: ZeroHash,
+              amount: 0n,
+              allocationType: 3,
+              metadata: "0x",
+            },
+          ],
+        },
+      ];
+      const coSigned = await this.coSignLiveTurn({
+        outcome: finalOutcome,
+        appData: "0x",
+        turnNum: 3,
+        isFinal: true,
+        registerWatchtower: false,
+      });
+      const finalSettlement: ConcludeAndTransferFinalState = {
+        channelId: this.liveHeldNote.channelId,
+        settleRandomHex,
+        fixedPart: this.liveFixedPart,
+        finalSignedState: {
+          variablePart: {
+            outcome: finalOutcome,
+            appData: "0x",
+            turnNum: 3n,
+            isFinal: true,
           },
-        };
-        this.appendLog(
-          `HubCustodian FROST final SHIELD settlement co-signed (turn 3)`,
-        );
-      }
+          sigs: coSigned.sigs,
+        },
+      };
+      this.appendLog(
+        `HubCustodian FROST final SHIELD settlement co-signed (turn 3)`,
+      );
       await this.livePoolSync();
       const proof = await postPoolMerkleProof(
         this.baseUrl(),
@@ -679,6 +908,132 @@ class App {
     }
   }
 
+  /**
+   * ADR-0017 Option 2 (I5/I7) final settlement: co-signs Turn 3
+   * (`turn_num=3, isFinal=true`, `allocationType=3` SHIELD) paying Alice's
+   * `userWaUsdc` shares on asset index 1 (`waUSDC`) to her fresh
+   * `settleNpk` and the Hub's `hubUsdc` on asset index 0 (`USDC`) to the
+   * Hub, then submits `conclude()` plus an INDEPENDENT per-asset
+   * `AdjudicatorSol.transfer(assetIndex=1, ...)` that spends only the
+   * channel's `waUSDC` held note (`./option2-swap.js::
+   * buildPerAssetShieldTransferTx`), leaving asset index 0 (`USDC`)
+   * completely untouched in the adjudicator for the Hub's own later
+   * redemption.
+   */
+  private async liveOption2Settle(output: HTMLElement): Promise<void> {
+    const hubUrl = this.hubPeerUrl();
+    if (
+      hubUrl === null ||
+      this.liveHeldNote === null ||
+      this.liveFixedPart === null ||
+      this.liveOption2Assets === null ||
+      this.liveOption2Balances === null
+    ) {
+      throw new Error("Option 2 settle needs an open live Option 2 channel");
+    }
+    if (this.hubWaUsdcHeldNote === null) {
+      throw new Error(
+        "no Hub waUSDC held note recorded — set #hub-wausdc-held-note-random/#hub-wausdc-held-note-value first",
+      );
+    }
+    const hubAddr = this.hubPeerConfig?.peer_address ?? null;
+    if (hubAddr === null) {
+      throw new Error("Hub peer missing peer_address in /config");
+    }
+    const wallet = await this.liveWallet();
+    const contracts = this.requireLiveContracts();
+    const waUsdc = this.liveOption2Assets.waUsdc;
+    const settleRandomHex = this.freshRandomHex16();
+    const settleNpkHex = computeSettleNpk(
+      wallet.keyset.masterPublicKey,
+      settleRandomHex,
+    );
+    const finalBalances = this.liveOption2Balances;
+    const finalOutcome = buildDualAssetOutcome({
+      assets: this.liveOption2Assets,
+      userDest: settleNpkHex,
+      hubDest: addressToDestinationBytes32(hubAddr),
+      balances: finalBalances,
+      allocationType: 3, // AllocationType.SHIELD
+    });
+    const coSigned = await this.coSignOption2SwapTurn({
+      outcome: finalOutcome,
+      appData: "0x",
+      turnNum: 3,
+      isFinal: true,
+      registerWatchtower: false,
+    });
+    this.appendLog(
+      `HubCustodian FROST final SHIELD settlement co-signed (turn 3, Option 2) hub_swap_state=${coSigned.hubSwapState}`,
+    );
+    await this.livePoolSync();
+    const heldProof = await postPoolMerkleProof(
+      this.baseUrl(),
+      this.hubWaUsdcHeldNote.commitmentHex,
+    );
+    const heldNote: SpendableNote = {
+      random: this.hubWaUsdcHeldNote.random,
+      value: this.hubWaUsdcHeldNote.value,
+      position: heldProof.leaf_index,
+    };
+    const prover = createLiveDaemonProver(
+      createDaemonRustProver(this.baseUrl()),
+    );
+    const plan = await buildPerAssetShieldTransferTx(wallet, prover, {
+      fixedPart: this.liveFixedPart,
+      finalSignedState: {
+        variablePart: {
+          outcome: finalOutcome,
+          appData: "0x",
+          turnNum: 3n,
+          isFinal: true,
+        },
+        sigs: coSigned.sigs,
+      },
+      channelId: this.liveHeldNote.channelId,
+      assetIndex: 1,
+      assetAddress: waUsdc,
+      adjudicatorAddress: contracts.adjudicator,
+      poolAddress: contracts.pool,
+      chainId: this.daemonConfig?.chain_id ?? 0,
+      heldNote,
+      merkleRoot: BigInt(heldProof.merkle_root),
+      merkleProofElements: heldProof.path_elements.map((e) => BigInt(e)),
+      treeNumber: heldProof.tree_number,
+      settleRandomHex,
+    });
+    const response = await postAction(
+      this.baseUrl(),
+      { type: "SettleShield" },
+      {
+        calldata: plan.concludeCalldata,
+        transfer_calldata: plan.transferCalldata,
+      },
+    );
+    this.appendLog(
+      `SettleShield (live, Option 2 conclude + per-asset transfer) -> accepted=${response.accepted} effect=${response.effect.type}`,
+    );
+    await this.livePoolSync();
+    this.liveShieldedNote = {
+      random: settleRandomHex,
+      value: plan.payoutAmount,
+      position: -1,
+      commitmentHex: plan.settleCommitmentHex,
+      tokenAddress: waUsdc,
+    };
+    await this.refreshState();
+    output.textContent = JSON.stringify(
+      {
+        step: "settle",
+        settlementCommitment: plan.settleCommitmentHex,
+        assetIndex: plan.assetIndex,
+        assetAddress: plan.assetAddress,
+      },
+      null,
+      2,
+    );
+  }
+
   /** Unshields `liveShieldedNote` directly — after `liveSettle` above, this
    * is Alice's real settlement note (`owner = asOwnerField(masterPublicKey)`,
    * minted by the `transfer()` proof's SHIELD output), spendable here with
@@ -709,12 +1064,15 @@ class App {
       const prover = createLiveDaemonProver(
         createDaemonRustProver(this.baseUrl()),
       );
+      // After a settled Option 2 channel, `liveShieldedNote` is Alice's real
+      // `waUSDC` settlement note (I5/I7) — unshield that exact ERC-20
+      // instead of the daemon's own configured `usdc`.
       const plan = await buildLiveUnshieldTx(wallet, prover, {
         note,
         merkleRoot: BigInt(proof.merkle_root),
         merkleProofElements: proof.path_elements.map((e) => BigInt(e)),
         treeNumber: proof.tree_number,
-        usdcAddress: contracts.usdc,
+        usdcAddress: this.liveShieldedNote.tokenAddress ?? contracts.usdc,
         poolAddress: contracts.pool,
         recipient:
           this.daemonConfig?.wallet_address ?? wallet.keyset.shieldedAddress,
@@ -840,10 +1198,91 @@ class App {
   }
 
   async accrueYield(): Promise<void> {
+    if (this.isOption2Capable()) {
+      await this.liveOption2Swap();
+      return;
+    }
     const delta = requireNumber(
       requireElement<HTMLInputElement>("accrue-delta"),
     );
     await this.runEvent({ type: "AccrueYield", delta });
+  }
+
+  /**
+   * ADR-0017 Option 2 (I2/I3/I4/AC-041) — the atomic `USDC -> waUSDC`
+   * swap: requests a live off-chain quote reading the real Aave v3
+   * `waUSDC.previewDeposit` rate, builds the post-swap dual-asset Turn 2
+   * outcome (I2's conservation check runs inside `applyAtomicSwapBalances`),
+   * has Alice sign Turn 2 FIRST, submits it to the Hub's Lean-proved
+   * signing gate, merges the Hub's FROST signature and arms Alice's
+   * watchtower, then advances `core_model` so `mode` moves to
+   * `ChannelOpen { turn_num: 2, ... }`.
+   */
+  private async liveOption2Swap(): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    try {
+      const hubUrl = this.hubPeerUrl();
+      if (
+        hubUrl === null ||
+        this.liveOption2Assets === null ||
+        this.liveOption2Balances === null ||
+        this.liveHeldNote === null
+      ) {
+        throw new Error("no live Option 2 channel open — open a channel first");
+      }
+      const aliceAddr = this.daemonConfig?.peer_address ?? null;
+      const hubAddr = this.hubPeerConfig?.peer_address ?? null;
+      if (aliceAddr === null || hubAddr === null) {
+        throw new Error("daemon or hub peer missing peer_address in /config");
+      }
+      const amountIn = this.liveOption2Balances.userUsdc;
+      const quote = await postHubSwapQuote(hubUrl, {
+        channel_id: this.liveHeldNote.channelId,
+        direction: "usdc_to_wausdc",
+        amount_in: amountIn.toString(10),
+      });
+      const after = applyAtomicSwapBalances(this.liveOption2Balances, {
+        direction: quote.direction,
+        amountIn: BigInt(quote.amount_in),
+        amountOut: BigInt(quote.amount_out),
+      });
+      const outcome = buildDualAssetOutcome({
+        assets: this.liveOption2Assets,
+        userDest: addressToDestinationBytes32(aliceAddr),
+        hubDest: addressToDestinationBytes32(hubAddr),
+        balances: after,
+        allocationType: 0, // AllocationType.Simple (intermediate turn)
+      });
+      const coSigned = await this.coSignOption2SwapTurn({
+        outcome,
+        appData: "0x",
+        turnNum: 2,
+        isFinal: false,
+        registerWatchtower: true,
+      });
+      const delta = Number(BigInt(quote.amount_out));
+      const response = await postAction(this.baseUrl(), {
+        type: "AccrueYield",
+        delta,
+      });
+      this.liveOption2Balances = after;
+      this.appendLog(
+        `Option 2 swap (live) turn 2 hub_swap_state=${coSigned.hubSwapState} -> accepted=${response.accepted} effect=${response.effect.type}`,
+      );
+      await this.refreshState();
+      output.textContent = JSON.stringify(
+        {
+          step: "swap",
+          direction: quote.direction,
+          amountIn: quote.amount_in,
+          amountOut: quote.amount_out,
+        },
+        null,
+        2,
+      );
+    } catch (err) {
+      this.appendLog(`live Option 2 swap error: ${String(err)}`);
+    }
   }
 
   async registerChallenge(): Promise<void> {
@@ -1587,19 +2026,19 @@ class App {
   }
 
   // -------------------------------------------------------------------------
-  // CDP-driven multi-party testing hooks, exposed as `window.__armadaApp`
-  // (see `main()` below) — read-only live-state inspection plus the two
-  // seams a real multi-party Nitro co-sign test needs that this single-
-  // operator UI has no button for: supplying the channel's real co-signed
-  // final state, and driving a counterparty's real on-chain `held > 0`
-  // top-up directly (there is no `core_model::ClientEvent` for a top-up —
-  // `core_model` only ever opens a channel once).
+  // Read-only live-state inspection, exposed as `window.__armadaApp` (see
+  // `main()` below) so `scripts/e2e-browser-chrome.mjs` can assert on real
+  // state this single-operator UI already computed — never a seam to
+  // inject fake state or drive a counterparty's own on-chain action
+  // directly (every real action is a real DOM button click; see
+  // `#btn-shield`/`#btn-open-channel`/`#btn-accrue`/`#btn-settle`/
+  // `#btn-unshield` in `index.html`).
   // -------------------------------------------------------------------------
 
   getLiveContext(): {
     readonly daemonConfig: DaemonConfig | null;
     readonly liveShieldedNote:
-      | (SpendableNote & { commitmentHex: string })
+      | (SpendableNote & { commitmentHex: string; tokenAddress?: string })
       | null;
     readonly liveHeldNote:
       | (SpendableNote & {
@@ -1609,6 +2048,8 @@ class App {
       | null;
     readonly liveFixedPart: AdjudicatorFixedPart | null;
     readonly liveChannelParticipants: readonly string[];
+    readonly liveOption2Assets: Option2SwapAssets | null;
+    readonly liveOption2Balances: DualAssetChannelBalances | null;
     readonly standaloneMode: ClientMode;
   } {
     return {
@@ -1617,6 +2058,8 @@ class App {
       liveHeldNote: this.liveHeldNote,
       liveFixedPart: this.liveFixedPart,
       liveChannelParticipants: this.liveChannelParticipants,
+      liveOption2Assets: this.liveOption2Assets,
+      liveOption2Balances: this.liveOption2Balances,
       standaloneMode: this.standaloneMode,
     };
   }
@@ -1624,144 +2067,6 @@ class App {
   async computeLiveSettlementNpk(settleRandomHex: string): Promise<string> {
     const wallet = await this.liveWallet();
     return computeSettleNpk(wallet.keyset.masterPublicKey, settleRandomHex);
-  }
-
-  setLiveChannelParticipants(participants: readonly string[]): void {
-    this.liveChannelParticipants = participants;
-  }
-
-  setLiveFinalState(params: ConcludeAndTransferFinalState): void {
-    this.liveFinalSettlement = params;
-  }
-
-  /** Submits a real, already-proved `2x1_owned` `depositFromNote` top-up
-   * directly via the connected EIP-1193 provider (or shields a fresh note
-   * of `grossAmount` first when `grossAmount` is given), resolving the
-   * channel's held note position live off the synced pool tree — bypassing
-   * the daemon's `/action` because `core_model` has no event for a top-up. */
-  async applyLiveTopUp(params: {
-    readonly note?: SpendableNote;
-    readonly grossAmount?: string | number | bigint;
-    readonly tree?: PoolMerkleTreeHandle;
-    readonly treeNumber?: number;
-  }): Promise<{
-    readonly txHash: string;
-    readonly netTopUp: string;
-    readonly mergedValue: string;
-    readonly mergedCommitment: string;
-  }> {
-    if (this.liveHeldNote === null) {
-      throw new Error("no live held note tracked — open a channel first");
-    }
-    const provider = detectEip1193Provider();
-    if (provider === null) {
-      throw new Error(
-        "no window.ethereum detected for the counterparty top-up signer",
-      );
-    }
-    const rpcAdapter = new Eip1193RpcAdapter(provider);
-    const [account] = await rpcAdapter.requestAccounts();
-    const wallet = await this.liveWallet();
-    const wasmCore = this.requireWasmCore();
-    const contracts = this.requireLiveContracts();
-
-    let spendNote: SpendableNote;
-    if (params.note !== undefined) {
-      spendNote = params.note;
-    } else if (params.grossAmount !== undefined) {
-      const shieldPlan = await buildLiveShieldTx(
-        wallet,
-        contracts.usdc,
-        contracts.pool,
-        BigInt(params.grossAmount),
-      );
-      const approveHash = await rpcAdapter.sendTransaction({
-        from: account,
-        to: contracts.usdc,
-        data: shieldPlan.approveCalldata,
-      });
-      await waitForTransactionReceipt(this.rpcUrl(), approveHash);
-      const shieldHash = await rpcAdapter.sendTransaction({
-        from: account,
-        to: contracts.pool,
-        data: shieldPlan.shieldCalldata,
-      });
-      await waitForTransactionReceipt(this.rpcUrl(), shieldHash);
-      await this.livePoolSync();
-      const noteProof = await postPoolMerkleProof(
-        this.baseUrl(),
-        shieldPlan.commitmentHex,
-      );
-      spendNote = {
-        random: shieldPlan.randomHex,
-        value: shieldPlan.netAmount,
-        position: noteProof.leaf_index,
-      };
-    } else {
-      throw new Error("applyLiveTopUp requires either note or grossAmount");
-    }
-
-    await this.livePoolSync();
-    const heldProof = await postPoolMerkleProof(
-      this.baseUrl(),
-      this.liveHeldNote.commitmentHex,
-    );
-    const heldNote: SpendableNote = {
-      random: this.liveHeldNote.random,
-      value: this.liveHeldNote.value,
-      position: heldProof.leaf_index,
-    };
-    const tree =
-      params.tree ??
-      (await scanPoolMerkleTree(
-        this.rpcUrl(),
-        contracts.pool,
-        0,
-        await ethBlockNumber(this.rpcUrl()),
-      ));
-    const treeNumber = params.treeNumber ?? heldProof.tree_number;
-
-    const plan = await buildLiveDepositTopUpTx(
-      wallet,
-      wasmCore,
-      createLiveDaemonProver(createDaemonRustProver(this.baseUrl())),
-      {
-        note: spendNote,
-        heldNote,
-        tree,
-        treeNumber,
-        usdcAddress: contracts.usdc,
-        poolAddress: contracts.pool,
-        adjudicatorAddress: contracts.adjudicator,
-        channelId: this.liveHeldNote.channelId,
-        expectedHeld: heldNote.value,
-        chainId: this.daemonConfig?.chain_id ?? 0,
-      },
-    );
-    const txHash = await rpcAdapter.sendTransaction({
-      from: account,
-      to: contracts.adjudicator,
-      data: plan.calldata,
-    });
-    const receipt = await waitForTransactionReceipt(this.rpcUrl(), txHash);
-    if (receipt.status !== "0x1") {
-      throw new Error(`top-up depositFromNote reverted: ${txHash}`);
-    }
-    await this.livePoolSync();
-    const mergedValue = heldNote.value + spendNote.value;
-    this.liveHeldNote = {
-      random: plan.mergedRandomHex,
-      value: mergedValue,
-      position: -1,
-      channelId: this.liveHeldNote.channelId,
-      commitmentHex: plan.mergedCommitment,
-    };
-    return {
-      txHash,
-      netTopUp: spendNote.value.toString(10),
-      mergedValue: mergedValue.toString(10),
-      mergedCommitment: plan.mergedCommitment,
-    };
   }
 
   // -------------------------------------------------------------------------

@@ -254,6 +254,33 @@
           min="0"
           data-testid="channel-amount"
         />
+        <label for="hub-wausdc-amount">Hub waUSDC amount (Option 2)</label>
+        <input
+          id="hub-wausdc-amount"
+          type="number"
+          value="19900000"
+          min="0"
+          data-testid="hub-wausdc-amount"
+        />
+        <label for="hub-wausdc-held-note-random"
+          >Hub waUSDC held note random (hex)</label
+        >
+        <input
+          id="hub-wausdc-held-note-random"
+          type="text"
+          value=""
+          data-testid="hub-wausdc-held-note-random"
+        />
+        <label for="hub-wausdc-held-note-value"
+          >Hub waUSDC held note value</label
+        >
+        <input
+          id="hub-wausdc-held-note-value"
+          type="number"
+          value=""
+          min="0"
+          data-testid="hub-wausdc-held-note-value"
+        />
         <button
           id="btn-open-channel"
           type="button"
@@ -263,7 +290,7 @@
         </button>
       </div>
       <div>
-        <label for="accrue-delta">Yield delta</label>
+        <label for="accrue-delta">Yield delta (offline mode only)</label>
         <input
           id="accrue-delta"
           type="number"
@@ -272,7 +299,7 @@
           data-testid="accrue-delta"
         />
         <button id="btn-accrue" type="button" data-testid="btn-accrue">
-          3. Accrue Interest
+          3. Swap USDC -&gt; waUSDC (Option 2 Yield)
         </button>
       </div>
       <div>
