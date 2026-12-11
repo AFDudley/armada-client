@@ -22,8 +22,20 @@ export type RejectionReason =
 export type ClientMode =
   | { type: "Idle" }
   | { type: "Shielded"; balance: number }
-  | { type: "ChannelOpen"; channel_id: number; principal: number; accrued_yield: number; turn_num: number }
-  | { type: "Challenged"; channel_id: number; challenge_turn: number; principal: number; accrued_yield: number }
+  | {
+      type: "ChannelOpen";
+      channel_id: number;
+      principal: number;
+      accrued_yield: number;
+      turn_num: number;
+    }
+  | {
+      type: "Challenged";
+      channel_id: number;
+      challenge_turn: number;
+      principal: number;
+      accrued_yield: number;
+    }
   | { type: "Settling"; channel_id: number; total: number }
   | { type: "Unshielded" };
 
@@ -85,7 +97,10 @@ export class DaemonApiError extends Error {
 async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
   if (!response.ok) {
-    throw new DaemonApiError(response.status, `GET ${url} failed with status ${response.status}`);
+    throw new DaemonApiError(
+      response.status,
+      `GET ${url} failed with status ${response.status}`,
+    );
   }
   return (await response.json()) as T;
 }
@@ -104,14 +119,20 @@ export async function getState(baseUrl: string): Promise<StateResponse> {
  * `ActionResponse` — a domain rejection is data, not a thrown error. Any
  * other status is a transport failure and throws.
  */
-export async function postAction(baseUrl: string, event: ClientEvent): Promise<ActionResponse> {
+export async function postAction(
+  baseUrl: string,
+  event: ClientEvent,
+): Promise<ActionResponse> {
   const response = await fetch(`${baseUrl}/action`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(event),
   });
   if (response.status !== 200 && response.status !== 422) {
-    throw new DaemonApiError(response.status, `POST ${baseUrl}/action failed with status ${response.status}`);
+    throw new DaemonApiError(
+      response.status,
+      `POST ${baseUrl}/action failed with status ${response.status}`,
+    );
   }
   return (await response.json()) as ActionResponse;
 }
@@ -168,7 +189,11 @@ export interface FeeQuote {
  */
 export async function backupExport(
   baseUrl: string,
-  request: { root_secret_hex: string; creation_block: number; passphrase: string },
+  request: {
+    root_secret_hex: string;
+    creation_block: number;
+    passphrase: string;
+  },
 ): Promise<BackupEnvelope> {
   const response = await fetch(`${baseUrl}/backup/export`, {
     method: "POST",
@@ -176,7 +201,10 @@ export async function backupExport(
     body: JSON.stringify(request),
   });
   if (response.status !== 200) {
-    throw new DaemonApiError(response.status, `POST ${baseUrl}/backup/export failed with status ${response.status}`);
+    throw new DaemonApiError(
+      response.status,
+      `POST ${baseUrl}/backup/export failed with status ${response.status}`,
+    );
   }
   return (await response.json()) as BackupEnvelope;
 }
@@ -195,7 +223,10 @@ export async function backupRestore(
     body: JSON.stringify(request),
   });
   if (response.status !== 200) {
-    throw new DaemonApiError(response.status, `POST ${baseUrl}/backup/restore failed with status ${response.status}`);
+    throw new DaemonApiError(
+      response.status,
+      `POST ${baseUrl}/backup/restore failed with status ${response.status}`,
+    );
   }
   return (await response.json()) as BackupPayload;
 }
@@ -219,11 +250,17 @@ export async function getLogs(
     query.set("contract", params.contract);
   }
   const qs = query.toString();
-  return getJson<LogsResponse>(`${baseUrl}/v1/logs${qs === "" ? "" : `?${qs}`}`);
+  return getJson<LogsResponse>(
+    `${baseUrl}/v1/logs${qs === "" ? "" : `?${qs}`}`,
+  );
 }
 
-export async function getWatchtowerResponses(baseUrl: string): Promise<WatchtowerResponsesResponse> {
-  return getJson<WatchtowerResponsesResponse>(`${baseUrl}/watchtower/responses`);
+export async function getWatchtowerResponses(
+  baseUrl: string,
+): Promise<WatchtowerResponsesResponse> {
+  return getJson<WatchtowerResponsesResponse>(
+    `${baseUrl}/watchtower/responses`,
+  );
 }
 
 /**
@@ -247,10 +284,20 @@ export async function getFees(baseUrl: string): Promise<FeeQuote> {
  */
 export type MetalexEngagementKindRequest =
   | { kind: "ephemeral"; index: number }
-  | { kind: "durable"; persona_kind: "cyber_agreement" | "round" | "deal"; id: number };
+  | {
+      kind: "durable";
+      persona_kind: "cyber_agreement" | "round" | "deal";
+      id: number;
+    };
 
 export type MetalexEngagementResponse =
-  | { accepted: true; idx: number; kind: string; persona: string; address: string }
+  | {
+      accepted: true;
+      idx: number;
+      kind: string;
+      persona: string;
+      address: string;
+    }
   | { accepted: false; rejection: string };
 
 export interface MetalexEngagementListEntry {
@@ -285,14 +332,22 @@ export interface MetalexSignAndRelayResponse {
   on_chain_signature_verified: boolean;
 }
 
-async function postJson<T>(baseUrl: string, path: string, body: unknown, okStatuses: number[]): Promise<T> {
+async function postJson<T>(
+  baseUrl: string,
+  path: string,
+  body: unknown,
+  okStatuses: number[],
+): Promise<T> {
   const response = await fetch(`${baseUrl}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!okStatuses.includes(response.status)) {
-    throw new DaemonApiError(response.status, `POST ${baseUrl}${path} failed with status ${response.status}`);
+    throw new DaemonApiError(
+      response.status,
+      `POST ${baseUrl}${path} failed with status ${response.status}`,
+    );
   }
   return (await response.json()) as T;
 }
@@ -300,22 +355,39 @@ async function postJson<T>(baseUrl: string, path: string, body: unknown, okStatu
 /** Create (or re-validate) a MetaLeX engagement — derives the clean address inside the daemon; zero raw key material crosses this call. */
 export async function createMetalexEngagement(
   baseUrl: string,
-  request: { root_secret_hex: string; persona_tag: string } & MetalexEngagementKindRequest
+  request: {
+    root_secret_hex: string;
+    persona_tag: string;
+  } & MetalexEngagementKindRequest,
 ): Promise<MetalexEngagementResponse> {
-  return postJson<MetalexEngagementResponse>(baseUrl, "/metalex/engagements", request, [200, 422]);
+  return postJson<MetalexEngagementResponse>(
+    baseUrl,
+    "/metalex/engagements",
+    request,
+    [200, 422],
+  );
 }
 
 /** Every persisted MetaLeX engagement row's public fields — never the sealed metadata blob. */
-export async function getMetalexEngagements(baseUrl: string): Promise<MetalexEngagementListResponse> {
-  return getJson<MetalexEngagementListResponse>(`${baseUrl}/metalex/engagements`);
+export async function getMetalexEngagements(
+  baseUrl: string,
+): Promise<MetalexEngagementListResponse> {
+  return getJson<MetalexEngagementListResponse>(
+    `${baseUrl}/metalex/engagements`,
+  );
 }
 
 /** Verifies the real on-chain `CyberAgreementRegistry.agreements(contractId)` has `finalizer == address(0)`, signs the EIP-712 `SignatureData` digest with the engagement's own key, and submits `signContractFor` through the daemon's relayer pipeline. */
 export async function signAndRelayMetalexAgreement(
   baseUrl: string,
-  request: MetalexSignAndRelayRequest
+  request: MetalexSignAndRelayRequest,
 ): Promise<MetalexSignAndRelayResponse> {
-  return postJson<MetalexSignAndRelayResponse>(baseUrl, "/metalex/cybersign/sign-and-relay", request, [200]);
+  return postJson<MetalexSignAndRelayResponse>(
+    baseUrl,
+    "/metalex/cybersign/sign-and-relay",
+    request,
+    [200],
+  );
 }
 
 /**
@@ -330,7 +402,9 @@ export type FundFromPoolResponse =
   | { accepted: true; source: string; address: string }
   | { accepted: false; rejection: string };
 
-export type ReturnToPoolResponse = { accepted: true; destination: string } | { accepted: false; rejection: string };
+export type ReturnToPoolResponse =
+  | { accepted: true; destination: string }
+  | { accepted: false; rejection: string };
 
 export interface CyberraiseActionResponse {
   tx_hash: string;
@@ -345,9 +419,18 @@ export interface SignDealAndPayResponse extends CyberraiseActionResponse {
 /** `POST /metalex/fund-from-pool` (AC-038 inbound half) — the SAME route M6's funding panel would use. */
 export async function fundFromPool(
   baseUrl: string,
-  request: { chain_id: number; target_address: string; source: "privacy_pool" | "relayer" | "armada_nitro_hub" }
+  request: {
+    chain_id: number;
+    target_address: string;
+    source: "privacy_pool" | "relayer" | "armada_nitro_hub";
+  },
 ): Promise<FundFromPoolResponse> {
-  return postJson<FundFromPoolResponse>(baseUrl, "/metalex/fund-from-pool", request, [200, 422]);
+  return postJson<FundFromPoolResponse>(
+    baseUrl,
+    "/metalex/fund-from-pool",
+    request,
+    [200, 422],
+  );
 }
 
 /**
@@ -364,7 +447,13 @@ export async function fundFromPool(
  * through to the daemon, which re-verifies every one of them itself.
  */
 export type FundFromNitroResponse =
-  | { accepted: true; address: string; channel_update_verified: boolean; payout_status: boolean; nonce_hex: string | null }
+  | {
+      accepted: true;
+      address: string;
+      channel_update_verified: boolean;
+      payout_status: boolean;
+      nonce_hex: string | null;
+    }
   | { accepted: false; rejection: string };
 
 export async function fundFromNitro(
@@ -379,17 +468,27 @@ export async function fundFromNitro(
     execute_signature_commitment_x_hex: string;
     execute_signature_commitment_y_hex: string;
     execute_signature_z_hex: string;
-  }
+  },
 ): Promise<FundFromNitroResponse> {
-  return postJson<FundFromNitroResponse>(baseUrl, "/metalex/fund-from-nitro", request, [200, 422]);
+  return postJson<FundFromNitroResponse>(
+    baseUrl,
+    "/metalex/fund-from-nitro",
+    request,
+    [200, 422],
+  );
 }
 
 /** `POST /metalex/return-to-pool` (AC-038 outbound half) — a `"0zk..."`-prefixed `destination` shields gaslessly back to the pool. */
 export async function returnToPool(
   baseUrl: string,
-  request: { chain_id: number; source_address: string; destination: string }
+  request: { chain_id: number; source_address: string; destination: string },
 ): Promise<ReturnToPoolResponse> {
-  return postJson<ReturnToPoolResponse>(baseUrl, "/metalex/return-to-pool", request, [200, 422]);
+  return postJson<ReturnToPoolResponse>(
+    baseUrl,
+    "/metalex/return-to-pool",
+    request,
+    [200, 422],
+  );
 }
 
 /** `POST /metalex/cyberraise/submit-eoi`: signs a dynamic-domain `RoundManager` `SubmitEOI` payload and submits `submitEOI`. Requires the engagement already be `Funded`. */
@@ -403,17 +502,34 @@ export async function submitEoi(
     round_manager: string;
     round_id_hex: string;
     amount_hex: string;
-  }
+  },
 ): Promise<CyberraiseActionResponse> {
-  return postJson<CyberraiseActionResponse>(baseUrl, "/metalex/cyberraise/submit-eoi", request, [200]);
+  return postJson<CyberraiseActionResponse>(
+    baseUrl,
+    "/metalex/cyberraise/submit-eoi",
+    request,
+    [200],
+  );
 }
 
 /** `POST /metalex/cyberraise/recall-eoi`: signs a dynamic-domain `RoundManager` `RecallEOI` payload and submits `recallEOI`. */
 export async function recallEoi(
   baseUrl: string,
-  request: { root_secret_hex: string; persona_tag: string; index: number; chain_id: number; round_manager: string; round_id_hex: string }
+  request: {
+    root_secret_hex: string;
+    persona_tag: string;
+    index: number;
+    chain_id: number;
+    round_manager: string;
+    round_id_hex: string;
+  },
 ): Promise<CyberraiseActionResponse> {
-  return postJson<CyberraiseActionResponse>(baseUrl, "/metalex/cyberraise/recall-eoi", request, [200]);
+  return postJson<CyberraiseActionResponse>(
+    baseUrl,
+    "/metalex/cyberraise/recall-eoi",
+    request,
+    [200],
+  );
 }
 
 /** `POST /metalex/cyberraise/sign-deal-and-pay`: refuses unless the real on-chain `CyberAgreementRegistry` finalizer is exactly this engagement's own address (AC-036 non-reuse), then signs a dynamic-domain `DealManager` `DealPayment` payload and submits `payDeal`. */
@@ -428,7 +544,201 @@ export async function signDealAndPay(
     deal_manager: string;
     deal_id_hex: string;
     amount_hex: string;
-  }
+  },
 ): Promise<SignDealAndPayResponse> {
-  return postJson<SignDealAndPayResponse>(baseUrl, "/metalex/cyberraise/sign-deal-and-pay", request, [200]);
+  return postJson<SignDealAndPayResponse>(
+    baseUrl,
+    "/metalex/cyberraise/sign-deal-and-pay",
+    request,
+    [200],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Live on-chain daemon routes (HubCustodian status, watchtower checkpoint
+// registration, action receipts, generic state-channel turn-taking) — the
+// daemon mode counterpart to `browser-chain.ts`'s live-RPC reads
+// (`getPoolTreeStatus`/`getErc20Balance` etc.), which standalone mode uses
+// instead since it has no daemon to ask. Daemon mode never re-derives those
+// RPC reads itself; it only ever asks the daemon's HTTP API, same as every
+// function above.
+// ---------------------------------------------------------------------------
+
+export interface HubCustodianStatusResponse {
+  enabled: boolean;
+  custodian: string;
+  nonce_hex: string;
+  group_key_x_hex: string;
+  group_key_y_hex: string;
+}
+
+/**
+ * `GET /hub-custodian/status` (`crates/daemon/src/routes.rs::hub_custodian_status`):
+ * `nonce()`/`groupKeyX()`/`groupKeyY()` read live off the real deployed
+ * `HubCustodianSol` — never cached. A `404` means `--hub-custodian` was
+ * never configured (`AppState.hub_custodian === None`); callers that want
+ * to treat that as an expected "disabled" state should check
+ * `err.status === 404`, same convention as `getFees`'s relayer-disabled case.
+ */
+export async function getHubCustodianStatus(
+  baseUrl: string,
+): Promise<HubCustodianStatusResponse> {
+  return getJson<HubCustodianStatusResponse>(`${baseUrl}/hub-custodian/status`);
+}
+
+export interface RegisterCheckpointRequest {
+  channel_id: number;
+  held_turn: number;
+  calldata_hex: string;
+}
+
+export interface RegisterCheckpointResponse {
+  ok: boolean;
+}
+
+/**
+ * `POST /watchtower/register-checkpoint` (`crates/daemon/src/watcher.rs::
+ * post_register_checkpoint`): persists a caller-supplied, real co-signed
+ * `checkpoint()` calldata payload for `channel_id` so a later stale
+ * `ChallengeRegistered` broadcasts this EXACT registered calldata instead
+ * of the watcher's empty-participants fallback. `calldata_hex` must parse
+ * as `checkpoint_abi::RegisteredCheckpointCalldata` daemon-side (wrong hex
+ * or wrong selector is a `400`, thrown as `DaemonApiError`, never silently
+ * accepted).
+ */
+export async function postRegisterCheckpoint(
+  baseUrl: string,
+  request: RegisterCheckpointRequest,
+): Promise<RegisterCheckpointResponse> {
+  return postJson<RegisterCheckpointResponse>(
+    baseUrl,
+    "/watchtower/register-checkpoint",
+    request,
+    [200],
+  );
+}
+
+/** One real on-chain submission the daemon made on this client's behalf — `effect` is the SAME `ClientEffect` union `core_model::step` already produced for it, never a second, independently-typed description of what was submitted. */
+export interface ActionReceipt {
+  readonly tx_hash: string;
+  readonly block_number: number;
+  readonly status: "success" | "reverted" | "pending";
+  readonly effect: ClientEffect;
+}
+
+export interface ActionReceiptsResponse {
+  readonly receipts: readonly ActionReceipt[];
+}
+
+/**
+ * `GET /action/receipts`: every real on-chain transaction the daemon has
+ * submitted for the `ClientEffect`s `postAction` returned (`SubmitShield`,
+ * `SubmitDepositFromNote`, `SubmitCheckpoint`, `SubmitConcludeShield`,
+ * `SubmitUnshield`), each carrying its real `tx_hash`/`block_number`/
+ * `status` — `crates/daemon` does not wire this route in this worktree
+ * yet (it is the natural next step once a submitted effect's resulting
+ * transaction is tracked past `postAction`'s own synchronous response);
+ * this typed client is the forward contract so `apps/web` never grows a
+ * second, duplicated receipt-tracking state machine once it lands —
+ * mirrors `browser-chain.ts`'s `WasmCoreAdapter` precedent for a
+ * not-yet-deployed dependency.
+ */
+export async function getActionReceipts(
+  baseUrl: string,
+): Promise<ActionReceiptsResponse> {
+  return getJson<ActionReceiptsResponse>(`${baseUrl}/action/receipts`);
+}
+
+/**
+ * A generic multi-party state-channel turn-taking primitive — distinct
+ * from `ClientMode`'s single HubCustodian yield channel (`OpenYieldChannel`/
+ * `ChannelOpen` above, already served by `postAction` through `/action`).
+ * `crates/daemon` does not wire a `/channels/*` HTTP family in this
+ * worktree yet; these typed clients are the forward contract for it, same
+ * status as `getActionReceipts` above.
+ */
+export interface ChannelSummary {
+  readonly channel_id: number;
+  readonly participants: readonly string[];
+  readonly turn_num: number;
+  readonly status: "open" | "closed" | "disputed";
+}
+
+export interface ChannelsListResponse {
+  readonly channels: readonly ChannelSummary[];
+}
+
+/** `GET /channels`: every state channel this daemon instance is a party to. */
+export async function listChannels(
+  baseUrl: string,
+): Promise<ChannelsListResponse> {
+  return getJson<ChannelsListResponse>(`${baseUrl}/channels`);
+}
+
+export interface OpenChannelRequest {
+  readonly channel_id: number;
+  readonly participants: readonly string[];
+  readonly amount: number;
+}
+
+export interface OpenChannelResponse {
+  readonly channel_id: number;
+  readonly status: "open";
+}
+
+/** `POST /channels/open`: opens a new multi-party state channel. */
+export async function openChannel(
+  baseUrl: string,
+  request: OpenChannelRequest,
+): Promise<OpenChannelResponse> {
+  return postJson<OpenChannelResponse>(baseUrl, "/channels/open", request, [
+    200,
+  ]);
+}
+
+export interface ProposeTurnRequest {
+  readonly channel_id: number;
+  readonly turn_num: number;
+  readonly state_hex: string;
+}
+
+export interface ProposeTurnResponse {
+  readonly channel_id: number;
+  readonly turn_num: number;
+  readonly digest_hex: string;
+}
+
+/** `POST /channels/propose-turn`: proposes the next turn's state for a co-signer to counter-sign. */
+export async function proposeTurn(
+  baseUrl: string,
+  request: ProposeTurnRequest,
+): Promise<ProposeTurnResponse> {
+  return postJson<ProposeTurnResponse>(
+    baseUrl,
+    "/channels/propose-turn",
+    request,
+    [200],
+  );
+}
+
+export interface SignTurnRequest {
+  readonly channel_id: number;
+  readonly turn_num: number;
+  readonly signature_hex: string;
+}
+
+export interface SignTurnResponse {
+  readonly channel_id: number;
+  readonly turn_num: number;
+  readonly accepted: boolean;
+}
+
+/** `POST /channels/sign-turn`: counter-signs a previously proposed turn. */
+export async function signTurn(
+  baseUrl: string,
+  request: SignTurnRequest,
+): Promise<SignTurnResponse> {
+  return postJson<SignTurnResponse>(baseUrl, "/channels/sign-turn", request, [
+    200,
+  ]);
 }

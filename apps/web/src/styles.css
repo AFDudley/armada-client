@@ -55,3 +55,32 @@ h1 {
 .error {
   color: #b00020;
 }
+
+.standalone-panel {
+  border: 1px dashed #888;
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  margin: 1rem 0;
+}
+
+.standalone-panel.is-hidden {
+  display: none;
+}
+
+#wasm-status {
+  display: inline-block;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.25rem;
+  border: 1px solid #888;
+  font-family: ui-monospace, monospace;
+}
+
+#wasm-status[data-state="ready"] {
+  border-color: #1a7f37;
+  color: #1a7f37;
+}
+
+#wasm-status[data-state="unavailable"] {
+  border-color: #9a6700;
+  color: #9a6700;
+}

@@ -18,6 +18,8 @@ import {
   getLogs,
   getWatchtowerResponses,
   getFees,
+  getHubCustodianStatus,
+  getActionReceipts,
   createMetalexEngagement,
   getMetalexEngagements,
   signAndRelayMetalexAgreement,
@@ -31,6 +33,15 @@ import {
   type ClientEvent,
   type BackupEnvelope,
 } from "./api.js";
+import {
+  ethChainId,
+  ethBlockNumber,
+  ethGetTransactionReceipt,
+  detectEip1193Provider,
+  Eip1193RpcAdapter,
+  getPoolTreeStatus,
+  tryLoadArmadaWasm,
+} from "./browser-chain.js";
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -53,9 +64,30 @@ class App {
   private readonly modeDisplay = requireElement<HTMLElement>("mode-display");
   private readonly log = requireElement<HTMLElement>("log");
   private backupEnvelope: BackupEnvelope | null = null;
+  private activeMode: "daemon" | "standalone" = "daemon";
 
   private baseUrl(): string {
     return this.baseUrlInput.value.replace(/\/$/, "");
+  }
+
+  private rpcUrl(): string {
+    return requireElement<HTMLInputElement>("rpc-url").value.replace(/\/$/, "");
+  }
+
+  /**
+   * Toggles between Daemon Mode (HTTP API client, `baseUrl()`) and
+   * Standalone Browser RPC Mode (direct `fetch`-based JSON-RPC, `rpcUrl()`)
+   * — purely a UI-surface switch; neither mode re-derives the other's
+   * state-machine logic (`postAction` still owns daemon mode, a future
+   * `WasmCoreAdapter` would own standalone mode — see `browser-chain.ts`).
+   */
+  setMode(mode: "daemon" | "standalone"): void {
+    this.activeMode = mode;
+    requireElement<HTMLElement>("active-mode-output").textContent = mode;
+    requireElement<HTMLElement>("standalone-panel").classList.toggle(
+      "is-hidden",
+      mode !== "standalone",
+    );
   }
 
   private appendLog(line: string): void {
@@ -76,7 +108,10 @@ class App {
       );
       await this.refreshState();
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       this.appendLog(`error: ${message}`);
     }
   }
@@ -84,32 +119,47 @@ class App {
   async connect(): Promise<void> {
     try {
       const health = await getHealth(this.baseUrl());
-      this.appendLog(`connected: core_model=${health.core_model} relayer_enabled=${health.relayer_enabled}`);
+      this.appendLog(
+        `connected: core_model=${health.core_model} relayer_enabled=${health.relayer_enabled}`,
+      );
       await this.refreshState();
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       this.appendLog(`connect failed: ${message}`);
     }
   }
 
   async shield(): Promise<void> {
-    const amount = requireNumber(requireElement<HTMLInputElement>("shield-amount"));
+    const amount = requireNumber(
+      requireElement<HTMLInputElement>("shield-amount"),
+    );
     await this.runEvent({ type: "Shield", amount });
   }
 
   async openYieldChannel(): Promise<void> {
-    const channel_id = requireNumber(requireElement<HTMLInputElement>("channel-id"));
-    const amount = requireNumber(requireElement<HTMLInputElement>("channel-amount"));
+    const channel_id = requireNumber(
+      requireElement<HTMLInputElement>("channel-id"),
+    );
+    const amount = requireNumber(
+      requireElement<HTMLInputElement>("channel-amount"),
+    );
     await this.runEvent({ type: "OpenYieldChannel", channel_id, amount });
   }
 
   async accrueYield(): Promise<void> {
-    const delta = requireNumber(requireElement<HTMLInputElement>("accrue-delta"));
+    const delta = requireNumber(
+      requireElement<HTMLInputElement>("accrue-delta"),
+    );
     await this.runEvent({ type: "AccrueYield", delta });
   }
 
   async registerChallenge(): Promise<void> {
-    const challenge_turn = requireNumber(requireElement<HTMLInputElement>("challenge-turn"));
+    const challenge_turn = requireNumber(
+      requireElement<HTMLInputElement>("challenge-turn"),
+    );
     await this.runEvent({ type: "ChallengeRegistered", challenge_turn });
   }
 
@@ -118,21 +168,34 @@ class App {
   }
 
   async unshield(): Promise<void> {
-    const amount = requireNumber(requireElement<HTMLInputElement>("unshield-amount"));
+    const amount = requireNumber(
+      requireElement<HTMLInputElement>("unshield-amount"),
+    );
     await this.runEvent({ type: "Unshield", amount });
   }
 
   async backupExportAction(): Promise<void> {
     const output = requireElement<HTMLElement>("backup-envelope");
     try {
-      const passphrase = requireElement<HTMLInputElement>("backup-passphrase").value;
-      const root_secret_hex = requireElement<HTMLInputElement>("backup-root-secret").value;
-      const creation_block = requireNumber(requireElement<HTMLInputElement>("backup-creation-block"));
-      const envelope = await backupExport(this.baseUrl(), { root_secret_hex, creation_block, passphrase });
+      const passphrase =
+        requireElement<HTMLInputElement>("backup-passphrase").value;
+      const root_secret_hex =
+        requireElement<HTMLInputElement>("backup-root-secret").value;
+      const creation_block = requireNumber(
+        requireElement<HTMLInputElement>("backup-creation-block"),
+      );
+      const envelope = await backupExport(this.baseUrl(), {
+        root_secret_hex,
+        creation_block,
+        passphrase,
+      });
       this.backupEnvelope = envelope;
       output.textContent = JSON.stringify(envelope, null, 2);
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -143,11 +206,18 @@ class App {
       if (this.backupEnvelope === null) {
         throw new Error("no backup envelope to restore — export first");
       }
-      const passphrase = requireElement<HTMLInputElement>("backup-passphrase").value;
-      const payload = await backupRestore(this.baseUrl(), { ...this.backupEnvelope, passphrase });
+      const passphrase =
+        requireElement<HTMLInputElement>("backup-passphrase").value;
+      const payload = await backupRestore(this.baseUrl(), {
+        ...this.backupEnvelope,
+        passphrase,
+      });
       output.textContent = JSON.stringify(payload, null, 2);
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -155,10 +225,17 @@ class App {
   async refreshLogs(): Promise<void> {
     const output = requireElement<HTMLElement>("logs-output");
     try {
-      const fromBlockInput = requireElement<HTMLInputElement>("logs-from-block").value;
-      const toBlockInput = requireElement<HTMLInputElement>("logs-to-block").value;
-      const contractInput = requireElement<HTMLInputElement>("logs-contract").value;
-      const params: { fromBlock?: number; toBlock?: number; contract?: string } = {};
+      const fromBlockInput =
+        requireElement<HTMLInputElement>("logs-from-block").value;
+      const toBlockInput =
+        requireElement<HTMLInputElement>("logs-to-block").value;
+      const contractInput =
+        requireElement<HTMLInputElement>("logs-contract").value;
+      const params: {
+        fromBlock?: number;
+        toBlock?: number;
+        contract?: string;
+      } = {};
       if (fromBlockInput !== "") {
         params.fromBlock = Number(fromBlockInput);
       }
@@ -171,7 +248,10 @@ class App {
       const response = await getLogs(this.baseUrl(), params);
       output.textContent = JSON.stringify(response, null, 2);
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -182,7 +262,10 @@ class App {
       const response = await getWatchtowerResponses(this.baseUrl());
       output.textContent = JSON.stringify(response.responses, null, 2);
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -197,7 +280,10 @@ class App {
         output.textContent = "relayer disabled";
         return;
       }
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -215,9 +301,15 @@ class App {
   async metalexCreateEngagement(): Promise<void> {
     const output = requireElement<HTMLElement>("metalex-engagement-output");
     try {
-      const root_secret_hex = requireElement<HTMLInputElement>("metalex-root-secret").value;
-      const persona_tag = requireElement<HTMLInputElement>("metalex-persona-tag").value;
-      const index = requireNumber(requireElement<HTMLInputElement>("metalex-index"));
+      const root_secret_hex = requireElement<HTMLInputElement>(
+        "metalex-root-secret",
+      ).value;
+      const persona_tag = requireElement<HTMLInputElement>(
+        "metalex-persona-tag",
+      ).value;
+      const index = requireNumber(
+        requireElement<HTMLInputElement>("metalex-index"),
+      );
       const response = await createMetalexEngagement(this.baseUrl(), {
         root_secret_hex,
         persona_tag,
@@ -230,7 +322,10 @@ class App {
         output.textContent = `rejected: ${response.rejection}`;
       }
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -241,7 +336,10 @@ class App {
       const response = await getMetalexEngagements(this.baseUrl());
       output.textContent = JSON.stringify(response.engagements, null, 2);
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -258,12 +356,23 @@ class App {
   async metalexSignAndRelay(): Promise<void> {
     const output = requireElement<HTMLElement>("metalex-sign-output");
     try {
-      const root_secret_hex = requireElement<HTMLInputElement>("metalex-root-secret").value;
-      const persona_tag = requireElement<HTMLInputElement>("metalex-persona-tag").value;
-      const index = requireNumber(requireElement<HTMLInputElement>("metalex-index"));
-      const chain_id = requireNumber(requireElement<HTMLInputElement>("metalex-chain-id"));
-      const contract_id_hex = requireElement<HTMLInputElement>("metalex-contract-id").value;
-      const legal_contract_uri = requireElement<HTMLInputElement>("metalex-legal-uri").value;
+      const root_secret_hex = requireElement<HTMLInputElement>(
+        "metalex-root-secret",
+      ).value;
+      const persona_tag = requireElement<HTMLInputElement>(
+        "metalex-persona-tag",
+      ).value;
+      const index = requireNumber(
+        requireElement<HTMLInputElement>("metalex-index"),
+      );
+      const chain_id = requireNumber(
+        requireElement<HTMLInputElement>("metalex-chain-id"),
+      );
+      const contract_id_hex = requireElement<HTMLInputElement>(
+        "metalex-contract-id",
+      ).value;
+      const legal_contract_uri =
+        requireElement<HTMLInputElement>("metalex-legal-uri").value;
       const response = await signAndRelayMetalexAgreement(this.baseUrl(), {
         root_secret_hex,
         persona_tag,
@@ -280,7 +389,10 @@ class App {
       });
       output.textContent = `txHash: ${response.tx_hash}\nsigner: ${response.signer}\nonChainSignatureVerified: ${String(response.on_chain_signature_verified)}`;
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -302,32 +414,59 @@ class App {
   async cyberraiseFundFromPool(): Promise<void> {
     const output = requireElement<HTMLElement>("cyberraise-output");
     try {
-      const chain_id = requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id"));
-      const target_address = requireElement<HTMLInputElement>("cyberraise-clean-address").value;
-      const source = requireElement<HTMLSelectElement>("cyberraise-funding-source").value;
+      const chain_id = requireNumber(
+        requireElement<HTMLInputElement>("cyberraise-chain-id"),
+      );
+      const target_address = requireElement<HTMLInputElement>(
+        "cyberraise-clean-address",
+      ).value;
+      const source = requireElement<HTMLSelectElement>(
+        "cyberraise-funding-source",
+      ).value;
       if (source === "armada_nitro_hub") {
         const response = await fundFromNitro(this.baseUrl(), {
           chain_id,
           target_address,
-          channel_id_hex: requireElement<HTMLInputElement>("cyberraise-nitro-channel-id").value,
-          amount_hex: requireElement<HTMLInputElement>("cyberraise-nitro-amount-hex").value,
-          channel_update_digest_hex: requireElement<HTMLInputElement>("cyberraise-nitro-channel-update-digest").value,
-          channel_update_signature_hex: requireElement<HTMLInputElement>("cyberraise-nitro-channel-update-signature").value,
-          execute_signature_commitment_x_hex: requireElement<HTMLInputElement>("cyberraise-nitro-execute-commitment-x").value,
-          execute_signature_commitment_y_hex: requireElement<HTMLInputElement>("cyberraise-nitro-execute-commitment-y").value,
-          execute_signature_z_hex: requireElement<HTMLInputElement>("cyberraise-nitro-execute-z").value,
+          channel_id_hex: requireElement<HTMLInputElement>(
+            "cyberraise-nitro-channel-id",
+          ).value,
+          amount_hex: requireElement<HTMLInputElement>(
+            "cyberraise-nitro-amount-hex",
+          ).value,
+          channel_update_digest_hex: requireElement<HTMLInputElement>(
+            "cyberraise-nitro-channel-update-digest",
+          ).value,
+          channel_update_signature_hex: requireElement<HTMLInputElement>(
+            "cyberraise-nitro-channel-update-signature",
+          ).value,
+          execute_signature_commitment_x_hex: requireElement<HTMLInputElement>(
+            "cyberraise-nitro-execute-commitment-x",
+          ).value,
+          execute_signature_commitment_y_hex: requireElement<HTMLInputElement>(
+            "cyberraise-nitro-execute-commitment-y",
+          ).value,
+          execute_signature_z_hex: requireElement<HTMLInputElement>(
+            "cyberraise-nitro-execute-z",
+          ).value,
         });
         output.textContent = response.accepted
           ? `funded via Nitro Hub: address=${response.address} channelUpdateVerified=${String(response.channel_update_verified)} payoutStatus=${String(response.payout_status)}`
           : `rejected: ${response.rejection}`;
         return;
       }
-      const response = await fundFromPool(this.baseUrl(), { chain_id, target_address, source: "privacy_pool" });
+      const response = await fundFromPool(this.baseUrl(), {
+        chain_id,
+        target_address,
+        source: "privacy_pool",
+      });
       output.textContent = response.accepted
         ? `funded: address=${response.address} source=${response.source}`
         : `rejected: ${response.rejection}`;
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -337,17 +476,28 @@ class App {
     const output = requireElement<HTMLElement>("cyberraise-output");
     try {
       const response = await submitEoi(this.baseUrl(), {
-        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret").value,
-        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag").value,
+        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret")
+          .value,
+        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag")
+          .value,
         index: requireNumber(requireElement<HTMLInputElement>("metalex-index")),
-        chain_id: requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id")),
-        round_manager: requireElement<HTMLInputElement>("cyberraise-round-manager").value,
-        round_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id").value,
-        amount_hex: requireElement<HTMLInputElement>("cyberraise-amount-hex").value,
+        chain_id: requireNumber(
+          requireElement<HTMLInputElement>("cyberraise-chain-id"),
+        ),
+        round_manager: requireElement<HTMLInputElement>(
+          "cyberraise-round-manager",
+        ).value,
+        round_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id")
+          .value,
+        amount_hex: requireElement<HTMLInputElement>("cyberraise-amount-hex")
+          .value,
       });
       output.textContent = `submitEOI txHash: ${response.tx_hash}\nsigner: ${response.signer}`;
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -357,18 +507,31 @@ class App {
     const output = requireElement<HTMLElement>("cyberraise-output");
     try {
       const response = await signDealAndPay(this.baseUrl(), {
-        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret").value,
-        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag").value,
+        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret")
+          .value,
+        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag")
+          .value,
         index: requireNumber(requireElement<HTMLInputElement>("metalex-index")),
-        chain_id: requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id")),
-        cyber_agreement_registry: requireElement<HTMLInputElement>("cyberraise-cyber-agreement-registry").value,
-        deal_manager: requireElement<HTMLInputElement>("cyberraise-deal-manager").value,
-        deal_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id").value,
-        amount_hex: requireElement<HTMLInputElement>("cyberraise-amount-hex").value,
+        chain_id: requireNumber(
+          requireElement<HTMLInputElement>("cyberraise-chain-id"),
+        ),
+        cyber_agreement_registry: requireElement<HTMLInputElement>(
+          "cyberraise-cyber-agreement-registry",
+        ).value,
+        deal_manager: requireElement<HTMLInputElement>(
+          "cyberraise-deal-manager",
+        ).value,
+        deal_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id")
+          .value,
+        amount_hex: requireElement<HTMLInputElement>("cyberraise-amount-hex")
+          .value,
       });
       output.textContent = `payDeal txHash: ${response.tx_hash}\nsigner: ${response.signer}\nfinalizerVerified: ${String(response.finalizer_verified)}`;
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -378,16 +541,26 @@ class App {
     const output = requireElement<HTMLElement>("cyberraise-output");
     try {
       const response = await recallEoi(this.baseUrl(), {
-        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret").value,
-        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag").value,
+        root_secret_hex: requireElement<HTMLInputElement>("metalex-root-secret")
+          .value,
+        persona_tag: requireElement<HTMLInputElement>("metalex-persona-tag")
+          .value,
         index: requireNumber(requireElement<HTMLInputElement>("metalex-index")),
-        chain_id: requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id")),
-        round_manager: requireElement<HTMLInputElement>("cyberraise-round-manager").value,
-        round_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id").value,
+        chain_id: requireNumber(
+          requireElement<HTMLInputElement>("cyberraise-chain-id"),
+        ),
+        round_manager: requireElement<HTMLInputElement>(
+          "cyberraise-round-manager",
+        ).value,
+        round_id_hex: requireElement<HTMLInputElement>("cyberraise-round-id")
+          .value,
       });
       output.textContent = `recallEOI txHash: ${response.tx_hash}\nsigner: ${response.signer}`;
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -404,15 +577,150 @@ class App {
   async cyberraiseReturnToPool(): Promise<void> {
     const output = requireElement<HTMLElement>("cyberraise-output");
     try {
-      const chain_id = requireNumber(requireElement<HTMLInputElement>("cyberraise-chain-id"));
-      const source_address = requireElement<HTMLInputElement>("cyberraise-clean-address").value;
-      const destination = requireElement<HTMLInputElement>("cyberraise-zero-zk-destination").value;
-      const response = await returnToPool(this.baseUrl(), { chain_id, source_address, destination });
+      const chain_id = requireNumber(
+        requireElement<HTMLInputElement>("cyberraise-chain-id"),
+      );
+      const source_address = requireElement<HTMLInputElement>(
+        "cyberraise-clean-address",
+      ).value;
+      const destination = requireElement<HTMLInputElement>(
+        "cyberraise-zero-zk-destination",
+      ).value;
+      const response = await returnToPool(this.baseUrl(), {
+        chain_id,
+        source_address,
+        destination,
+      });
       output.textContent = response.accepted
         ? `returned to 0zk: shielded 0zk USDC destination=${response.destination}`
         : `rejected: ${response.rejection}`;
     } catch (err) {
-      const message = err instanceof DaemonApiError ? `${err.status}: ${err.message}` : String(err);
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Standalone Browser RPC Mode — direct `fetch`-based JSON-RPC, EIP-1193,
+  // and live-RPC `PoolSol` reads (`browser-chain.ts`); zero daemon involved.
+  // -------------------------------------------------------------------------
+
+  async rpcConnect(): Promise<void> {
+    const output = requireElement<HTMLElement>("rpc-status-output");
+    try {
+      const [chainId, blockNumber] = await Promise.all([
+        ethChainId(this.rpcUrl()),
+        ethBlockNumber(this.rpcUrl()),
+      ]);
+      output.textContent = `chainId: ${chainId}\nblockNumber: ${blockNumber}`;
+    } catch (err) {
+      output.textContent = `error: ${String(err)}`;
+    }
+  }
+
+  async detectEip1193(): Promise<void> {
+    const output = requireElement<HTMLElement>("eip1193-output");
+    const provider = detectEip1193Provider();
+    if (provider === null) {
+      output.textContent = "(not detected — no window.ethereum)";
+      return;
+    }
+    try {
+      const chainId = await new Eip1193RpcAdapter(provider).chainId();
+      output.textContent = `detected: window.ethereum, chainId=${chainId}`;
+    } catch (err) {
+      output.textContent = `detected, but request failed: ${String(err)}`;
+    }
+  }
+
+  async refreshPoolTree(): Promise<void> {
+    const output = requireElement<HTMLElement>("pool-tree-output");
+    try {
+      const poolAddress =
+        requireElement<HTMLInputElement>("pool-address").value;
+      const status = await getPoolTreeStatus(this.rpcUrl(), poolAddress);
+      output.textContent = `merkleRoot: ${status.merkleRoot}\nnextLeafIndex: ${status.nextLeafIndex}\ntreeNumber: ${status.treeNumber}`;
+    } catch (err) {
+      output.textContent = `error: ${String(err)}`;
+    }
+  }
+
+  async checkWasmCore(): Promise<void> {
+    const badge = requireElement<HTMLElement>("wasm-status");
+    const wasmUrl = requireElement<HTMLInputElement>("wasm-url").value;
+    const status = await tryLoadArmadaWasm(wasmUrl);
+    badge.dataset.state = status.state;
+    badge.textContent =
+      status.state === "ready" ? "ready" : `unavailable: ${status.reason}`;
+  }
+
+  // -------------------------------------------------------------------------
+  // HubCustodian live status (daemon mode; `GET /hub-custodian/status`).
+  // -------------------------------------------------------------------------
+
+  async refreshHubCustodian(): Promise<void> {
+    const output = requireElement<HTMLElement>("hubcustodian-output");
+    try {
+      const status = await getHubCustodianStatus(this.baseUrl());
+      requireElement<HTMLElement>("hubcustodian-group-key-x").textContent =
+        status.group_key_x_hex;
+      requireElement<HTMLElement>("hubcustodian-group-key-y").textContent =
+        status.group_key_y_hex;
+      requireElement<HTMLElement>("hubcustodian-nonce").textContent =
+        status.nonce_hex;
+      output.textContent = JSON.stringify(status, null, 2);
+    } catch (err) {
+      if (err instanceof DaemonApiError && err.status === 404) {
+        output.textContent =
+          "HubCustodian disabled (daemon started without --hub-custodian)";
+        return;
+      }
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
+      output.textContent = `error: ${message}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Action Tx Receipts — daemon mode lists `GET /action/receipts`;
+  // standalone mode reads the single real receipt directly off-chain via
+  // `eth_getTransactionReceipt` (there is no daemon to list anything from).
+  // -------------------------------------------------------------------------
+
+  async checkActionReceipt(): Promise<void> {
+    const output = requireElement<HTMLElement>("action-receipts-output");
+    const txHash =
+      requireElement<HTMLInputElement>("receipt-tx-hash").value.trim();
+    try {
+      if (this.activeMode === "standalone") {
+        if (txHash === "") {
+          throw new Error(
+            "standalone mode needs a tx hash to look up — the daemon's receipt list is unavailable",
+          );
+        }
+        const receipt = await ethGetTransactionReceipt(this.rpcUrl(), txHash);
+        output.textContent =
+          receipt === null
+            ? `(no receipt yet for ${txHash})`
+            : JSON.stringify(receipt, null, 2);
+        return;
+      }
+      const response = await getActionReceipts(this.baseUrl());
+      const receipts =
+        txHash === ""
+          ? response.receipts
+          : response.receipts.filter((r) => r.tx_hash === txHash);
+      output.textContent = JSON.stringify(receipts, null, 2);
+    } catch (err) {
+      const message =
+        err instanceof DaemonApiError
+          ? `${err.status}: ${err.message}`
+          : String(err);
       output.textContent = `error: ${message}`;
     }
   }
@@ -440,14 +748,39 @@ function main(): void {
   bindClick("btn-logs-refresh", () => app.refreshLogs());
   bindClick("btn-watchtower-refresh", () => app.refreshWatchtower());
   bindClick("btn-fees-refresh", () => app.refreshFees());
-  bindClick("btn-metalex-create-engagement", () => app.metalexCreateEngagement());
-  bindClick("btn-metalex-engagements-refresh", () => app.metalexRefreshEngagements());
+  bindClick("btn-metalex-create-engagement", () =>
+    app.metalexCreateEngagement(),
+  );
+  bindClick("btn-metalex-engagements-refresh", () =>
+    app.metalexRefreshEngagements(),
+  );
   bindClick("btn-metalex-sign-and-relay", () => app.metalexSignAndRelay());
-  bindClick("btn-cyberraise-fund-from-pool", () => app.cyberraiseFundFromPool());
+  bindClick("btn-cyberraise-fund-from-pool", () =>
+    app.cyberraiseFundFromPool(),
+  );
   bindClick("btn-cyberraise-submit-eoi", () => app.cyberraiseSubmitEoi());
-  bindClick("btn-cyberraise-sign-deal-and-pay", () => app.cyberraiseSignDealAndPay());
+  bindClick("btn-cyberraise-sign-deal-and-pay", () =>
+    app.cyberraiseSignDealAndPay(),
+  );
   bindClick("btn-cyberraise-recall-eoi", () => app.cyberraiseRecallEoi());
-  bindClick("btn-cyberraise-return-to-pool", () => app.cyberraiseReturnToPool());
+  bindClick("btn-cyberraise-return-to-pool", () =>
+    app.cyberraiseReturnToPool(),
+  );
+  bindClick("btn-rpc-connect", () => app.rpcConnect());
+  bindClick("btn-eip1193-detect", () => app.detectEip1193());
+  bindClick("btn-pool-tree-refresh", () => app.refreshPoolTree());
+  bindClick("btn-wasm-check", () => app.checkWasmCore());
+  bindClick("btn-hubcustodian-refresh", () => app.refreshHubCustodian());
+  bindClick("btn-receipt-check", () => app.checkActionReceipt());
+  requireElement<HTMLInputElement>("mode-daemon").addEventListener(
+    "change",
+    () => app.setMode("daemon"),
+  );
+  requireElement<HTMLInputElement>("mode-standalone").addEventListener(
+    "change",
+    () => app.setMode("standalone"),
+  );
+  app.setMode("daemon");
 }
 
 document.addEventListener("DOMContentLoaded", main);

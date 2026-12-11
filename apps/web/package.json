@@ -10,5 +10,9 @@
       "types": "./dist/api.d.ts",
       "default": "./dist/api.js"
     }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "tsx --test test/web.test.ts"
   }
 }
