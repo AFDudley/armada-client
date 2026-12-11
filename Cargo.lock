@@ -423,6 +423,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "armada-wasm"
+version = "0.1.0"
+dependencies = [
+ "armada-core-model",
+ "armada-crypto",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
