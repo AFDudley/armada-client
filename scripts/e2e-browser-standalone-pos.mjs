@@ -116,6 +116,9 @@ function stageWebDir(repoRoot) {
   copyFileSync(join(appsWeb, "index.html"), join(webDir, "index.html"));
   copyTree(join(appsWeb, "src/styles.css"), join(webDir, "src/styles.css"));
   copyTree(join(appsWeb, "dist"), join(webDir, "dist"));
+  if (existsSync(join(appsWeb, "public"))) {
+    copyTree(join(appsWeb, "public"), join(webDir, "public"));
+  }
   mkdirSync(join(webDir, "wasm"), { recursive: true });
   copyFileSync(wasmSrc, join(webDir, "wasm/armada_wasm.wasm"));
   return webDir;
@@ -155,6 +158,7 @@ const CONTENT_TYPES = {
   ".js": "application/javascript; charset=utf-8",
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
   ".json": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
   ".zkey": "application/octet-stream",
@@ -181,13 +185,14 @@ function startStaticServer(webDir, circuitsDir) {
   return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       const url = req.url ?? "/";
+      const pathname = url.split("?")[0];
       let filePath = null;
-      if (url === "/" || url === "") {
+      if (pathname === "/" || pathname === "") {
         filePath = join(webDir, "index.html");
-      } else if (url.startsWith("/circuits/")) {
-        filePath = safeResolve(circuitsDir, url.slice("/circuits".length));
+      } else if (pathname.startsWith("/circuits/")) {
+        filePath = safeResolve(circuitsDir, pathname.slice("/circuits".length));
       } else {
-        filePath = safeResolve(webDir, url);
+        filePath = safeResolve(webDir, pathname);
       }
       res.setHeader("Access-Control-Allow-Origin", "*");
       if (filePath === null) {
@@ -832,7 +837,9 @@ async function main(argv) {
     });
 
     const loaded = cdp.once("Page.loadEventFired", 10_000);
-    await cdp.send("Page.navigate", { url: `${staticBaseUrl}/` });
+    await cdp.send("Page.navigate", {
+      url: `${staticBaseUrl}/?mode=standalone`,
+    });
     await loaded;
 
     let flowOk = false;

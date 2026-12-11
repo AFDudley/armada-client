@@ -42,11 +42,14 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -57,6 +60,7 @@ function parseArgs(argv) {
   let circuitsDir = null;
   let bin = null;
   let webDir = null;
+  let port = 8080;
   let help = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--manifest" && argv[i + 1] !== undefined) {
@@ -69,11 +73,13 @@ function parseArgs(argv) {
       bin = argv[++i];
     } else if (argv[i] === "--web-dir" && argv[i + 1] !== undefined) {
       webDir = argv[++i];
+    } else if (argv[i] === "--port" && argv[i + 1] !== undefined) {
+      port = Number.parseInt(argv[++i], 10);
     } else if (argv[i] === "--help" || argv[i] === "-h") {
       help = true;
     }
   }
-  return { manifest, rpc, circuitsDir, bin, webDir, help };
+  return { manifest, rpc, circuitsDir, bin, webDir, port, help };
 }
 
 const HELP_TEXT = `Usage:
@@ -513,6 +519,38 @@ async function main(argv) {
   );
 
   const workDir = mkdtempSync(join(tmpdir(), "run-demo-daemons-"));
+  let staticWebDir = resolved.webDir;
+  if (args.webDir === null) {
+    const stagedWeb = join(workDir, "web");
+    mkdirSync(stagedWeb, { recursive: true });
+    const copyTree = (src, dest) => {
+      if (statSync(src).isDirectory()) {
+        mkdirSync(dest, { recursive: true });
+        for (const e of readdirSync(src)) copyTree(join(src, e), join(dest, e));
+      } else {
+        mkdirSync(dirname(dest), { recursive: true });
+        copyFileSync(src, dest);
+      }
+    };
+    copyFileSync(
+      join(resolved.webDir, "index.html"),
+      join(stagedWeb, "index.html"),
+    );
+    copyTree(
+      join(resolved.webDir, "src/styles.css"),
+      join(stagedWeb, "src/styles.css"),
+    );
+    copyTree(join(resolved.webDir, "dist"), join(stagedWeb, "dist"));
+    if (existsSync(join(resolved.webDir, "public"))) {
+      copyTree(join(resolved.webDir, "public"), join(stagedWeb, "public"));
+    }
+    const wasmSrc = join(cwd, "packages/wasm-core/dist/armada_wasm.wasm");
+    if (existsSync(wasmSrc)) {
+      mkdirSync(join(stagedWeb, "wasm"), { recursive: true });
+      copyFileSync(wasmSrc, join(stagedWeb, "wasm/armada_wasm.wasm"));
+    }
+    staticWebDir = stagedWeb;
+  }
 
   process.stderr.write("run-demo.mjs: spawning Hub Custodian FROST daemon\n");
   hubDaemon = await spawnDaemon(
@@ -555,11 +593,11 @@ async function main(argv) {
     resolved.binPath,
     [
       "--listen",
-      "127.0.0.1:8080",
+      `127.0.0.1:${args.port}`,
       "--db",
       join(workDir, "alice.sqlite3"),
       "--static-dir",
-      resolved.webDir,
+      staticWebDir,
       "--evm-rpc-url",
       rpcUrl,
       "--hub-custodian",
@@ -592,39 +630,57 @@ async function main(argv) {
     "alice",
   );
 
-  // A real Aave v3 USDC borrow (testAccounts[2]) so `waUSDC` yield accrues
-  // continuously, in real wall-clock time, for the length of the demo.
-  process.stderr.write(
-    "run-demo.mjs: opening a real Aave v3 USDC borrow (testAccounts[2])\n",
-  );
-  const aaveLiveBorrower = await import(
-    join(cwd, "scripts/lib/aave-live-borrower.mjs")
+  // Ensure a real Aave v3 USDC borrow (testAccounts[2]) is active so `waUSDC`
+  // yield accrues continuously in real wall-clock time (idempotent on re-attach).
+  const aavePoolRead = new ethers.Contract(
+    aavePoolAddr,
+    [
+      "function getUserAccountData(address user) view returns (uint256 totalCollateralBase, uint256 totalDebtBase, uint256 availableBorrowsBase, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
+    ],
+    provider,
   );
   const borrowerKey = readAccountKey(manifestDir, manifest.testAccounts[2]);
   const borrowerWallet = new ethers.Wallet(borrowerKey, provider);
-  await aaveLiveBorrower.openAaveUsdcBorrow({
-    wallet: borrowerWallet,
-    poolAddress: aavePoolAddr,
-    usdcAddress: usdcAddr,
-    collateralAmount: 400_000_000n,
-    borrowAmount: 280_000_000n,
-  });
+  const acctData = await aavePoolRead.getUserAccountData(
+    borrowerWallet.address,
+  );
+  if (acctData.totalDebtBase === 0n) {
+    process.stderr.write(
+      "run-demo.mjs: opening a real Aave v3 USDC borrow (testAccounts[2])\n",
+    );
+    const aaveLiveBorrower = await import(
+      join(cwd, "scripts/lib/aave-live-borrower.mjs")
+    );
+    await aaveLiveBorrower.openAaveUsdcBorrow({
+      wallet: borrowerWallet,
+      poolAddress: aavePoolAddr,
+      usdcAddress: usdcAddr,
+      collateralAmount: 400_000_000n,
+      borrowAmount: 280_000_000n,
+    });
+  } else {
+    process.stderr.write(
+      `run-demo.mjs: Aave v3 USDC borrow already active (totalDebtBase=${acctData.totalDebtBase})\n`,
+    );
+  }
 
   process.stdout.write(
     [
       "",
       "================================================================",
-      "  Armada Shielded Yield — Option 2 live demo is ready!",
+      "  Armada Shielded Yield — Option 2 live local demo is ready!",
+      "  (Local simulation: runs both user client & Hub Custodian here;",
+      "   in production these run on separate hosts / mobile + fleet.)",
       "================================================================",
       "",
-      `  Open:                 ${daemon.baseUrl}/`,
-      `  Hub Custodian daemon:  ${hubDaemon.baseUrl}`,
-      `  Chain RPC:             ${rpcUrl}`,
-      `  USDC:                  ${usdcAddr}`,
-      `  waUSDC:                ${waUsdcAddr}`,
-      `  PoolSol:               ${poolAddr}`,
-      `  AdjudicatorSol:        ${adjudicatorAddr}`,
-      `  HubCustodianSol:       ${hubCustodianAddr}`,
+      `  Open User Client UI:     ${daemon.baseUrl}/`,
+      `  Simulated Local Hub:     ${hubDaemon.baseUrl}`,
+      `  Chain RPC:               ${rpcUrl}`,
+      `  USDC:                    ${usdcAddr}`,
+      `  waUSDC:                  ${waUsdcAddr}`,
+      `  PoolSol:                 ${poolAddr}`,
+      `  AdjudicatorSol:          ${adjudicatorAddr}`,
+      `  HubCustodianSol:         ${hubCustodianAddr}`,
       "",
       "  Ctrl-C to stop both daemons" +
         (args.manifest === null ? " and tear down the fixturenet." : "."),

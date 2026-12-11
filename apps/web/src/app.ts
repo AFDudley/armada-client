@@ -2620,14 +2620,23 @@ function main(): void {
     "change",
     () => app.setMode("standalone"),
   );
-  app.setMode("daemon");
+  const initialMode =
+    typeof globalThis.location !== "undefined" &&
+    new URLSearchParams(globalThis.location.search).get("mode") === "standalone"
+      ? "standalone"
+      : "daemon";
+  if (initialMode === "standalone") {
+    requireElement<HTMLInputElement>("mode-standalone").checked = true;
+  }
+  app.setMode(initialMode);
   app.applyPersistedTheme();
   const globalWithArmadaApp = globalThis as { __armadaApp?: App };
   globalWithArmadaApp.__armadaApp = app;
   // W10-B zero-cheese auto-config: a human running the one-command demo
-  // never clicks Connect — only a real `http(s)` page load (never a
-  // `file:` static open) auto-connects.
+  // never clicks Connect — only a real `http(s)` daemon page load (never a
+  // `file:` static open or `?mode=standalone` zero-daemon host) auto-connects.
   if (
+    initialMode === "daemon" &&
     typeof globalThis.location !== "undefined" &&
     /^https?:/.test(globalThis.location.protocol)
   ) {
