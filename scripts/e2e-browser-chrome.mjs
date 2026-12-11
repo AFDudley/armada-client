@@ -427,8 +427,12 @@ async function waitForMode(cdp, predicate, timeoutMs = 8000) {
     }
     await new Promise((r) => setTimeout(r, 100));
   }
+  const logText = await evalJson(
+    cdp,
+    "document.getElementById('log')?.textContent ?? ''",
+  ).catch(() => "");
   throw new Error(
-    `timed out waiting for #mode-display to match; last value: ${lastText}`,
+    `timed out waiting for #mode-display to match; last value: ${lastText}; #log: ${logText}`,
   );
 }
 
@@ -915,12 +919,31 @@ async function runLivePosFlow(
   }
 
   const blockBeforeChallenge = await provider.getBlockNumber();
-  const challengeTx = await adjudicator.challenge(
-    fixedPart,
-    [],
-    turn1Signed,
-    signChannelState(ethers, aliceWallet, channelIdHex, turn1Vp),
+  const abiCoder = ethers.AbiCoder.defaultAbiCoder();
+  const SINGLE_ASSET_EXIT_ARRAY_TYPE =
+    "tuple(address asset, tuple(uint8 assetType, bytes metadata) assetMetadata, tuple(bytes32 destination, uint256 amount, uint8 allocationType, bytes metadata)[] allocations)[]";
+  const turn1StateHash = ethers.keccak256(
+    abiCoder.encode(
+      ["bytes32", "bytes", SINGLE_ASSET_EXIT_ARRAY_TYPE, "uint48", "bool"],
+      [
+        channelIdHex,
+        turn1Vp.appData,
+        turn1Vp.outcome,
+        turn1Vp.turnNum,
+        turn1Vp.isFinal,
+      ],
+    ),
   );
+  const challengeDigest = ethers.keccak256(
+    abiCoder.encode(["bytes32", "string"], [turn1StateHash, "forceMove"]),
+  );
+  const chalSigRaw = aliceWallet.signingKey.sign(challengeDigest);
+  const challengeTx = await adjudicator.challenge(fixedPart, [], turn1Signed, {
+    v: chalSigRaw.v,
+    r: chalSigRaw.r,
+    s: chalSigRaw.s,
+    raw: "0x",
+  });
   const challengeReceipt = await challengeTx.wait();
   if (!challengeReceipt || challengeReceipt.status !== 1) {
     throw new Error(`adversary challenge() failed: ${challengeTx.hash}`);

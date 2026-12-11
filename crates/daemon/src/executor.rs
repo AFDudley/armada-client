@@ -516,12 +516,22 @@ impl LiveEvmExecutor {
         Ok(PreparedTx { to, value: U256::ZERO, data, gas_limit, effect_kind: kind.to_string() })
     }
 
-    /// A real, read-only `eth_call` against `prepared`'s own `to`/`data`
-    /// BEFORE ever broadcasting it — never blindly burns real gas on a
-    /// transaction that would revert. Surfaces the exact revert selector
-    /// when the node's error message carries one (`extract_revert_selector`).
+    /// A real, read-only `eth_call` with `"from": self.signer.address` against
+    /// `prepared`'s own `to`/`data` BEFORE ever broadcasting it — never blindly
+    /// burns real gas on a transaction that would revert, and never calls as
+    /// `0x0` (which breaks `msg.sender`-sensitive calls like `ERC20.approve`
+    /// and `PoolSol.shield`). Surfaces the exact revert selector when the node's
+    /// error message carries one (`extract_revert_selector`).
     pub fn preflight_check(&self, prepared: &PreparedTx) -> Result<(), ExecutorError> {
-        self.rpc.eth_call(prepared.to, &prepared.data).map_err(|e| {
+        let params = json!([
+            {
+                "from": self.signer.address.to_string(),
+                "to": prepared.to.to_string(),
+                "data": format!("0x{}", hex::encode(&prepared.data)),
+            },
+            "latest"
+        ]);
+        raw_rpc_call(&self.rpc_host, self.rpc_port, "eth_call", params).map_err(|e| {
             let message = e.to_string();
             match extract_revert_selector(&message) {
                 Some(selector) => ExecutorError(format!(
@@ -539,13 +549,20 @@ impl LiveEvmExecutor {
         Ok(())
     }
 
-    /// A real `eth_call` against `(to, data)` purely to surface a human
-    /// -readable revert reason after a real broadcast already mined with
-    /// `status == 0x0` — `Ok(_)` here (the call itself no longer reverts
-    /// against the now-advanced chain state) reports `None`, never a
-    /// guessed reason.
+    /// A real `eth_call` (with `"from": self.signer.address`) against
+    /// `(to, data)` purely to surface a human-readable revert reason after a
+    /// real broadcast already mined with `status == 0x0` — `Ok(_)` here
+    /// reports `None`, never a guessed reason.
     fn revert_message_for(&self, to: Address, data: &[u8]) -> Option<String> {
-        match self.rpc.eth_call(to, data) {
+        let params = json!([
+            {
+                "from": self.signer.address.to_string(),
+                "to": to.to_string(),
+                "data": format!("0x{}", hex::encode(data)),
+            },
+            "latest"
+        ]);
+        match raw_rpc_call(&self.rpc_host, self.rpc_port, "eth_call", params) {
             Ok(_) => None,
             Err(e) => Some(e.to_string()),
         }
@@ -692,26 +709,32 @@ impl LiveEvmExecutor {
             return self.execute_single_step(event, effect, next_mode, pool_target, shield_data, "SubmitShield");
         }
 
-        let shield_gas = self.estimate_gas_buffered(pool_target, &shield_data, "SubmitShield")?;
         let approve_data = encode_erc20_approve(self.contracts.pool, total_gross);
-        let approve_gas = self.estimate_gas_buffered(self.contracts.usdc, &approve_data, "Erc20Approve")?;
-        let plan = MultiStepPlan::approve_then(
-            self.contracts.usdc,
-            self.contracts.pool,
-            total_gross,
-            approve_gas,
-            PlanStep { to: pool_target, data: shield_data, gas_limit: shield_gas, step_kind: "SubmitShield".to_string() },
-        );
-        let receipts = self.execute_plan(&plan)?;
-        let last = receipts
-            .last()
-            .cloned()
-            .ok_or_else(|| ExecutorError("execute_plan returned no receipts for the shield plan".to_string()))?;
-        if !last.status {
-            return Ok(ActionCommitOutcome::Reverted { receipt: last, revert_message: None });
+        let approve_prepared = self.prepared_tx_from(self.contracts.usdc, approve_data, "Erc20Approve")?;
+        let approve_receipt = self.submit_and_wait(&approve_prepared)?;
+        self.put_receipt(&approve_receipt)?;
+        if !approve_receipt.status {
+            let revert_message = self.revert_message_for(approve_prepared.to, &approve_prepared.data);
+            return Ok(ActionCommitOutcome::Reverted { receipt: approve_receipt, revert_message });
         }
+
+        // Only estimate gas and submit `shield()` AFTER `approve()` has mined
+        // so `eth_estimateGas` observes the newly-granted ERC-20 allowance.
+        let shield_prepared = self.prepared_tx_from(pool_target, shield_data, "SubmitShield")?;
+        let shield_receipt = self.submit_and_wait(&shield_prepared)?;
+        self.put_receipt(&shield_receipt)?;
+        if !shield_receipt.status {
+            let revert_message = self.revert_message_for(shield_prepared.to, &shield_prepared.data);
+            return Ok(ActionCommitOutcome::Reverted { receipt: shield_receipt, revert_message });
+        }
+
         self.persist_history(event, effect, next_mode)?;
-        Ok(ActionCommitOutcome::Committed { mode: *next_mode, effect: *effect, receipt: Some(last.clone()), receipts })
+        Ok(ActionCommitOutcome::Committed {
+            mode: *next_mode,
+            effect: *effect,
+            receipt: Some(shield_receipt.clone()),
+            receipts: vec![approve_receipt, shield_receipt],
+        })
     }
 
     /// `SubmitConcludeShield`'s atomic two-step path when the caller also

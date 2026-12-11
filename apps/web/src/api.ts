@@ -466,9 +466,10 @@ async function postJson<T>(
     body: JSON.stringify(body),
   });
   if (!okStatuses.includes(response.status)) {
+    const errText = await response.text().catch(() => "");
     throw new DaemonApiError(
       response.status,
-      `POST ${baseUrl}${path} failed with status ${response.status}`,
+      `POST ${baseUrl}${path} failed with status ${response.status}${errText ? `: ${errText}` : ""}`,
     );
   }
   return (await response.json()) as T;

@@ -422,12 +422,12 @@ export interface SpendableNote {
   readonly position: number;
 }
 
-/** 32-byte field-element randomness, hex (no `0x`) — the SAME convention
- * `WitnessInput.random`/`ContractOwnedOutputRequest.random` share
- * throughout `@armada/sdk` and `armada-charter-lifecycle/scenarios.ts`'s
- * own `freshRandomHex`/`toBig` pair. */
+/** 16-byte (128-bit) note randomness, hex (no `0x`) — always strictly less
+ * than `BN254_FR_MODULUS` (`0x3064...`), matching `WitnessInput.random` /
+ * `ContractOwnedOutputRequest.random` and `armada-charter-lifecycle/
+ * scenarios.ts`'s `freshRandomHex` (`ethers.randomBytes(16)`). */
 function freshRandomHex(): string {
-  return hexlify(ethersRandomBytes(32)).slice(2);
+  return hexlify(ethersRandomBytes(16)).slice(2);
 }
 
 function hexToBigInt(hex: string): bigint {
@@ -540,11 +540,22 @@ export interface PoolMerkleTreeHandle {
   getLeaves(): readonly string[];
 }
 
+function ensureHexPrefix(hex: string): string {
+  return hex.startsWith("0x") ? hex : `0x${hex}`;
+}
+
 function wrapUtxoTree(tree: UTXOMerkletree): PoolMerkleTreeHandle {
   return {
-    root: () => tree.root(),
+    root: () => ensureHexPrefix(tree.root()),
     nextLeafIndex: () => tree.length,
-    merkleProof: (leafIndex: number) => tree.merkleProof(leafIndex),
+    merkleProof: (leafIndex: number) => {
+      const p = tree.merkleProof(leafIndex);
+      return {
+        ...p,
+        root: ensureHexPrefix(p.root),
+        elements: p.elements.map(ensureHexPrefix),
+      };
+    },
     getLeaves: () => tree.getLeaves(),
   };
 }
@@ -837,7 +848,7 @@ export async function buildLiveDepositTopUpTx(
     params.channelId,
     params.expectedHeld.toString(10),
   ) as `0x${string}`;
-  const preDepositRoot = BigInt(params.tree.root());
+  const preDepositRoot = hexToBigInt(params.tree.root());
   const depositMerkleProof = params.tree.merkleProof(params.note.position);
   const depositWitness = depositOutputWitness(wallet, {
     note: params.note,
@@ -846,7 +857,7 @@ export async function buildLiveDepositTopUpTx(
     chainId: params.chainId,
     merkleRoot: preDepositRoot,
     treeNumber: params.treeNumber,
-    merkleProofElements: depositMerkleProof.elements.map((e) => BigInt(e)),
+    merkleProofElements: depositMerkleProof.elements.map(hexToBigInt),
     adaptParams,
     depositRandomHex,
   });
@@ -867,8 +878,8 @@ export async function buildLiveDepositTopUpTx(
   const depositLeafIndex = params.tree.nextLeafIndex();
   const postDepositTree = new UTXOMerkletree();
   postDepositTree.insertMany(params.tree.getLeaves());
-  postDepositTree.insert(depositCommitment);
-  const postDepositRoot = BigInt(postDepositTree.root());
+  postDepositTree.insert(depositCommitment.replace(/^0x/, ""));
+  const postDepositRoot = hexToBigInt(postDepositTree.root());
 
   const oldCommitment = ownedCommitmentHex(
     params.adjudicatorAddress,
@@ -894,7 +905,7 @@ export async function buildLiveDepositTopUpTx(
         position: params.heldNote.position,
         merkleProofElements: postDepositTree
           .merkleProof(params.heldNote.position)
-          .elements.map((e) => BigInt(e)),
+          .elements.map(hexToBigInt),
       },
       {
         random: depositRandomHex,
@@ -902,7 +913,7 @@ export async function buildLiveDepositTopUpTx(
         position: depositLeafIndex,
         merkleProofElements: postDepositTree
           .merkleProof(depositLeafIndex)
-          .elements.map((e) => BigInt(e)),
+          .elements.map(hexToBigInt),
       },
     ],
     outputs: [
@@ -1031,12 +1042,21 @@ export interface ConcludeAndTransferFinalState {
   readonly settleRandomHex?: string;
 }
 
-const FIXED_PART_ABI_TYPE =
-  "tuple(address[] participants, uint64 channelNonce, address appDefinition, uint48 challengeDuration)";
-
-/** `AdjudicatorSol.getChannelId(FixedPart)` — `keccak256(abi.encode(fixedPart))`. */
+/** `AdjudicatorSol.getChannelIdOf(FixedPart)` — `keccak256(abi.encode(
+ * participants, channelNonce, appDefinition, challengeDuration))` (flat 4-arg
+ * ABI encoding, NOT a wrapped tuple — matches `AdjudicatorSol.sol:236`). */
 export function computeChannelId(fixedPart: AdjudicatorFixedPart): string {
-  return keccak256(abiCoder.encode([FIXED_PART_ABI_TYPE], [fixedPart]));
+  return keccak256(
+    abiCoder.encode(
+      ["address[]", "uint64", "address", "uint48"],
+      [
+        fixedPart.participants,
+        fixedPart.channelNonce,
+        fixedPart.appDefinition,
+        fixedPart.challengeDuration,
+      ],
+    ),
+  );
 }
 
 /** Computes Alice's exact SHIELD settlement `destination` npk for a given

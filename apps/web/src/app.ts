@@ -1096,6 +1096,7 @@ class App {
     }
     try {
       const version = status.core.version();
+      this.wasmCore = status.core;
       badge.dataset.state = "ready";
       badge.textContent = `ready: ${version}`;
     } catch (err) {
@@ -1208,7 +1209,10 @@ class App {
         0,
         toBlock,
       );
-      const position = tree.getLeaves().indexOf(plan.commitmentHex);
+      const targetLeaf = plan.commitmentHex.replace(/^0x/, "").toLowerCase();
+      const position = tree
+        .getLeaves()
+        .findIndex((l) => l.replace(/^0x/, "").toLowerCase() === targetLeaf);
       if (position < 0) {
         throw new Error(
           `shielded commitment ${plan.commitmentHex} not found in the scanned tree`,
