@@ -20,10 +20,16 @@
  * `buildPerAssetShieldTransferTx` mirrors `buildLiveConcludeAndTransferTxs`
  * (`./wallet-flow.ts` lines 1120-1240) byte-for-byte except for
  * `assetAddress`/`assetIndex` becoming parameters instead of being
- * hardcoded to `usdcAddress`/`0n` — same `1x1_owned` `proveOwnedTransaction`
- * pipeline, same `transferBindingOf(channelId, asset, currentHolding,
- * outcomeHash, stateHash)` adapt binding, same `AdjudicatorSol.transfer`
- * calldata shape. `ownedCommitmentHex`/`adjudicatorStateHash`/`toBytes32`/
+ * hardcoded to `usdcAddress`/`0n`, and except that it builds its
+ * `proveOwnedTransaction` `outputs` via `planPerAssetTransferOutputs`
+ * instead of a single hardcoded output — so it supports BOTH the `1x1_owned`
+ * shape (`buildLiveConcludeAndTransferTxs`'s own single-output case) AND a
+ * `1x2_owned` shape (Alice + Hub split, or Alice + an `AdjudicatorSol`-owned
+ * remainder sweep note), mirroring `AdjudicatorSol.sol:656-693`'s
+ * `TransferFoldState` fold over `outcome[assetIndex].allocations` exactly.
+ * Same `transferBindingOf(channelId, asset, currentHolding, outcomeHash,
+ * stateHash)` adapt binding, same `AdjudicatorSol.transfer` calldata shape
+ * either way. `ownedCommitmentHex`/`adjudicatorStateHash`/`toBytes32`/
  * `hexToBigInt`/`abiCoder`/`SINGLE_ASSET_EXIT_ARRAY_TYPE` are re-derived
  * here (not imported) because `wallet-flow.ts` does not export them.
  *
@@ -34,6 +40,7 @@ import {
   proveOwnedTransaction,
   ownedNpk,
   type BuildOwnedWitnessParams,
+  type ContractOwnedOutputRequest,
 } from "@armada/sdk/internal";
 import {
   TransactNote,
@@ -321,6 +328,19 @@ function toBytes32(n: bigint): string {
   return toBeHex(n, 32);
 }
 
+/** Re-derived from `./wallet-flow.ts::hexToBigInt` (not exported there). */
+function hexToBigInt(hex: string): bigint {
+  return BigInt(`0x${hex.replace(/^0x/, "")}`);
+}
+
+/** Normalizes any owner identifier — a 20-byte EOA/contract address OR an
+ * already-bytes32 field element such as a wallet's `masterPublicKey` — into
+ * the bytes32-wide field `ownedNpk`/`ContractOwnedOutputRequest.owner` both
+ * expect. Idempotent on an input that is already bytes32-wide. */
+function normalizeOwnerField(ownerAddressOrBytes32: string): `0x${string}` {
+  return toBytes32(BigInt(ownerAddressOrBytes32)) as `0x${string}`;
+}
+
 /** `PoolSol`'s own `hashPreimage`/`TransactNote.getHash` 3-ary Poseidon commitment formula — re-derived from `./wallet-flow.ts::ownedCommitmentHex` (not exported there). */
 function ownedCommitmentHex(
   owner: string,
@@ -328,11 +348,163 @@ function ownedCommitmentHex(
   tokenHash: string,
   value: bigint,
 ): string {
-  const npk = ownedNpk(
-    owner as `0x${string}`,
-    BigInt(`0x${randomHex.replace(/^0x/, "")}`),
-  );
+  const npk = ownedNpk(owner as `0x${string}`, hexToBigInt(randomHex));
   return toBytes32(TransactNote.getHash(npk, tokenHash, value));
+}
+
+/** `ownedNpk(owner, random)` wrapped as a pure bytes32-hex function of two
+ * hex strings — the SAME `AdjudicatorSol.sol`/`TransactOwned.circom`
+ * `npk = Poseidon(uint256(owner), random)` formula `./wallet-flow.ts::
+ * computeSettleNpk` already uses for Alice's own settlement npk, but
+ * generalized to ANY owner (Alice's `masterPublicKey`, the Hub's address,
+ * or `AdjudicatorSol`'s own address for a swept remainder note) so a
+ * caller (including `./app.ts`) never re-derives this formula by hand. */
+export function computeOwnedNoteNpk(
+  ownerAddressOrBytes32: string,
+  randomHex: string,
+): string {
+  const owner = normalizeOwnerField(ownerAddressOrBytes32);
+  return toBytes32(ownedNpk(owner, hexToBigInt(randomHex)));
+}
+
+/** `AdjudicatorSol.sol`'s ForceMove `AllocationType.GUARANTEE` ordinal
+ * (`2` — matches `crates/daemon/src/nitro_peer.rs::ForceMoveAllocationType`;
+ * distinct from this repo's OWN `AllocationType.SHIELD = 3` extension). A
+ * GUARANTEE allocation affords nothing in a `transfer()` fold — it is
+ * resolved by a DIFFERENT code path on-chain (`reclaim`), never by this
+ * per-asset SHIELD settlement. */
+const FORCE_MOVE_ALLOCATION_TYPE_GUARANTEE = 2;
+
+export interface PlanPerAssetTransferOutputsOpts {
+  /** Alice's own output-note owner field (e.g. `toBytes32(masterPublicKey)`) — required: `exit.allocations[0]` (Alice's) must afford something whenever this plan runs. */
+  readonly userOwnerField: string;
+  readonly userRandomHex: string;
+  /** The Hub's output-note owner field (e.g. its raw EOA address) — required ONLY if `exit.allocations[1]` (the Hub's) affords something. */
+  readonly hubOwnerField?: string;
+  readonly hubRandomHex?: string;
+  readonly adjudicatorAddress: string;
+  /** Required ONLY if the fold leaves a nonzero remainder (`held` exceeds every allocation's total afford). */
+  readonly remainderRandomHex?: string;
+}
+
+export type PerAssetTransferShape = "1x1_owned" | "1x2_owned";
+
+export interface PlanPerAssetTransferOutputsResult {
+  readonly outputs: readonly ContractOwnedOutputRequest[];
+  readonly userPayout: bigint;
+  readonly hubPayout: bigint;
+  readonly remainder: bigint;
+  readonly remainderRandom: bigint;
+  readonly shape: PerAssetTransferShape;
+}
+
+/**
+ * Mirrors `AdjudicatorSol.sol:656-693`'s `TransferFoldState` fold over
+ * `exit.allocations` EXACTLY: `afford = (allocationType == GUARANTEE) ? 0 :
+ * min(amount, surplus)`; a nonzero `afford` consumes an `outIdx` slot (so a
+ * zero-afford allocation, e.g. the Hub's when it is owed nothing, needs no
+ * `destination` check and no output); whatever `surplus` is left after the
+ * fold is the `remainder`, swept to an `AdjudicatorSol`-owned note
+ * (`ownedNpk(adjudicatorAddress, remainderRandom)`) when nonzero.
+ * `exit.allocations[0]` is always Alice's (`userOwnerField`/`userRandomHex`);
+ * `exit.allocations[1]`, if present, is always the Hub's (`hubOwnerField`/
+ * `hubRandomHex`) — this module's own `buildDualAssetOutcome` never emits
+ * any other order or a third allocation.
+ *
+ * Fails closed (`Option2SwapError`) if: a nonzero-afford allocation has no
+ * owner/random supplied for it; a nonzero-afford allocation's `destination`
+ * does not match the computed `ownedNpk`; a nonzero remainder has no
+ * `remainderRandomHex`; or the total output count is `0` or `> 2` (the
+ * on-chain fold can in principle emit a 3rd output — Alice + Hub + a
+ * remainder sweep all nonzero at once — but Option 2's own channel
+ * invariants never produce that case, so this planner does not support it).
+ */
+export function planPerAssetTransferOutputs(
+  exit: AdjudicatorSingleAssetExit,
+  heldValue: bigint,
+  opts: PlanPerAssetTransferOutputsOpts,
+): PlanPerAssetTransferOutputsResult {
+  if (exit.allocations.length > 2) {
+    throw new Option2SwapError(
+      `planPerAssetTransferOutputs: at most 2 allocations (user, hub) supported, got ${exit.allocations.length}`,
+    );
+  }
+
+  const outputs: ContractOwnedOutputRequest[] = [];
+  let surplus = heldValue;
+  let userPayout = 0n;
+  let hubPayout = 0n;
+
+  for (let index = 0; index < exit.allocations.length; index += 1) {
+    const allocation = exit.allocations[index]!;
+    const afford =
+      allocation.allocationType === FORCE_MOVE_ALLOCATION_TYPE_GUARANTEE
+        ? 0n
+        : allocation.amount < surplus
+          ? allocation.amount
+          : surplus;
+    if (afford === 0n) {
+      continue;
+    }
+    const isUser = index === 0;
+    const ownerField = isUser ? opts.userOwnerField : opts.hubOwnerField;
+    const randomHex = isUser ? opts.userRandomHex : opts.hubRandomHex;
+    if (ownerField === undefined || randomHex === undefined) {
+      throw new Option2SwapError(
+        `planPerAssetTransferOutputs: allocation[${index}] (${isUser ? "user" : "hub"}) affords ${afford} but no owner/random was supplied for it`,
+      );
+    }
+    const expectedNpk = computeOwnedNoteNpk(ownerField, randomHex);
+    if (allocation.destination.toLowerCase() !== expectedNpk.toLowerCase()) {
+      throw new Option2SwapError(
+        `planPerAssetTransferOutputs: allocation[${index}].destination ${allocation.destination} does not match computed npk ${expectedNpk} for owner ${ownerField}`,
+      );
+    }
+    outputs.push({
+      kind: "contractOwned",
+      owner: normalizeOwnerField(ownerField),
+      random: hexToBigInt(randomHex),
+      value: afford,
+    });
+    if (isUser) {
+      userPayout = afford;
+    } else {
+      hubPayout = afford;
+    }
+    surplus -= afford;
+  }
+
+  const remainder = surplus;
+  let remainderRandom = 0n;
+  if (remainder !== 0n) {
+    if (opts.remainderRandomHex === undefined) {
+      throw new Option2SwapError(
+        `planPerAssetTransferOutputs: nonzero remainder ${remainder} requires remainderRandomHex`,
+      );
+    }
+    remainderRandom = hexToBigInt(opts.remainderRandomHex);
+    outputs.push({
+      kind: "contractOwned",
+      owner: normalizeOwnerField(opts.adjudicatorAddress),
+      random: remainderRandom,
+      value: remainder,
+    });
+  }
+
+  if (outputs.length === 0 || outputs.length > 2) {
+    throw new Option2SwapError(
+      `planPerAssetTransferOutputs: expected 1 or 2 outputs, computed ${outputs.length} (userPayout=${userPayout}, hubPayout=${hubPayout}, remainder=${remainder})`,
+    );
+  }
+
+  return {
+    outputs,
+    userPayout,
+    hubPayout,
+    remainder,
+    remainderRandom,
+    shape: outputs.length === 1 ? "1x1_owned" : "1x2_owned",
+  };
 }
 
 /** `AdjudicatorSol.stateHashOf`: `keccak256(abi.encode(channelId, appData, outcome, turnNum, isFinal))` — re-derived from `./wallet-flow.ts::adjudicatorStateHash` (not exported there). */
@@ -367,6 +539,11 @@ export interface PerAssetShieldTransferParams {
   readonly merkleProofElements: readonly bigint[];
   readonly treeNumber: number;
   readonly settleRandomHex: string;
+  /** The Hub's output-note owner field (e.g. its raw peer address) — required ONLY when `outcome[assetIndex].allocations[1]` (the Hub's) affords something nonzero. */
+  readonly hubAddress?: string;
+  readonly hubSettleRandomHex?: string;
+  /** Required ONLY when the fold leaves a nonzero remainder (`heldNote.value` exceeds Alice's + the Hub's total afford). */
+  readonly remainderRandomHex?: string;
 }
 
 export interface PerAssetShieldTransferPlan {
@@ -376,20 +553,26 @@ export interface PerAssetShieldTransferPlan {
   readonly assetAddress: string;
   readonly settleCommitmentHex: string;
   readonly payoutAmount: bigint;
+  readonly hubPayoutAmount: bigint;
+  readonly remainderAmount: bigint;
+  readonly shapeUsed: PerAssetTransferShape;
 }
 
 /**
  * `ArmadaNitroAdjudicator.conclude` calldata, plus a real Groth16-proved
  * `AdjudicatorSol.transfer(assetIndex, channelId, outcomeBytes, stateHash,
  * indices, remainderRandom, transactions)` settling ONE `assetIndex`'s
- * channel-held note into a new shielded note owned by `wallet`'s own
- * `masterPublicKey` — the exact same `1x1_owned` `proveOwnedTransaction`
- * pipeline as `./wallet-flow.ts::buildLiveConcludeAndTransferTxs`, with
- * `assetAddress`/`assetIndex` as parameters instead of hardcoded to USDC/
- * `0n`. Passes `indices: []` because `AdjudicatorSol.transfer` requires an
- * empty `indices` array and pays out all non-zero allocations of
- * `outcome[assetIndex]` (in Option 2 direct `waUSDC` exit, Alice holds the
- * sole non-zero `waUSDC` allocation and `remainder == 0`).
+ * channel-held note via `planPerAssetTransferOutputs` — EITHER the
+ * `1x1_owned` shape (Alice holds the sole nonzero allocation, `remainder ==
+ * 0`, matching `./wallet-flow.ts::buildLiveConcludeAndTransferTxs` exactly)
+ * OR a `1x2_owned` shape (Alice + the Hub both afford something, e.g. a
+ * `waUSDC` exit above a 1.0 exchange rate; or Alice + a nonzero remainder
+ * swept to an `AdjudicatorSol`-owned note, e.g. an in-channel `waUSDC ->
+ * USDC` exit where the Hub keeps whatever USDC is left in the channel).
+ * `assetAddress`/`assetIndex` are parameters instead of hardcoded to USDC/
+ * `0n`. Passes `indices: []` (required empty by `AdjudicatorSol.transfer`)
+ * and `remainderRandom` (`0n` unless the plan computed a nonzero
+ * remainder).
  */
 export async function buildPerAssetShieldTransferTx(
   wallet: BrowserWallet,
@@ -403,6 +586,12 @@ export async function buildPerAssetShieldTransferTx(
   ]);
 
   const outcome = params.finalSignedState.variablePart.outcome;
+  const assetExit = outcome[params.assetIndex];
+  if (assetExit === undefined) {
+    throw new Option2SwapError(
+      `buildPerAssetShieldTransferTx: outcome has no exit at assetIndex=${params.assetIndex}`,
+    );
+  }
   const outcomeBytes = abiCoder.encode(
     [SINGLE_ASSET_EXIT_ARRAY_TYPE],
     [outcome],
@@ -433,6 +622,14 @@ export async function buildPerAssetShieldTransferTx(
   ) as `0x${string}`;
 
   const ownerField = toBytes32(wallet.keyset.masterPublicKey) as `0x${string}`;
+  const plan = planPerAssetTransferOutputs(assetExit, params.heldNote.value, {
+    userOwnerField: ownerField,
+    userRandomHex: params.settleRandomHex,
+    hubOwnerField: params.hubAddress,
+    hubRandomHex: params.hubSettleRandomHex,
+    adjudicatorAddress: params.adjudicatorAddress,
+    remainderRandomHex: params.remainderRandomHex,
+  });
   const witness: BuildOwnedWitnessParams = {
     inputs: [
       {
@@ -442,14 +639,7 @@ export async function buildPerAssetShieldTransferTx(
         merkleProofElements: params.merkleProofElements.map((e) => BigInt(e)),
       },
     ],
-    outputs: [
-      {
-        kind: "contractOwned",
-        owner: ownerField,
-        random: BigInt(`0x${params.settleRandomHex.replace(/^0x/, "")}`),
-        value: params.heldNote.value,
-      },
-    ],
+    outputs: plan.outputs,
     tokenAddress: params.assetAddress as `0x${string}`,
     sender: wallet.senderContext,
     summary: {
@@ -491,7 +681,7 @@ export async function buildPerAssetShieldTransferTx(
     outcomeBytes,
     stateHashHex,
     [],
-    0n,
+    plan.remainderRandom,
     transactions,
   ]);
 
@@ -499,7 +689,7 @@ export async function buildPerAssetShieldTransferTx(
     ownerField,
     params.settleRandomHex,
     tokenHash,
-    params.heldNote.value,
+    plan.userPayout,
   );
 
   return {
@@ -508,6 +698,9 @@ export async function buildPerAssetShieldTransferTx(
     assetIndex: params.assetIndex,
     assetAddress: params.assetAddress,
     settleCommitmentHex,
-    payoutAmount: params.heldNote.value,
+    payoutAmount: plan.userPayout,
+    hubPayoutAmount: plan.hubPayout,
+    remainderAmount: plan.remainder,
+    shapeUsed: plan.shape,
   };
 }
