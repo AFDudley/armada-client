@@ -1,37 +1,26 @@
 #!/usr/bin/env node
 /**
- * W10-B: one-command interactive live PoS Option 2 demo launcher.
+ * One-command interactive live Proof-of-Stake shielded-yield demo launcher.
  *
- * Boots (or attaches to) a real armada-nitro PoS fixturenet, builds the
- * real `armada-daemon` + `apps/web` static assets, funds `HubCustodianSol`
- * with initial real USDC liquidity, spawns a real Hub Custodian 2-of-3
- * FROST daemon + Alice's real EOA daemon (`--hub-peer-url`-wired, so the
- * browser auto-configures itself — see `apps/web/src/app.ts::connect`),
- * opens a real Aave v3 USDC borrow so `waUSDC` yield accrues continuously
- * in real wall-clock time, and prints a banner with the clickable
- * `http://127.0.0.1:8080` demo URL — zero fake DOM injection, zero
- * harness shortcuts: every subsequent action is a human clicking through
- * the real browser UI (`apps/web/index.html`).
+ * Boots (or attaches to) a real armada-nitro Proof-of-Stake fixturenet, builds
+ * the real `armada-daemon` + `apps/web` static assets, funds `HubCustodianSol`
+ * with initial real USDC liquidity, spawns a real Hub Custodian 2-of-3 FROST
+ * daemon + Alice's real client daemon, opens a real Aave v3 USDC borrow so
+ * `waUSDC` yield accrues continuously in real wall-clock time, and prints the
+ * local `http://127.0.0.1:8080/` URL.
  *
  * Two modes:
  *
  *   node scripts/run-demo.mjs
- *     Default: boots a fresh `opt2-demo` armada-nitro fixturenet via the
- *     real `laconic-so` stack-orchestrator (armada-nitro's own
- *     `docs/ENVIRONMENT.md` §8 worker protocol), from
- *     `$ARMADA_NITRO_DIR` (default
- *     `../armada-nitro/.worktrees/w3-nitro-charter-cutover-linear`,
- *     resolved relative to this repo's root), then extracts the
- *     reconciled `manifest.json` plus the environment's `env/`/
- *     `circuits/` directories (including the `1x2_owned` Groth16
- *     artifacts) from the deployment's `armada_env` state directory.
+ *     Default: boots a fresh `opt2-demo` armada-nitro fixturenet via
+ *     `stack/scripts/fixturenet-new` from `$ARMADA_NITRO_DIR` (or sibling
+ *     `../armada-nitro`), extracts the reconciled `manifest.json`, FROST
+ *     shares, and canonical Groth16 circuits (including `1x2_owned`), and
+ *     starts both daemons.
  *
  *   node scripts/run-demo.mjs --manifest <path> --rpc <url> \
  *       --circuits-dir <dir>
- *     Attaches to an already-running fixturenet instead — the SAME
- *     manifest shape `scripts/e2e-browser-chrome.mjs --manifest` reads
- *     (`docs/tasks/P1-05-armada-nitro-environment.md`'s manifest
- *     contract).
+ *     Attaches to an already-running fixturenet instead.
  *
  * `--bin <path> --web-dir <dir>` skips the build step and runs the
  * extracted/packed release at `<path>` instead of a fresh
@@ -41,6 +30,7 @@
  * itself) tear down the fixturenet deployment.
  */
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -50,8 +40,9 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
 function parseArgs(argv) {
@@ -84,14 +75,17 @@ function parseArgs(argv) {
 
 const HELP_TEXT = `Usage:
   node scripts/run-demo.mjs
-      Boot a fresh armada-nitro "opt2-demo" PoS fixturenet (default
-      $ARMADA_NITRO_DIR, or ../armada-nitro/.worktrees/w3-nitro-charter-cutover-linear).
+      Boot a fresh "opt2-demo" Proof-of-Stake fixturenet via armada-nitro's
+      stack/scripts/fixturenet-new (checks $ARMADA_NITRO_DIR, then sibling
+      ../armada-nitro), extract its manifest and circuit artifacts, start
+      both daemons + live Aave v3 borrower, and print http://127.0.0.1:8080/.
 
   node scripts/run-demo.mjs --manifest <path> --rpc <url> --circuits-dir <dir>
       Attach to an already-running fixturenet instead of booting one.
 
-  Optional: --bin <path> --web-dir <dir>  (skip the build step; use an
-  already-built/extracted armada-daemon release).
+  Optional:
+      --port <num>              Local UI daemon port (default: 8080)
+      --bin <path> --web-dir <dir>  Skip building; use an extracted release
 `;
 
 function run(cmd, args, opts = {}) {
@@ -121,159 +115,221 @@ function readAccountKey(manifestDir, account) {
   return raw.startsWith("0x") ? raw : `0x${raw}`;
 }
 
-/** Finds the one `manifest.json` under `dir` (the fixturenet reconciler's
- * own `armada_env` state directory layout — `docs/ENVIRONMENT.md` §4/§5 in
- * armada-nitro) — fails loud on zero or more than one match, never a
- * best-effort guess. */
-function findManifestJson(dir) {
-  const matches = [];
-  const walk = (d) => {
-    for (const entry of readdirSync(d, { withFileTypes: true })) {
-      const full = join(d, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile() && entry.name === "manifest.json") {
-        matches.push(full);
-      }
-    }
-  };
-  walk(dir);
-  if (matches.length === 0) {
-    throw new Error(`run-demo.mjs: no manifest.json found under ${dir}`);
-  }
-  if (matches.length > 1) {
-    throw new Error(
-      `run-demo.mjs: more than one manifest.json found under ${dir}: ${matches.join(", ")}`,
-    );
-  }
-  return matches[0];
-}
-
-/** Locates the environment's `circuits/` directory alongside the
- * reconciled manifest (armada-nitro's fixturenet env image bakes real
- * Groth16 artifacts for every shape, including `1x2_owned` — E9 in
- * `docs/ENVIRONMENT.md`). Fails loud, never falls back to a remote
- * `artifactsBaseUrl` download silently — a live demo needs the SAME
- * zkey/wasm files the daemon's real Rust prover reads from disk. */
-function findCircuitsDir(deploymentDir, manifestDir) {
-  const candidates = [
-    join(manifestDir, "circuits"),
-    join(deploymentDir, "circuits"),
-    join(deploymentDir, "armada_env", "circuits"),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(join(candidate, "1x2_owned"))) {
-      return candidate;
-    }
-  }
-  throw new Error(
-    `run-demo.mjs: no circuits/1x2_owned directory found near ${manifestDir} (checked: ${candidates.join(", ")})`,
-  );
-}
-
 /**
- * Boots a fresh "opt2-demo" armada-nitro fixturenet via the real
- * `laconic-so` stack-orchestrator — armada-nitro's own documented worker
- * protocol (`docs/ENVIRONMENT.md` §8): build the stack's containers,
- * create + start a deployment, then run the `armada-env-reconcile` job to
- * reach the target state and write `manifest.json` (+ `keys/*.key`,
- * + FROST `share-1`/`share-2`) into the deployment's own `armada_env`
- * state directory.
+ * Resolves the `armada-nitro` checkout used for default fixturenet boot:
+ * honors `$ARMADA_NITRO_DIR` explicitly, then checks standard sibling
+ * checkouts (`../armada-nitro`) and worktree layouts, preferring a checkout
+ * whose `armada_sol.py` includes `(1, 2)` (`1x2_owned`).
  */
-function bootFixturenet() {
-  const armadaNitroDir =
-    process.env.ARMADA_NITRO_DIR ??
+function resolveArmadaNitroDir(cwd) {
+  if (process.env.ARMADA_NITRO_DIR) {
+    const explicit = process.env.ARMADA_NITRO_DIR;
+    if (!existsSync(join(explicit, "stack/scripts/fixturenet-new"))) {
+      throw new Error(
+        `run-demo.mjs: $ARMADA_NITRO_DIR (${explicit}) has no stack/scripts/fixturenet-new`,
+      );
+    }
+    return explicit;
+  }
+  const candidates = [
+    join(cwd, "..", "armada-nitro"),
+    join(cwd, "..", "..", "..", "armada-nitro"),
     join(
-      process.cwd(),
+      cwd,
+      "..",
+      "..",
       "..",
       "armada-nitro",
       ".worktrees",
       "w3-nitro-charter-cutover-linear",
-    );
-  if (!existsSync(armadaNitroDir)) {
-    throw new Error(
-      `run-demo.mjs: armada-nitro checkout not found at ${armadaNitroDir} — set $ARMADA_NITRO_DIR to override`,
-    );
-  }
-  const laconicSo = process.env.LACONIC_SO ?? "laconic-so";
-  const stackDir = join(
-    armadaNitroDir,
-    "stack",
-    "stacks",
-    "armada-nitro-fixturenet",
+    ),
+    join(
+      cwd,
+      "..",
+      "armada-nitro",
+      ".worktrees",
+      "w3-nitro-charter-cutover-linear",
+    ),
+  ];
+  const valid = candidates.filter((d) =>
+    existsSync(join(d, "stack/scripts/fixturenet-new")),
   );
-  if (!existsSync(stackDir)) {
-    throw new Error(`run-demo.mjs: no stack definition at ${stackDir}`);
+  if (valid.length === 0) {
+    throw new Error(
+      `run-demo.mjs: no armada-nitro checkout found (checked: ${candidates.join(", ")}) — clone https://github.com/AFDudley/armada-nitro next to armada-client or set $ARMADA_NITRO_DIR`,
+    );
   }
+  const with1x2 = valid.find((d) => {
+    const p = join(d, "env/reconciler/modules/armada_sol.py");
+    return existsSync(p) && readFileSync(p, "utf8").includes("(1, 2)");
+  });
+  return with1x2 ?? valid[0];
+}
 
-  const workDir = mkdtempSync(join(tmpdir(), "run-demo-opt2-"));
-  const specFile = join(workDir, "opt2-demo-spec.yml");
-  const deploymentDir = join(workDir, "opt2-demo-deployment");
+/**
+ * Boots a fresh "opt2-demo" Proof-of-Stake fixturenet via `armada-nitro`'s
+ * real `stack/scripts/fixturenet-new`, discovers the live host Geth RPC port,
+ * extracts `/env` (`manifest.json`, `share-1..3`, `keys/*`) from the
+ * deployment's `armada_env` Docker volume, and extracts + normalizes the 6
+ * Groth16 circuit shapes (`1x1`, `1x2`, `2x1`, `1x1_owned`, `1x2_owned`,
+ * `2x1_owned`) from the `cerc/armada-nitro-env:<HEAD>` image.
+ */
+function bootFixturenet() {
+  const armadaNitroDir = resolveArmadaNitroDir(process.cwd());
+  const deployName = "opt2-demo";
+  const pathEnv = `${join(homedir(), "bin")}:${process.env.PATH ?? ""}`;
+  const env = { ...process.env, PATH: pathEnv };
 
   process.stderr.write(
-    `run-demo.mjs: booting opt2-demo fixturenet in ${deploymentDir}\n`,
+    `run-demo.mjs: booting ${deployName} PoS fixturenet from ${armadaNitroDir}\n`,
   );
-  run(laconicSo, ["--stack", stackDir, "build-containers"], {
+  run("bash", ["stack/scripts/fixturenet-new", deployName], {
     cwd: armadaNitroDir,
+    env,
+    stdio: ["ignore", "inherit", "inherit"],
   });
-  run(
-    laconicSo,
-    ["--stack", stackDir, "deploy", "init", "--output", specFile],
-    { cwd: armadaNitroDir },
-  );
-  run(
-    laconicSo,
-    [
-      "--stack",
-      stackDir,
-      "deploy",
-      "create",
-      "--spec-file",
-      specFile,
-      "--deployment-dir",
-      deploymentDir,
-    ],
-    {
-      cwd: armadaNitroDir,
-    },
-  );
-  run(laconicSo, ["deployment", "--dir", deploymentDir, "start"], {
-    cwd: armadaNitroDir,
-  });
-  run(
-    laconicSo,
-    ["deployment", "--dir", deploymentDir, "run-job", "armada-env-reconcile"],
-    { cwd: armadaNitroDir },
-  );
-  run(
-    laconicSo,
-    ["deployment", "--dir", deploymentDir, "run-job", "armada-frost-keygen"],
-    { cwd: armadaNitroDir },
-  );
 
-  const manifestPath = findManifestJson(deploymentDir);
-  const manifestDir = dirname(manifestPath);
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  const circuitsDir = findCircuitsDir(deploymentDir, manifestDir);
-  const rpcUrl = manifest.network?.hostRpcUrl ?? manifest.network?.rpcUrl;
-  if (!rpcUrl) {
+  const gethContainer = run("docker", ["ps", "--format", "{{.Names}}"], { env })
+    .stdout.split(/\r?\n/)
+    .map((s) => s.trim())
+    .find((name) => /geth-1$/.test(name));
+  if (!gethContainer) {
+    throw new Error("run-demo.mjs: no running fixturenet geth container found");
+  }
+  const portLine = run("docker", ["port", gethContainer, "8545/tcp"], { env })
+    .stdout.trim()
+    .split(/\r?\n/)[0];
+  const hostPort = portLine.split(":").pop();
+  if (!hostPort || !/^\d+$/.test(hostPort)) {
     throw new Error(
-      `run-demo.mjs: manifest at ${manifestPath} has no network.hostRpcUrl/rpcUrl`,
+      `run-demo.mjs: failed to resolve host Geth RPC port from '${portLine}'`,
     );
   }
+  const rpcUrl = `http://127.0.0.1:${hostPort}`;
+
+  const envVol = run("docker", ["volume", "ls", "--format", "{{.Name}}"], {
+    env,
+  })
+    .stdout.split(/\r?\n/)
+    .map((s) => s.trim())
+    .find((v) => v.endsWith("_armada_env"));
+  if (!envVol) {
+    throw new Error("run-demo.mjs: no *_armada_env Docker volume found");
+  }
+
+  const headSha = run("git", ["-C", armadaNitroDir, "rev-parse", "HEAD"], {
+    env,
+  }).stdout.trim();
+  const envImage = `cerc/armada-nitro-env:${headSha}`;
+
+  const workDir = mkdtempSync(join(tmpdir(), "run-demo-opt2-"));
+  const envDir = join(workDir, "env");
+  const rawCircuitsDir = join(workDir, "circuits-raw");
+  const circuitsDir = join(workDir, "circuits");
+  mkdirSync(envDir, { recursive: true });
+  mkdirSync(rawCircuitsDir, { recursive: true });
+  mkdirSync(circuitsDir, { recursive: true });
+
+  const uid = process.getuid ? process.getuid() : 0;
+  const gid = process.getgid ? process.getgid() : 0;
+
+  process.stderr.write(
+    `run-demo.mjs: extracting /env from ${envVol} and circuits from ${envImage}\n`,
+  );
+  run(
+    "docker",
+    [
+      "run",
+      "--rm",
+      "-v",
+      `${envVol}:/src_env:ro`,
+      "-v",
+      `${envDir}:/dst_env`,
+      "alpine",
+      "sh",
+      "-c",
+      `cp -a /src_env/. /dst_env/ && chmod -R a+rX /dst_env && chown -R ${uid}:${gid} /dst_env`,
+    ],
+    { env },
+  );
+
+  const shapes = ["1x1", "1x2", "2x1", "1x1_owned", "1x2_owned", "2x1_owned"];
+  run(
+    "docker",
+    [
+      "run",
+      "--rm",
+      "--entrypoint",
+      "sh",
+      "-v",
+      `${rawCircuitsDir}:/dst_circuits`,
+      envImage,
+      "-c",
+      `for s in ${shapes.join(" ")}; do if [ -d "/src/armada-circuits/build/$s" ]; then cp -a "/src/armada-circuits/build/$s" "/dst_circuits/$s"; elif [ -d "/src/armada-circuits/$s" ]; then cp -a "/src/armada-circuits/$s" "/dst_circuits/$s"; else echo "missing $s" >&2; exit 1; fi; done && chmod -R a+rX /dst_circuits && chown -R ${uid}:${gid} /dst_circuits`,
+    ],
+    { env },
+  );
+
+  const sha256File = (p) =>
+    createHash("sha256").update(readFileSync(p)).digest("hex");
+  const circuitManifest = {};
+  for (const s of shapes) {
+    const sdir = join(rawCircuitsDir, s);
+    const odir = join(circuitsDir, s);
+    mkdirSync(odir, { recursive: true });
+    const wasmSrc = [
+      join(sdir, `main_${s}.wasm`),
+      join(sdir, `main_${s}_js`, `main_${s}.wasm`),
+    ].find((p) => existsSync(p));
+    const zkeySrc = join(sdir, "final.zkey");
+    const vkeySrc = join(sdir, "vkey.json");
+    if (!wasmSrc || !existsSync(zkeySrc) || !existsSync(vkeySrc)) {
+      throw new Error(
+        `run-demo.mjs: missing circuit artifacts for ${s} in ${sdir}`,
+      );
+    }
+    const wasmDst = join(odir, `main_${s}.wasm`);
+    const zkeyDst = join(odir, "final.zkey");
+    const vkeyDst = join(odir, "vkey.json");
+    copyFileSync(wasmSrc, wasmDst);
+    copyFileSync(zkeySrc, zkeyDst);
+    copyFileSync(vkeySrc, vkeyDst);
+    circuitManifest[s] = {
+      wasm: sha256File(wasmDst),
+      zkey: sha256File(zkeyDst),
+      vkey: sha256File(vkeyDst),
+    };
+  }
+  writeFileSync(
+    join(circuitsDir, "manifest.json"),
+    JSON.stringify(circuitManifest, null, 2),
+  );
+
+  const manifestPath = join(envDir, "manifest.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(`run-demo.mjs: ${manifestPath} missing after extraction`);
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 
   return {
     manifestPath,
-    manifestDir,
+    manifestDir: envDir,
     manifest,
     rpcUrl,
     circuitsDir,
     teardown: () => {
-      process.stderr.write("run-demo.mjs: tearing down opt2-demo fixturenet\n");
-      spawnSync(laconicSo, ["deployment", "--dir", deploymentDir, "stop"], {
-        cwd: armadaNitroDir,
-        stdio: "ignore",
-      });
+      process.stderr.write(
+        `run-demo.mjs: tearing down ${deployName} fixturenet\n`,
+      );
+      spawnSync(
+        "bash",
+        ["stack/scripts/fixturenet-teardown", "--reap", deployName],
+        {
+          cwd: armadaNitroDir,
+          env,
+          stdio: "ignore",
+        },
+      );
       rmSync(workDir, { recursive: true, force: true });
     },
   };
@@ -424,8 +480,18 @@ async function main(argv) {
 
   let daemon = null;
   let hubDaemon = null;
+  let daemonWorkDir = null;
   let teardownFixturenet = () => {};
   let shuttingDown = false;
+
+  const cleanup = async () => {
+    if (daemon) await stopProcess(daemon.child);
+    if (hubDaemon) await stopProcess(hubDaemon.child);
+    teardownFixturenet();
+    if (daemonWorkDir) {
+      rmSync(daemonWorkDir, { recursive: true, force: true });
+    }
+  };
 
   const shutdown = async (signal) => {
     if (shuttingDown) return;
@@ -433,261 +499,268 @@ async function main(argv) {
     process.stderr.write(
       `\nrun-demo.mjs: received ${signal}, shutting down...\n`,
     );
-    if (daemon) await stopProcess(daemon.child);
-    if (hubDaemon) await stopProcess(hubDaemon.child);
-    teardownFixturenet();
+    await cleanup();
     process.exit(0);
   };
   process.once("SIGINT", () => void shutdown("SIGINT"));
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
-  const env =
-    args.manifest !== null ? attachFixturenet(args) : bootFixturenet();
-  teardownFixturenet = env.teardown;
-  const { manifest, manifestDir, rpcUrl, circuitsDir } = env;
+  try {
+    const env =
+      args.manifest !== null ? attachFixturenet(args) : bootFixturenet();
+    teardownFixturenet = env.teardown;
+    const { manifest, manifestDir, rpcUrl, circuitsDir } = env;
 
-  if (!manifest.charterHubCustodian?.hubCustodianSol) {
-    throw new Error(
-      "run-demo.mjs: manifest has no charterHubCustodian.hubCustodianSol",
-    );
-  }
-  if (!manifest.assets?.waUSDC || !manifest.aave?.pool) {
-    throw new Error(
-      "run-demo.mjs: manifest has no assets.waUSDC/aave.pool (required for Option 2)",
-    );
-  }
-  const share1 = join(manifestDir, "share-1");
-  const share2 = join(manifestDir, "share-2");
-  if (!existsSync(share1) || !existsSync(share2)) {
-    throw new Error(
-      `run-demo.mjs: no FROST share files next to manifest (${share1}, ${share2})`,
-    );
-  }
-
-  const resolved = resolveDaemon(cwd, args);
-
-  const ethers = await import("ethers");
-  const provider = new ethers.JsonRpcProvider(rpcUrl);
-  const chainId = Number((await provider.getNetwork()).chainId);
-  const operatorKey = readAccountKey(manifestDir, manifest.testAccounts[1]);
-  const operatorWallet = new ethers.Wallet(operatorKey, provider);
-
-  const usdcAddr = manifest.armada.usdc;
-  const poolAddr = manifest.armadaSol.pool;
-  const adjudicatorAddr = manifest.charterAdjudicatorSol.adjudicatorSol;
-  const hubCustodianAddr = manifest.charterHubCustodian.hubCustodianSol;
-  const consensusAppAddr = manifest.charterConsensusApp.consensusAppSol;
-  const waUsdcAddr = manifest.assets.waUSDC;
-  const aavePoolAddr = manifest.aave.pool;
-
-  // Initial operator USDC liquidity for HubCustodianSol (100 USDC) — every
-  // deeper real on-chain step (matching `waUSDC` liquidity, wrapping more
-  // if short, shielding it, the Hub's own `depositFromNote(waUSDC)`
-  // broadcast) happens live, in-browser, the moment a human clicks "Open
-  // HubCustodian Yield Channel" (`apps/web/src/app.ts::hubSelfFundWaUsdc`).
-  process.stderr.write("run-demo.mjs: funding HubCustodianSol with 100 USDC\n");
-  const erc20Iface = new ethers.Interface([
-    "function transfer(address to, uint256 amount) returns (bool)",
-  ]);
-  const fundTx = await operatorWallet.sendTransaction({
-    to: usdcAddr,
-    data: erc20Iface.encodeFunctionData("transfer", [
-      hubCustodianAddr,
-      100_000_000n,
-    ]),
-  });
-  const fundReceipt = await fundTx.wait();
-  if (!fundReceipt || fundReceipt.status !== 1) {
-    throw new Error(
-      "run-demo.mjs: operator -> HubCustodianSol USDC funding failed",
-    );
-  }
-
-  const headHex = await provider.send("eth_blockNumber", []);
-  const deployBlock = Math.max(0, Number.parseInt(headHex, 16) - 5);
-  const aliceWalletSignerKey = readAccountKey(
-    manifestDir,
-    manifest.testAccounts[0],
-  );
-  const checkpointSignerKey = readAccountKey(
-    manifestDir,
-    manifest.testAccounts[3],
-  );
-  const hubWalletSignerKey = readAccountKey(
-    manifestDir,
-    manifest.testAccounts[1],
-  );
-
-  const workDir = mkdtempSync(join(tmpdir(), "run-demo-daemons-"));
-  let staticWebDir = resolved.webDir;
-  if (args.webDir === null) {
-    const stagedWeb = join(workDir, "web");
-    mkdirSync(stagedWeb, { recursive: true });
-    const copyTree = (src, dest) => {
-      if (statSync(src).isDirectory()) {
-        mkdirSync(dest, { recursive: true });
-        for (const e of readdirSync(src)) copyTree(join(src, e), join(dest, e));
-      } else {
-        mkdirSync(dirname(dest), { recursive: true });
-        copyFileSync(src, dest);
-      }
-    };
-    copyFileSync(
-      join(resolved.webDir, "index.html"),
-      join(stagedWeb, "index.html"),
-    );
-    copyTree(
-      join(resolved.webDir, "src/styles.css"),
-      join(stagedWeb, "src/styles.css"),
-    );
-    copyTree(join(resolved.webDir, "dist"), join(stagedWeb, "dist"));
-    if (existsSync(join(resolved.webDir, "public"))) {
-      copyTree(join(resolved.webDir, "public"), join(stagedWeb, "public"));
+    if (!manifest.charterHubCustodian?.hubCustodianSol) {
+      throw new Error(
+        "run-demo.mjs: manifest has no charterHubCustodian.hubCustodianSol",
+      );
     }
-    const wasmSrc = join(cwd, "packages/wasm-core/dist/armada_wasm.wasm");
-    if (existsSync(wasmSrc)) {
-      mkdirSync(join(stagedWeb, "wasm"), { recursive: true });
-      copyFileSync(wasmSrc, join(stagedWeb, "wasm/armada_wasm.wasm"));
+    if (!manifest.assets?.waUSDC || !manifest.aave?.pool) {
+      throw new Error(
+        "run-demo.mjs: manifest has no assets.waUSDC/aave.pool (required for shielded yield demo)",
+      );
     }
-    staticWebDir = stagedWeb;
-  }
+    const share1 = join(manifestDir, "share-1");
+    const share2 = join(manifestDir, "share-2");
+    if (!existsSync(share1) || !existsSync(share2)) {
+      throw new Error(
+        `run-demo.mjs: no FROST share files next to manifest (${share1}, ${share2})`,
+      );
+    }
 
-  process.stderr.write("run-demo.mjs: spawning Hub Custodian FROST daemon\n");
-  hubDaemon = await spawnDaemon(
-    resolved.binPath,
-    [
-      "--listen",
-      "127.0.0.1:0",
-      "--db",
-      join(workDir, "hub-custodian.sqlite3"),
-      "--evm-rpc-url",
-      rpcUrl,
-      "--hub-custodian",
-      hubCustodianAddr,
-      "--wa-usdc",
-      waUsdcAddr,
-      "--usdc-address",
-      usdcAddr,
-      "--pool",
-      poolAddr,
-      "--adjudicator",
-      adjudicatorAddr,
-      "--chain-id",
-      String(chainId),
-      "--wallet-signer",
-      hubWalletSignerKey,
-      "--relayer-sender",
-      manifest.testAccounts[1].address,
-      "--frost-shares",
-      `${share1},${share2}`,
-      "--poll-interval-ms",
-      "0",
-    ],
-    "hub",
-  );
+    const resolved = resolveDaemon(cwd, args);
 
-  process.stderr.write(
-    "run-demo.mjs: spawning Alice's EOA daemon (human-usable demo UI)\n",
-  );
-  daemon = await spawnDaemon(
-    resolved.binPath,
-    [
-      "--listen",
-      `127.0.0.1:${args.port}`,
-      "--db",
-      join(workDir, "alice.sqlite3"),
-      "--static-dir",
-      staticWebDir,
-      "--evm-rpc-url",
-      rpcUrl,
-      "--hub-custodian",
-      hubCustodianAddr,
-      "--hub-peer-url",
-      hubDaemon.baseUrl,
-      "--relayer-sender",
-      manifest.testAccounts[0].address,
-      "--chain-id",
-      String(chainId),
-      "--usdc-address",
-      usdcAddr,
-      "--wa-usdc",
-      waUsdcAddr,
-      "--pool",
-      poolAddr,
-      "--adjudicator",
-      adjudicatorAddr,
-      "--consensus-app",
-      consensusAppAddr,
-      "--wallet-signer",
-      aliceWalletSignerKey,
-      "--checkpoint-signer",
-      checkpointSignerKey,
-      "--circuits-dir",
-      circuitsDir,
-      "--deploy-block",
-      String(deployBlock),
-    ],
-    "alice",
-  );
+    const ethers = await import("ethers");
+    const provider = new ethers.JsonRpcProvider(rpcUrl);
+    const chainId = Number((await provider.getNetwork()).chainId);
+    const operatorKey = readAccountKey(manifestDir, manifest.testAccounts[1]);
+    const operatorWallet = new ethers.Wallet(operatorKey, provider);
 
-  // Ensure a real Aave v3 USDC borrow (testAccounts[2]) is active so `waUSDC`
-  // yield accrues continuously in real wall-clock time (idempotent on re-attach).
-  const aavePoolRead = new ethers.Contract(
-    aavePoolAddr,
-    [
-      "function getUserAccountData(address user) view returns (uint256 totalCollateralBase, uint256 totalDebtBase, uint256 availableBorrowsBase, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
-    ],
-    provider,
-  );
-  const borrowerKey = readAccountKey(manifestDir, manifest.testAccounts[2]);
-  const borrowerWallet = new ethers.Wallet(borrowerKey, provider);
-  const acctData = await aavePoolRead.getUserAccountData(
-    borrowerWallet.address,
-  );
-  if (acctData.totalDebtBase === 0n) {
+    const usdcAddr = manifest.armada.usdc;
+    const poolAddr = manifest.armadaSol.pool;
+    const adjudicatorAddr = manifest.charterAdjudicatorSol.adjudicatorSol;
+    const hubCustodianAddr = manifest.charterHubCustodian.hubCustodianSol;
+    const consensusAppAddr = manifest.charterConsensusApp.consensusAppSol;
+    const waUsdcAddr = manifest.assets.waUSDC;
+    const aavePoolAddr = manifest.aave.pool;
+
+    // Initial operator USDC liquidity for HubCustodianSol (100 USDC) — every
+    // deeper real on-chain step (matching `waUSDC` liquidity, wrapping more
+    // if short, shielding it, the Hub's own `depositFromNote(waUSDC)`
+    // broadcast) happens live, in-browser, the moment a human clicks "Open
+    // HubCustodian Yield Channel" (`apps/web/src/app.ts::hubSelfFundWaUsdc`).
     process.stderr.write(
-      "run-demo.mjs: opening a real Aave v3 USDC borrow (testAccounts[2])\n",
+      "run-demo.mjs: funding HubCustodianSol with 100 USDC\n",
     );
-    const aaveLiveBorrower = await import(
-      join(cwd, "scripts/lib/aave-live-borrower.mjs")
-    );
-    await aaveLiveBorrower.openAaveUsdcBorrow({
-      wallet: borrowerWallet,
-      poolAddress: aavePoolAddr,
-      usdcAddress: usdcAddr,
-      collateralAmount: 400_000_000n,
-      borrowAmount: 280_000_000n,
+    const erc20Iface = new ethers.Interface([
+      "function transfer(address to, uint256 amount) returns (bool)",
+    ]);
+    const fundTx = await operatorWallet.sendTransaction({
+      to: usdcAddr,
+      data: erc20Iface.encodeFunctionData("transfer", [
+        hubCustodianAddr,
+        100_000_000n,
+      ]),
     });
-  } else {
-    process.stderr.write(
-      `run-demo.mjs: Aave v3 USDC borrow already active (totalDebtBase=${acctData.totalDebtBase})\n`,
-    );
-  }
+    const fundReceipt = await fundTx.wait();
+    if (!fundReceipt || fundReceipt.status !== 1) {
+      throw new Error(
+        "run-demo.mjs: operator -> HubCustodianSol USDC funding failed",
+      );
+    }
 
-  process.stdout.write(
-    [
-      "",
-      "================================================================",
-      "  Armada Shielded Yield — Option 2 live local demo is ready!",
-      "  (Local simulation: runs both user client & Hub Custodian here;",
-      "   in production these run on separate hosts / mobile + fleet.)",
-      "================================================================",
-      "",
-      `  Open User Client UI:     ${daemon.baseUrl}/`,
-      `  Simulated Local Hub:     ${hubDaemon.baseUrl}`,
-      `  Chain RPC:               ${rpcUrl}`,
-      `  USDC:                    ${usdcAddr}`,
-      `  waUSDC:                  ${waUsdcAddr}`,
-      `  PoolSol:                 ${poolAddr}`,
-      `  AdjudicatorSol:          ${adjudicatorAddr}`,
-      `  HubCustodianSol:         ${hubCustodianAddr}`,
-      "",
-      "  Ctrl-C to stop both daemons" +
-        (args.manifest === null ? " and tear down the fixturenet." : "."),
-      "================================================================",
-      "",
-    ].join("\n"),
-  );
+    const headHex = await provider.send("eth_blockNumber", []);
+    const deployBlock = Math.max(0, Number.parseInt(headHex, 16) - 5);
+    const aliceWalletSignerKey = readAccountKey(
+      manifestDir,
+      manifest.testAccounts[0],
+    );
+    const checkpointSignerKey = readAccountKey(
+      manifestDir,
+      manifest.testAccounts[3],
+    );
+    const hubWalletSignerKey = readAccountKey(
+      manifestDir,
+      manifest.testAccounts[1],
+    );
+
+    const workDir = mkdtempSync(join(tmpdir(), "run-demo-daemons-"));
+    daemonWorkDir = workDir;
+    let staticWebDir = resolved.webDir;
+    if (args.webDir === null) {
+      const stagedWeb = join(workDir, "web");
+      mkdirSync(stagedWeb, { recursive: true });
+      const copyTree = (src, dest) => {
+        if (statSync(src).isDirectory()) {
+          mkdirSync(dest, { recursive: true });
+          for (const e of readdirSync(src))
+            copyTree(join(src, e), join(dest, e));
+        } else {
+          mkdirSync(dirname(dest), { recursive: true });
+          copyFileSync(src, dest);
+        }
+      };
+      copyFileSync(
+        join(resolved.webDir, "index.html"),
+        join(stagedWeb, "index.html"),
+      );
+      copyTree(
+        join(resolved.webDir, "src/styles.css"),
+        join(stagedWeb, "src/styles.css"),
+      );
+      copyTree(join(resolved.webDir, "dist"), join(stagedWeb, "dist"));
+      if (existsSync(join(resolved.webDir, "public"))) {
+        copyTree(join(resolved.webDir, "public"), join(stagedWeb, "public"));
+      }
+      const wasmSrc = join(cwd, "packages/wasm-core/dist/armada_wasm.wasm");
+      if (existsSync(wasmSrc)) {
+        mkdirSync(join(stagedWeb, "wasm"), { recursive: true });
+        copyFileSync(wasmSrc, join(stagedWeb, "wasm/armada_wasm.wasm"));
+      }
+      staticWebDir = stagedWeb;
+    }
+
+    process.stderr.write("run-demo.mjs: spawning Hub Custodian FROST daemon\n");
+    hubDaemon = await spawnDaemon(
+      resolved.binPath,
+      [
+        "--listen",
+        "127.0.0.1:0",
+        "--db",
+        join(workDir, "hub-custodian.sqlite3"),
+        "--evm-rpc-url",
+        rpcUrl,
+        "--hub-custodian",
+        hubCustodianAddr,
+        "--wa-usdc",
+        waUsdcAddr,
+        "--usdc-address",
+        usdcAddr,
+        "--pool",
+        poolAddr,
+        "--adjudicator",
+        adjudicatorAddr,
+        "--chain-id",
+        String(chainId),
+        "--wallet-signer",
+        hubWalletSignerKey,
+        "--relayer-sender",
+        manifest.testAccounts[1].address,
+        "--frost-shares",
+        `${share1},${share2}`,
+        "--poll-interval-ms",
+        "0",
+      ],
+      "hub",
+    );
+
+    process.stderr.write(
+      "run-demo.mjs: spawning Alice's EOA daemon (human-usable demo UI)\n",
+    );
+    daemon = await spawnDaemon(
+      resolved.binPath,
+      [
+        "--listen",
+        `127.0.0.1:${args.port}`,
+        "--db",
+        join(workDir, "alice.sqlite3"),
+        "--static-dir",
+        staticWebDir,
+        "--evm-rpc-url",
+        rpcUrl,
+        "--hub-custodian",
+        hubCustodianAddr,
+        "--hub-peer-url",
+        hubDaemon.baseUrl,
+        "--relayer-sender",
+        manifest.testAccounts[0].address,
+        "--chain-id",
+        String(chainId),
+        "--usdc-address",
+        usdcAddr,
+        "--wa-usdc",
+        waUsdcAddr,
+        "--pool",
+        poolAddr,
+        "--adjudicator",
+        adjudicatorAddr,
+        "--consensus-app",
+        consensusAppAddr,
+        "--wallet-signer",
+        aliceWalletSignerKey,
+        "--checkpoint-signer",
+        checkpointSignerKey,
+        "--circuits-dir",
+        circuitsDir,
+        "--deploy-block",
+        String(deployBlock),
+      ],
+      "alice",
+    );
+
+    // Ensure a real Aave v3 USDC borrow (testAccounts[2]) is active so `waUSDC`
+    // yield accrues continuously in real wall-clock time (idempotent on re-attach).
+    const aavePoolRead = new ethers.Contract(
+      aavePoolAddr,
+      [
+        "function getUserAccountData(address user) view returns (uint256 totalCollateralBase, uint256 totalDebtBase, uint256 availableBorrowsBase, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
+      ],
+      provider,
+    );
+    const borrowerKey = readAccountKey(manifestDir, manifest.testAccounts[2]);
+    const borrowerWallet = new ethers.Wallet(borrowerKey, provider);
+    const acctData = await aavePoolRead.getUserAccountData(
+      borrowerWallet.address,
+    );
+    if (acctData.totalDebtBase === 0n) {
+      process.stderr.write(
+        "run-demo.mjs: opening a real Aave v3 USDC borrow (testAccounts[2])\n",
+      );
+      const aaveLiveBorrower = await import(
+        join(cwd, "scripts/lib/aave-live-borrower.mjs")
+      );
+      await aaveLiveBorrower.openAaveUsdcBorrow({
+        wallet: borrowerWallet,
+        poolAddress: aavePoolAddr,
+        usdcAddress: usdcAddr,
+        collateralAmount: 400_000_000n,
+        borrowAmount: 280_000_000n,
+      });
+    } else {
+      process.stderr.write(
+        `run-demo.mjs: Aave v3 USDC borrow already active (totalDebtBase=${acctData.totalDebtBase})\n`,
+      );
+    }
+
+    process.stdout.write(
+      [
+        "",
+        "================================================================",
+        "  Armada Shielded Yield — live local demo is ready!",
+        "  (Local simulation: runs both user client & Hub Custodian here;",
+        "   in production these run on separate hosts / mobile + fleet.)",
+        "================================================================",
+        "",
+        `  Open User Client UI:     ${daemon.baseUrl}/`,
+        `  Simulated Local Hub:     ${hubDaemon.baseUrl}`,
+        `  Chain RPC:               ${rpcUrl}`,
+        `  USDC:                    ${usdcAddr}`,
+        `  waUSDC:                  ${waUsdcAddr}`,
+        `  PoolSol:                 ${poolAddr}`,
+        `  AdjudicatorSol:          ${adjudicatorAddr}`,
+        `  HubCustodianSol:         ${hubCustodianAddr}`,
+        "",
+        "  Ctrl-C to stop both daemons" +
+          (args.manifest === null ? " and tear down the fixturenet." : "."),
+        "================================================================",
+        "",
+      ].join("\n"),
+    );
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
 }
 
 main(process.argv.slice(2)).catch((err) => {
