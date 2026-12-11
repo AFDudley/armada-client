@@ -6,13 +6,16 @@
  *
  * Compiles `crates/daemon` (the `armada-daemon` binary, release profile)
  * and `apps/web` (the browser static assets: `dist/api.js`, `dist/app.js`,
- * `index.html`, `src/styles.css`), then stages them under a release
- * directory:
+ * `index.html`, `src/styles.css`, `public/favicon.svg`), then stages them
+ * under a release directory:
  *   armada-daemon                 <- launcher: exec bin/armada-daemon "$@"
  *   bin/armada-daemon             <- the compiled release binary
  *   web/index.html
  *   web/dist/{api,app}.js(.map)
  *   web/src/styles.css
+ *   web/public/favicon.svg        <- served at GET /public/favicon.svg
+ *                                    by crates/daemon's --static-dir
+ *                                    (image/svg+xml via content_type_for)
  *   web/wasm/armada_wasm.wasm     <- OPTIONAL: only when
  *                                    `packages/wasm-core/dist/armada_wasm.wasm`
  *                                    exists in this checkout
@@ -164,6 +167,7 @@ function stageRelease(cwd, stageDir, daemonBinPath, circuitsManifestPath) {
 
   mkdirSync(join(stageDir, "web/dist"), { recursive: true });
   mkdirSync(join(stageDir, "web/src"), { recursive: true });
+  mkdirSync(join(stageDir, "web/public"), { recursive: true });
   writeFileSync(
     join(stageDir, "web/index.html"),
     readFileSync(join(cwd, "apps/web/index.html")),
@@ -171,6 +175,10 @@ function stageRelease(cwd, stageDir, daemonBinPath, circuitsManifestPath) {
   writeFileSync(
     join(stageDir, "web/src/styles.css"),
     readFileSync(join(cwd, "apps/web/src/styles.css")),
+  );
+  writeFileSync(
+    join(stageDir, "web/public/favicon.svg"),
+    readFileSync(join(cwd, "apps/web/public/favicon.svg")),
   );
   const webDistSrc = join(cwd, "apps/web/dist");
   for (const file of listFilesRecursive(webDistSrc)) {
