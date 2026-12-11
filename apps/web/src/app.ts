@@ -68,7 +68,7 @@ import {
   type BrowserWallet,
   type SpendableNote,
   type PoolMerkleTreeHandle,
-  type ConcludeAndTransferParams,
+  type ConcludeAndTransferFinalState,
 } from "./wallet-flow.js";
 import type { ArmadaWasmCore } from "@armada-client/wasm-core";
 
@@ -109,7 +109,7 @@ class App {
   private liveHeldNote:
     | (SpendableNote & { channelId: string; commitmentHex: string })
     | null = null;
-  private liveFinalSettlement: ConcludeAndTransferParams | null = null;
+  private liveFinalSettlement: ConcludeAndTransferFinalState | null = null;
   private liveChannelParticipants: readonly string[] = [];
   private standaloneWallet: BrowserWallet | null = null;
   private standaloneShieldedNote: SpendableNote | null = null;
@@ -351,12 +351,12 @@ class App {
   /**
    * The daemon's own already-committed `SubmitConcludeShield` route
    * (`crates/daemon/src/executor.rs`) validates `calldata` as a real
-   * `ArmadaNitroAdjudicator.conclude()` call and its OPTIONAL
-   * `transfer_calldata` as a plain `IERC20.transfer(address,uint256)` —
-   * never a Groth16-proved shielded settlement (see
-   * `wallet-flow.ts::buildLiveConcludeAndTransferTxs`'s own doc comment
-   * for the evidence). `window.__armadaApp.setLiveFinalState(...)` is
-   * this app's CDP-driven seam for supplying the real co-signed
+   * `ArmadaNitroAdjudicator.conclude()` call and its real, Groth16-proved
+   * `transfer_calldata` (`ArmadaNitroAdjudicator.transfer(assetIndex,
+   * channelId, outcomeBytes, stateHash, indices, remainderRandom,
+   * transactions)` — matches `armada-charter-lifecycle/scenarios.ts`'s own
+   * `transfer` step). `window.__armadaApp.setLiveFinalState(...)` is this
+   * app's CDP-driven seam for supplying the real co-signed
    * `FixedPart`/`SignedVariablePart` (co-signing itself runs over the
    * already-existing generic `/channels/*` turn-taking routes, outside
    * this method).
@@ -385,7 +385,35 @@ class App {
           "no live final settlement supplied — call window.__armadaApp.setLiveFinalState(...) first",
         );
       }
-      const plan = buildLiveConcludeAndTransferTxs(this.liveFinalSettlement);
+      if (this.liveHeldNote === null) {
+        throw new Error("no live held note tracked — open a channel first");
+      }
+      const wallet = await this.liveWallet();
+      const contracts = this.requireLiveContracts();
+      await this.livePoolSync();
+      const proof = await postPoolMerkleProof(
+        this.baseUrl(),
+        this.liveHeldNote.commitmentHex,
+      );
+      const heldNote: SpendableNote = {
+        random: this.liveHeldNote.random,
+        value: this.liveHeldNote.value,
+        position: proof.leaf_index,
+      };
+      const prover = createLiveDaemonProver(
+        createDaemonRustProver(this.baseUrl()),
+      );
+      const plan = await buildLiveConcludeAndTransferTxs(wallet, prover, {
+        ...this.liveFinalSettlement,
+        usdcAddress: contracts.usdc,
+        adjudicatorAddress: contracts.adjudicator,
+        poolAddress: contracts.pool,
+        chainId: this.daemonConfig?.chain_id ?? 0,
+        heldNote,
+        merkleRoot: BigInt(proof.merkle_root),
+        merkleProofElements: proof.path_elements.map((e) => BigInt(e)),
+        treeNumber: proof.tree_number,
+      });
       const response = await postAction(
         this.baseUrl(),
         { type: "SettleShield" },
@@ -397,20 +425,31 @@ class App {
       this.appendLog(
         `SettleShield (live, conclude+transfer) -> accepted=${response.accepted} effect=${response.effect.type}`,
       );
+      await this.livePoolSync();
+      this.liveShieldedNote = {
+        random: plan.settleRandomHex,
+        value: plan.totalAmount,
+        position: -1,
+        commitmentHex: plan.settleCommitmentHex,
+      };
       await this.refreshState();
-      output.textContent = JSON.stringify({ step: "settle" }, null, 2);
+      output.textContent = JSON.stringify(
+        { step: "settle", settlementCommitment: plan.settleCommitmentHex },
+        null,
+        2,
+      );
     } catch (err) {
       this.appendLog(`live settle error: ${String(err)}`);
     }
   }
 
-  /** Unshields `liveShieldedNote` directly — after `liveSettle` above, the
-   * channel's settled `total` already left the shielded pool as a plain
-   * `IERC20.transfer` (the real daemon's own two-step `SubmitConcludeShield`
-   * route), so there is no shielded settlement note left to unshield for
-   * that specific path; this targets whichever shielded note this session
-   * most recently tracked (the original `liveShield` note, when a channel
-   * was never opened at all). */
+  /** Unshields `liveShieldedNote` directly — after `liveSettle` above, this
+   * is Alice's real settlement note (`owner = asOwnerField(masterPublicKey)`,
+   * minted by the `transfer()` proof's SHIELD output), spendable here with
+   * an ordinary EdDSA-signed plain `transact()` because its `npk` formula
+   * is identical to a real wallet note's (`scenarios.ts::asOwnerField`'s
+   * own doc comment). Falls back to the original `liveShield` note when a
+   * channel was never opened/settled at all. */
   private async liveUnshield(amount: bigint): Promise<void> {
     const output = requireElement<HTMLElement>("action-receipts-output");
     try {
@@ -1303,7 +1342,7 @@ class App {
     this.liveChannelParticipants = participants;
   }
 
-  setLiveFinalState(params: ConcludeAndTransferParams): void {
+  setLiveFinalState(params: ConcludeAndTransferFinalState): void {
     this.liveFinalSettlement = params;
   }
 

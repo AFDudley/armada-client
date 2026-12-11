@@ -34,6 +34,8 @@ import {
   toBeHex,
   getBytes,
   ZeroAddress,
+  AbiCoder,
+  keccak256,
 } from "ethers";
 import {
   generateShieldPrivateKey,
@@ -960,29 +962,20 @@ export async function buildLiveDepositTopUpTx(
 
 // ---------------------------------------------------------------------------
 // buildLiveConcludeAndTransferTxs — `ArmadaNitroAdjudicator.conclude`
-// calldata, plus the OPTIONAL second step the daemon's own already-
-// committed `SubmitConcludeShield` route actually validates.
-//
-// DEVIATION FROM THE ORIGINAL TASK BRIEF, evidenced against the real,
-// already-committed daemon (`crates/daemon/src/executor.rs`): the brief
-// describes this second step as a Groth16-proved `AdjudicatorSol.transfer
-// (channelId, outcomeBytes, [tx])` settling into a shielded note. The
-// shipped `TransferCalldata::parse_hex` (executor.rs:236-245) instead
-// fails closed unless the calldata starts with `ERC20_TRANSFER_SELECTOR`
-// (`keccak256("transfer(address,uint256)")[0..4]`, executor.rs:228) — its
-// own doc comment: "a `conclude()` that pays the channel's real settled
-// `total` out ... sometimes needs an immediate forwarding `transfer()`".
-// `prepare_target_and_calldata` (server.rs via executor.rs:290-309) also
-// always routes `SubmitConcludeShield`'s calldata to `contracts.
-// adjudicator` and its optional transfer step to `contracts.usdc` — never
-// the pool. A `transfer_calldata` built as an `AdjudicatorSol.transfer(…)`
-// Groth16 call would therefore be REJECTED by the real, already-shipped
-// daemon's own selector check before ever reaching the chain. This
-// builder produces exactly what that route validates: `conclude()` (real
-// ABI-encoded `FixedPart`/`SignedVariablePart`, no proof — co-signing
-// happens off-chain via the existing generic `/channels/*` turn-taking
-// routes) plus a plain `IERC20.transfer(recipient, amount)`; no ZK
-// proving is needed for either step.
+// calldata, plus a real Groth16-proved `AdjudicatorSol.transfer(assetIndex,
+// channelId, outcomeBytes, stateHash, indices, remainderRandom,
+// transactions)` settling the channel's adjudicator-held note into a new
+// shielded note owned by Alice's own `masterPublicKey` — matches
+// `armada-charter-lifecycle/scenarios.ts`'s own `transfer` step exactly: a
+// real `transactOwned()` (`1x1_owned`) proof whose single input is the
+// held note (`ownerField = adjudicator address`, nullifier derived from
+// `holdings[asset][channelId]`) and whose single output is a
+// contract-owned note for `owner = asOwnerField(masterPublicKey)`
+// (`TransactOwned.circom`'s generic owner-field primitive — NOT an EVM
+// address — see `scenarios.ts::asOwnerField`'s own doc comment), bound via
+// `AdjudicatorSol.transferBindingOf(channelId, asset, currentHolding,
+// outcomeHash, stateHash)` so the adjudicator's own `transfer()` accepts
+// the proof as `adaptParams`.
 // ---------------------------------------------------------------------------
 
 export interface AdjudicatorFixedPart {
@@ -1025,35 +1018,186 @@ export interface AdjudicatorSignedVariablePart {
   readonly sigs: readonly AdjudicatorChannelSignature[];
 }
 
-export interface ConcludeAndTransferParams {
+/** The real, CDP-co-signed final state `window.__armadaApp.setLiveFinalState`
+ * supplies — everything a counterparty signature round actually produces,
+ * with no live-context fields `liveSettle` can derive itself. */
+export interface ConcludeAndTransferFinalState {
   readonly fixedPart: AdjudicatorFixedPart;
   readonly finalSignedState: AdjudicatorSignedVariablePart;
-  readonly transferRecipient: string;
-  readonly transferAmount: bigint;
+  readonly channelId: string;
+}
+
+export interface ConcludeAndTransferParams
+  extends ConcludeAndTransferFinalState {
+  readonly usdcAddress: string;
+  readonly adjudicatorAddress: string;
+  readonly poolAddress: string;
+  readonly chainId: number;
+  /** The channel's currently adjudicator-held note (the sole input this
+   * `transfer()` proof spends — mirrors `scenarios.ts`'s `heldNotePosition`
+   * read from the preceding `reclaim`'s `TransactOwned` log). */
+  readonly heldNote: SpendableNote;
+  readonly merkleRoot: bigint;
+  readonly merkleProofElements: readonly bigint[];
+  readonly treeNumber: number;
 }
 
 export interface ConcludeAndTransferPlan {
   readonly concludeCalldata: string;
   readonly transferCalldata: string;
+  readonly settleRandomHex: string;
+  readonly settleNpkHex: string;
+  readonly settleCommitmentHex: string;
+  readonly totalAmount: bigint;
 }
 
-const erc20TransferInterface = new Interface([
-  "function transfer(address to, uint256 amount) returns (bool)",
-]);
+const SINGLE_ASSET_EXIT_ARRAY_TYPE =
+  "tuple(address asset, tuple(uint8 assetType, bytes metadata) assetMetadata, tuple(bytes32 destination, uint256 amount, uint8 allocationType, bytes metadata)[] allocations)[]";
 
-export function buildLiveConcludeAndTransferTxs(
+const abiCoder = AbiCoder.defaultAbiCoder();
+
+/** `AdjudicatorSol.stateHashOf`: `keccak256(abi.encode(channelId, appData,
+ * outcome, turnNum, isFinal))` — exactly `scenarios.ts::stateHash`. */
+function adjudicatorStateHash(
+  channelId: string,
+  variablePart: ConcludeAndTransferParams["finalSignedState"]["variablePart"],
+): string {
+  const encoded = abiCoder.encode(
+    ["bytes32", "bytes", SINGLE_ASSET_EXIT_ARRAY_TYPE, "uint48", "bool"],
+    [
+      channelId,
+      variablePart.appData,
+      variablePart.outcome,
+      variablePart.turnNum,
+      variablePart.isFinal,
+    ],
+  );
+  return keccak256(encoded);
+}
+
+export async function buildLiveConcludeAndTransferTxs(
+  wallet: BrowserWallet,
+  prover: LiveProver,
   params: ConcludeAndTransferParams,
-): ConcludeAndTransferPlan {
+): Promise<ConcludeAndTransferPlan> {
   const adjudicatorInterface = new Interface(adjudicatorAbi);
   const concludeCalldata = adjudicatorInterface.encodeFunctionData("conclude", [
     params.fixedPart,
     params.finalSignedState,
   ]);
-  const transferCalldata = erc20TransferInterface.encodeFunctionData(
-    "transfer",
-    [params.transferRecipient, params.transferAmount],
+
+  const outcome = params.finalSignedState.variablePart.outcome;
+  const outcomeBytes = abiCoder.encode(
+    [SINGLE_ASSET_EXIT_ARRAY_TYPE],
+    [outcome],
   );
-  return { concludeCalldata, transferCalldata };
+  const outcomeHash = keccak256(outcomeBytes);
+  const stateHashHex = adjudicatorStateHash(
+    params.channelId,
+    params.finalSignedState.variablePart,
+  );
+  const tokenHash = getTokenDataHash(getTokenDataERC20(params.usdcAddress));
+  const currentHolding = ownedCommitmentHex(
+    params.adjudicatorAddress,
+    params.heldNote.random,
+    tokenHash,
+    params.heldNote.value,
+  );
+  const transferBinding = keccak256(
+    abiCoder.encode(
+      ["bytes32", "address", "bytes32", "bytes32", "bytes32"],
+      [
+        params.channelId,
+        params.usdcAddress,
+        currentHolding,
+        outcomeHash,
+        stateHashHex,
+      ],
+    ),
+  ) as `0x${string}`;
+
+  const settleRandomHex = freshRandomHex();
+  const ownerField = toBytes32(wallet.keyset.masterPublicKey) as `0x${string}`;
+  const witness: BuildOwnedWitnessParams = {
+    inputs: [
+      {
+        random: params.heldNote.random,
+        value: params.heldNote.value,
+        position: params.heldNote.position,
+        merkleProofElements: params.merkleProofElements.map((e) => BigInt(e)),
+      },
+    ],
+    outputs: [
+      {
+        kind: "contractOwned",
+        owner: ownerField,
+        random: hexToBigInt(settleRandomHex),
+        value: params.heldNote.value,
+      },
+    ],
+    tokenAddress: params.usdcAddress as `0x${string}`,
+    sender: wallet.senderContext,
+    summary: {
+      tokenAddress: params.usdcAddress as `0x${string}`,
+      inputTotal: params.heldNote.value,
+      outputs: [],
+      changeValue: 0n,
+    },
+    merkleRoot: params.merkleRoot,
+    treeNumber: params.treeNumber,
+    chainType: 0,
+    chainId: params.chainId,
+    adaptContract: params.adjudicatorAddress as `0x${string}`,
+    adaptParams: transferBinding,
+    ownerField: toBytes32(BigInt(params.adjudicatorAddress)) as `0x${string}`,
+  };
+  const handle = await proveOwnedTransaction({
+    witness,
+    artifacts: prover.artifacts,
+    prover: prover.adapter,
+    poolAddress: params.poolAddress as `0x${string}`,
+  });
+  const calldata = handle.toTransactCalldata();
+  const poolInterface = new Interface(poolAbi);
+  const decoded = poolInterface.decodeFunctionData(
+    "transactOwned",
+    calldata.data,
+  );
+  // ethers `Result` tuple decode — `.toArray(true)` recursively unwraps
+  // nested `Result`s into plain arrays/objects.
+  const decodedTransactions = decoded[0] as {
+    toArray(deep: boolean): unknown[];
+  };
+  const transactions = decodedTransactions.toArray(true);
+
+  const transferCalldata = adjudicatorInterface.encodeFunctionData("transfer", [
+    0n,
+    params.channelId,
+    outcomeBytes,
+    stateHashHex,
+    [],
+    0n,
+    transactions,
+  ]);
+
+  const settleNpkHex = toBytes32(
+    ownedNpk(ownerField, hexToBigInt(settleRandomHex)),
+  );
+  const settleCommitmentHex = ownedCommitmentHex(
+    ownerField,
+    settleRandomHex,
+    tokenHash,
+    params.heldNote.value,
+  );
+
+  return {
+    concludeCalldata,
+    transferCalldata,
+    settleRandomHex,
+    settleNpkHex,
+    settleCommitmentHex,
+    totalAmount: params.heldNote.value,
+  };
 }
 
 // ---------------------------------------------------------------------------

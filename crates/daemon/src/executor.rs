@@ -221,23 +221,22 @@ impl UnshieldCalldata {
     }
 }
 
-/// `keccak256("transfer(address,uint256)")[0..4]` — EIP-20's own standard
-/// selector (reconfirmed by this module's own
-/// `erc20_transfer_selector_matches_the_eip20_standard` test), identical
-/// across every conforming ERC-20 including `DeployedContracts::usdc`.
-pub const ERC20_TRANSFER_SELECTOR: [u8; 4] = [0xa9, 0x05, 0x9c, 0xbb];
-
-/// Real, already-signed `IERC20.transfer(address, uint256)` calldata — the
-/// optional second step of `SubmitConcludeShield` (W8): a `conclude()`
-/// that pays the channel's real settled `total` out to this node's own
-/// signer sometimes needs an immediate forwarding `transfer()` (e.g. onward
+/// Real, already-signed `ArmadaNitroAdjudicator.transfer(bytes32, bytes,
+/// Transaction[])` calldata — the optional second step of
+/// `SubmitConcludeShield` (W8): a `conclude()` that pays the channel's real
+/// settled `total` out to this node's own signer sometimes needs an
+/// immediate forwarding `transfer()` on the adjudicator itself (e.g. onward
 /// to the channel's counterparty) in the SAME atomic action, never a
 /// second, separately-authorized `POST /action` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferCalldata(Vec<u8>);
 impl TransferCalldata {
     pub fn parse_hex(calldata_hex: &str) -> Result<Self, ExecutorError> {
-        Ok(Self(decode_validated_calldata(calldata_hex, ERC20_TRANSFER_SELECTOR, "IERC20.transfer()")?))
+        Ok(Self(decode_validated_calldata(
+            calldata_hex,
+            armada_crypto::generated::charter_abi::armada_nitro_adjudicator::TRANSFER_SELECTOR,
+            "ArmadaNitroAdjudicator.transfer()",
+        )?))
     }
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
@@ -718,9 +717,9 @@ impl LiveEvmExecutor {
     /// `SubmitConcludeShield`'s atomic two-step path when the caller also
     /// supplied a real `transfer_calldata`: a real `conclude()` first
     /// (waited for and persisted), then — only once `conclude()` itself
-    /// mined with `status == 0x1` — a real `IERC20.transfer()` on this
-    /// signer's own next nonce. `core_model` history/mode advances only
-    /// once BOTH steps mine successfully.
+    /// mined with `status == 0x1` — a real `ArmadaNitroAdjudicator.transfer()`
+    /// on this signer's own next nonce. `core_model` history/mode advances
+    /// only once BOTH steps mine successfully.
     fn execute_conclude_then_transfer(
         &self,
         event: &ClientEvent,
@@ -738,8 +737,11 @@ impl LiveEvmExecutor {
             return Ok(ActionCommitOutcome::Reverted { receipt: conclude_receipt, revert_message });
         }
 
-        let transfer_prepared =
-            self.prepared_tx_from(self.contracts.usdc, transfer_calldata.as_bytes().to_vec(), "SubmitTransferShield")?;
+        let transfer_prepared = self.prepared_tx_from(
+            self.contracts.adjudicator,
+            transfer_calldata.as_bytes().to_vec(),
+            "SubmitTransferShield",
+        )?;
         let transfer_receipt = self.submit_and_wait(&transfer_prepared)?;
         self.put_receipt(&transfer_receipt)?;
         if !transfer_receipt.status {
@@ -1490,15 +1492,10 @@ mod tests {
 
     #[test]
     fn transfer_calldata_accepts_the_real_selector() {
-        let hex_calldata = format!("0x{}", armada_crypto::hex::encode(ERC20_TRANSFER_SELECTOR));
+        let selector = armada_crypto::generated::charter_abi::armada_nitro_adjudicator::TRANSFER_SELECTOR;
+        let hex_calldata = format!("0x{}", armada_crypto::hex::encode(selector));
         let cd = TransferCalldata::parse_hex(&hex_calldata).expect("real selector parses");
-        assert_eq!(cd.as_bytes(), ERC20_TRANSFER_SELECTOR);
-    }
-
-    #[test]
-    fn erc20_transfer_selector_matches_the_eip20_standard() {
-        let expected: [u8; 4] = keccak256(b"transfer(address,uint256)".as_slice())[0..4].try_into().expect("4 bytes");
-        assert_eq!(ERC20_TRANSFER_SELECTOR, expected);
+        assert_eq!(cd.as_bytes(), selector);
     }
 
     #[test]
@@ -1514,9 +1511,11 @@ mod tests {
             armada_crypto::hex::encode(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CONCLUDE_SELECTOR)
         ))
         .expect("real conclude selector parses");
-        let transfer =
-            TransferCalldata::parse_hex(&format!("0x{}", armada_crypto::hex::encode(ERC20_TRANSFER_SELECTOR)))
-                .expect("real transfer selector parses");
+        let transfer = TransferCalldata::parse_hex(&format!(
+            "0x{}",
+            armada_crypto::hex::encode(armada_crypto::generated::charter_abi::armada_nitro_adjudicator::TRANSFER_SELECTOR)
+        ))
+        .expect("real transfer selector parses");
         let payload = EffectPayload::ConcludeShield { conclude: conclude.clone(), transfer: Some(transfer.clone()) };
         let effect = ClientEffect::SubmitConcludeShield { channel_id: 1, total: 500 };
         let (to, data, kind) = prepare_target_and_calldata(&effect, Some(&payload), &contracts()).expect("payload supplied");
