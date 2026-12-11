@@ -162,6 +162,41 @@ pub struct GroupSignature {
     pub z: U256,
 }
 
+impl GroupSignature {
+    /// ABI-encodes this signature as the exact 96-byte `HubCustodianSol.isValidSignature`
+    /// payload (`commitment_x || commitment_y || z`, big-endian 32-byte words).
+    pub fn encode_eip1271_raw(&self) -> [u8; 96] {
+        let mut out = [0u8; 96];
+        out[0..32].copy_from_slice(&self.commitment_x.to_be_bytes::<32>());
+        out[32..64].copy_from_slice(&self.commitment_y.to_be_bytes::<32>());
+        out[64..96].copy_from_slice(&self.z.to_be_bytes::<32>());
+        out
+    }
+
+    /// Decodes a 96-byte `HubCustodianSol.isValidSignature` payload back into a
+    /// typed `GroupSignature`. Fails closed on any length other than 96 bytes.
+    pub fn decode_eip1271_raw(bytes: &[u8]) -> Result<Self, FrostError> {
+        if bytes.len() != 96 {
+            return Err(FrostError(format!("expected 96-byte EIP-1271 FROST signature, got {} bytes", bytes.len())));
+        }
+        Ok(Self {
+            commitment_x: U256::from_be_slice(&bytes[0..32]),
+            commitment_y: U256::from_be_slice(&bytes[32..64]),
+            z: U256::from_be_slice(&bytes[64..96]),
+        })
+    }
+}
+
+/// Fresh 32-byte CSPRNG seed for `ChaCha20Rng` FROST signing rounds — isolated
+/// here (mirroring `backup::random_salt_and_nonce`) so `FrostGroup`'s own signing
+/// routines stay deterministic over caller-supplied RNGs while the daemon never
+/// reuses a FROST nonce.
+pub fn random_frost_seed() -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    aes_gcm::aead::OsRng.fill_bytes(&mut seed);
+    seed
+}
+
 #[derive(Debug)]
 pub struct FrostError(pub String);
 
@@ -183,6 +218,22 @@ fn decompress_xy(compressed: &[u8]) -> Result<(U256, U256), FrostError> {
     let uncompressed = affine.to_encoded_point(false);
     let bytes = uncompressed.as_bytes(); // 0x04 || X(32) || Y(32)
     Ok((U256::from_be_slice(&bytes[1..33]), U256::from_be_slice(&bytes[33..65])))
+}
+
+/// Compresses an uncompressed secp256k1 affine `(x, y)` point into its 33-byte
+/// SEC1 compressed representation, failing closed if `(x, y)` is not on the curve.
+fn compress_xy(x: U256, y: U256) -> Result<[u8; 33], FrostError> {
+    let mut uncompressed = [0u8; 65];
+    uncompressed[0] = 0x04;
+    uncompressed[1..33].copy_from_slice(&x.to_be_bytes::<32>());
+    uncompressed[33..65].copy_from_slice(&y.to_be_bytes::<32>());
+    let encoded = EncodedPoint::from_bytes(uncompressed)
+        .map_err(|e| FrostError(format!("malformed uncompressed point: {e}")))?;
+    let affine: Option<AffinePoint> = AffinePoint::from_encoded_point(&encoded).into();
+    let affine = affine.ok_or_else(|| FrostError("point not on secp256k1 curve".to_string()))?;
+    let compressed = affine.to_encoded_point(true);
+    let bytes = compressed.as_bytes();
+    <[u8; 33]>::try_from(bytes).map_err(|_| FrostError(format!("unexpected compressed point length {}", bytes.len())))
 }
 
 /// A real 2-of-3 FROST(secp256k1, KECCAK256) threshold-signing group:
@@ -216,8 +267,167 @@ impl FrostGroup {
         Ok(Self { group_key_x, group_key_y, pubkey_package, key_packages })
     }
 
+    /// Reconstructs a threshold-signing `FrostGroup` from `frost-signer`-format
+    /// serialized `KeyPackage` hex strings (with optional `0x` prefix — the exact
+    /// `"key_package"` field written to `/env/share-1`, `/env/share-2`, ... by
+    /// `armada-nitro/tools/frost-signer`). Fails closed on invalid hex, malformed
+    /// packages, duplicate participant identifiers, mismatched group verifying keys
+    /// or thresholds, or fewer than `min_signers` loaded shares.
+    pub fn from_serialized_key_packages(hex_packages: &[&str]) -> Result<Self, FrostError> {
+        if hex_packages.is_empty() {
+            return Err(FrostError("at least min_signers FROST key packages are required".to_string()));
+        }
+        let mut key_packages = BTreeMap::new();
+        let mut expected_vk: Option<frost::VerifyingKey> = None;
+        let mut expected_min: Option<u16> = None;
+        for (idx, raw) in hex_packages.iter().enumerate() {
+            let trimmed = raw.trim();
+            let hex_body = trimmed.strip_prefix("0x").unwrap_or(trimmed);
+            let bytes =
+                hex::decode(hex_body).map_err(|e| FrostError(format!("FROST key_package[{idx}]: invalid hex: {e}")))?;
+            let kp = frost::keys::KeyPackage::deserialize(&bytes)
+                .map_err(|e| FrostError(format!("FROST key_package[{idx}]: deserialize failed: {e}")))?;
+            let vk = *kp.verifying_key();
+            let min = *kp.min_signers();
+            match expected_vk {
+                None => {
+                    expected_vk = Some(vk);
+                    expected_min = Some(min);
+                }
+                Some(prev_vk) => {
+                    if vk != prev_vk {
+                        return Err(FrostError(format!(
+                            "FROST key_package[{idx}] belongs to a different group verifying key"
+                        )));
+                    }
+                    if Some(min) != expected_min {
+                        return Err(FrostError(format!(
+                            "FROST key_package[{idx}] has mismatched min_signers ({min})"
+                        )));
+                    }
+                }
+            }
+            let id = *kp.identifier();
+            if key_packages.insert(id, kp).is_some() {
+                return Err(FrostError(format!("duplicate FROST participant identifier at key_package[{idx}]")));
+            }
+        }
+        let min_signers = expected_min.ok_or_else(|| FrostError("missing min_signers".to_string()))?;
+        if (key_packages.len() as u16) < min_signers {
+            return Err(FrostError(format!(
+                "insufficient FROST shares: loaded {}, need at least min_signers={min_signers}",
+                key_packages.len()
+            )));
+        }
+        let verifying_key = expected_vk.ok_or_else(|| FrostError("missing verifying_key".to_string()))?;
+        let verifying_shares: BTreeMap<frost::Identifier, frost::keys::VerifyingShare> =
+            key_packages.iter().map(|(id, kp)| (*id, *kp.verifying_share())).collect();
+        let pubkey_package = frost::keys::PublicKeyPackage::new(verifying_shares, verifying_key, Some(min_signers));
+        let compressed = verifying_key.serialize().map_err(|e| FrostError(e.to_string()))?;
+        let (group_key_x, group_key_y) = decompress_xy(&compressed)?;
+        Ok(Self { group_key_x, group_key_y, pubkey_package, key_packages })
+    }
+
+    /// Serializes every loaded `KeyPackage` as `0x`-prefixed hex in canonical
+    /// identifier order (matching `frost-signer`'s `ShareFile.key_package`).
+    pub fn serialize_key_packages(&self) -> Result<Vec<String>, FrostError> {
+        self.key_packages
+            .values()
+            .map(|kp| kp.serialize().map(|b| format!("0x{}", hex::encode(b))).map_err(|e| FrostError(e.to_string())))
+            .collect()
+    }
+
+    pub fn min_signers(&self) -> u16 {
+        self.key_packages.values().next().map(|kp| *kp.min_signers()).unwrap_or(2)
+    }
+
+    pub fn loaded_share_count(&self) -> usize {
+        self.key_packages.len()
+    }
+
     pub fn group_key(&self) -> (U256, U256) {
         (self.group_key_x, self.group_key_y)
+    }
+
+    /// Cryptographically verifies a `GroupSignature` against `(group_key_x,
+    /// group_key_y)` and raw 32-byte `message_hash` using `frost-secp256k1-evm`'s
+    /// exact Schnorr verifier (byte-for-byte parity with `FROST.sol::verifySignature`).
+    pub fn verify_group_signature(
+        group_key_x: U256,
+        group_key_y: U256,
+        message_hash: B256,
+        sig: GroupSignature,
+    ) -> Result<(), FrostError> {
+        let compressed_vk = compress_xy(group_key_x, group_key_y)?;
+        let verifying_key = frost::VerifyingKey::deserialize(&compressed_vk)
+            .map_err(|e| FrostError(format!("invalid FROST group key: {e}")))?;
+        let compressed_r = compress_xy(sig.commitment_x, sig.commitment_y)?;
+        let mut sig_bytes = [0u8; 65];
+        sig_bytes[0..33].copy_from_slice(&compressed_r);
+        sig_bytes[33..65].copy_from_slice(&sig.z.to_be_bytes::<32>());
+        let frost_sig = frost::Signature::deserialize(&sig_bytes)
+            .map_err(|e| FrostError(format!("invalid FROST signature encoding: {e}")))?;
+        verifying_key
+            .verify(message_hash.as_slice(), &frost_sig)
+            .map_err(|e| FrostError(format!("FROST signature verification failed: {e}")))
+    }
+
+    fn sign_with_identifiers<R: RngCore + CryptoRng>(
+        &self,
+        ids: &[frost::Identifier],
+        message_hash: B256,
+        rng: &mut R,
+    ) -> Result<GroupSignature, FrostError> {
+        let mut nonces_map = BTreeMap::new();
+        let mut commitments_map = BTreeMap::new();
+        for &id in ids {
+            let key_package = self
+                .key_packages
+                .get(&id)
+                .ok_or_else(|| FrostError(format!("unknown FROST signer identifier {id:?}")))?;
+            let (nonces, commitments) = frost::round1::commit(key_package.signing_share(), rng);
+            nonces_map.insert(id, nonces);
+            commitments_map.insert(id, commitments);
+        }
+
+        let signing_package = frost::SigningPackage::new(commitments_map, message_hash.as_slice());
+
+        let mut signature_shares = BTreeMap::new();
+        for &id in ids {
+            let key_package = &self.key_packages[&id];
+            let nonces = &nonces_map[&id];
+            let share =
+                frost::round2::sign(&signing_package, nonces, key_package).map_err(|e| FrostError(e.to_string()))?;
+            signature_shares.insert(id, share);
+        }
+
+        let signature = frost::aggregate(&signing_package, &signature_shares, &self.pubkey_package)
+            .map_err(|e| FrostError(e.to_string()))?;
+        let serialized = signature.serialize().map_err(|e| FrostError(e.to_string()))?;
+        // `Ciphersuite::SignatureSerialization = [u8; 65]`: 33-byte
+        // compressed `R` followed by 32-byte big-endian `z`.
+        let (commitment_x, commitment_y) = decompress_xy(&serialized[..33])?;
+        let z = U256::from_be_slice(&serialized[33..65]);
+        Ok(GroupSignature { commitment_x, commitment_y, z })
+    }
+
+    /// Real threshold sign over `message_hash` using the first `min_signers`
+    /// shares loaded in this group (e.g. `share-1` and `share-2` loaded from
+    /// `--frost-shares`).
+    pub fn sign_with_loaded_shares<R: RngCore + CryptoRng>(
+        &self,
+        message_hash: B256,
+        rng: &mut R,
+    ) -> Result<GroupSignature, FrostError> {
+        let needed = self.min_signers() as usize;
+        if self.key_packages.len() < needed {
+            return Err(FrostError(format!(
+                "insufficient FROST shares loaded: have {}, need {needed}",
+                self.key_packages.len()
+            )));
+        }
+        let ids: Vec<frost::Identifier> = self.key_packages.keys().copied().take(needed).collect();
+        self.sign_with_identifiers(&ids, message_hash, rng)
     }
 
     /// Real threshold sign over `message_hash` — fed as the raw 32-byte
@@ -235,38 +445,12 @@ impl FrostGroup {
             return Err(FrostError("HubCustodian is 2-of-3: exactly 2 signer ids required".to_string()));
         }
         let mut ids = Vec::with_capacity(2);
-        let mut nonces_map = BTreeMap::new();
-        let mut commitments_map = BTreeMap::new();
         for &raw_id in signer_ids {
             let id: frost::Identifier =
                 raw_id.try_into().map_err(|_| FrostError(format!("bad participant id {raw_id}")))?;
-            let key_package =
-                self.key_packages.get(&id).ok_or_else(|| FrostError(format!("unknown signer id {raw_id}")))?;
-            let (nonces, commitments) = frost::round1::commit(key_package.signing_share(), rng);
-            nonces_map.insert(id, nonces);
-            commitments_map.insert(id, commitments);
             ids.push(id);
         }
-
-        let signing_package = frost::SigningPackage::new(commitments_map, message_hash.as_slice());
-
-        let mut signature_shares = BTreeMap::new();
-        for id in &ids {
-            let key_package = &self.key_packages[id];
-            let nonces = &nonces_map[id];
-            let share =
-                frost::round2::sign(&signing_package, nonces, key_package).map_err(|e| FrostError(e.to_string()))?;
-            signature_shares.insert(*id, share);
-        }
-
-        let signature = frost::aggregate(&signing_package, &signature_shares, &self.pubkey_package)
-            .map_err(|e| FrostError(e.to_string()))?;
-        let serialized = signature.serialize().map_err(|e| FrostError(e.to_string()))?;
-        // `Ciphersuite::SignatureSerialization = [u8; 65]`: 33-byte
-        // compressed `R` followed by 32-byte big-endian `z`.
-        let (commitment_x, commitment_y) = decompress_xy(&serialized[..33])?;
-        let z = U256::from_be_slice(&serialized[33..65]);
-        Ok(GroupSignature { commitment_x, commitment_y, z })
+        self.sign_with_identifiers(&ids, message_hash, rng)
     }
 }
 
@@ -497,6 +681,52 @@ mod tests {
         let message_hash = B256::from([7u8; 32]);
         let signature = group.sign_threshold(&[1, 2], message_hash, &mut rng).expect("sign");
         assert_ne!(signature.z, U256::ZERO);
+        let (gx, gy) = group.group_key();
+        FrostGroup::verify_group_signature(gx, gy, message_hash, signature).expect("valid FROST sig verifies");
+    }
+
+    #[test]
+    fn frost_serialized_key_packages_round_trip_sign_and_verify_eip1271_raw() {
+        let mut rng = ChaCha20Rng::seed_from_u64(42);
+        let full_group = FrostGroup::keygen_2_of_3(&mut rng).expect("keygen");
+        let all_pkgs = full_group.serialize_key_packages().expect("serialize");
+        assert_eq!(all_pkgs.len(), 3);
+
+        // Load only 2 of the 3 shares (matching `--frost-shares share-1,share-2`).
+        let loaded = FrostGroup::from_serialized_key_packages(&[&all_pkgs[0], &all_pkgs[1]]).expect("load 2 shares");
+        assert_eq!(loaded.group_key(), full_group.group_key());
+        assert_eq!(loaded.min_signers(), 2);
+        assert_eq!(loaded.loaded_share_count(), 2);
+
+        let message_hash = B256::from([0xab; 32]);
+        let sig = loaded.sign_with_loaded_shares(message_hash, &mut rng).expect("sign");
+        let raw96 = sig.encode_eip1271_raw();
+        let decoded = GroupSignature::decode_eip1271_raw(&raw96).expect("decode 96 bytes");
+        assert_eq!(decoded, sig);
+
+        let (gx, gy) = full_group.group_key();
+        FrostGroup::verify_group_signature(gx, gy, message_hash, decoded).expect("verifies");
+
+        // Negative: tampered message fails closed.
+        let bad_msg = B256::from([0xcd; 32]);
+        assert!(FrostGroup::verify_group_signature(gx, gy, bad_msg, decoded).is_err());
+
+        // Negative: tampered z fails closed.
+        let mut bad_sig = decoded;
+        bad_sig.z ^= U256::from(1u64);
+        assert!(FrostGroup::verify_group_signature(gx, gy, message_hash, bad_sig).is_err());
+
+        // Negative: wrong group key fails closed.
+        let other_group = FrostGroup::keygen_2_of_3(&mut rng).expect("other keygen");
+        let (ox, oy) = other_group.group_key();
+        assert!(FrostGroup::verify_group_signature(ox, oy, message_hash, decoded).is_err());
+
+        // Negative: duplicate shares or mismatched group keys fail closed.
+        assert!(FrostGroup::from_serialized_key_packages(&[&all_pkgs[0], &all_pkgs[0]]).is_err());
+        let other_pkgs = other_group.serialize_key_packages().expect("serialize other");
+        assert!(FrostGroup::from_serialized_key_packages(&[&all_pkgs[0], &other_pkgs[1]]).is_err());
+        assert!(FrostGroup::from_serialized_key_packages(&[&all_pkgs[0]]).is_err());
+        assert!(GroupSignature::decode_eip1271_raw(&raw96[..95]).is_err());
     }
 
     #[test]

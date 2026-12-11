@@ -39,9 +39,9 @@ pub use zeroize::{Zeroize, Zeroizing};
 pub use backup::{BackupBlob, BackupError, BackupPayload, CipherSuiteId};
 pub use deposit_binding::{deposit_binding, ChannelId};
 pub use hub_custodian::{
-    abi as hub_custodian_abi, events as hub_custodian_events, hub_custodian_operation_hash, FrostError, FrostGroup,
-    GroupSignature, EIP1271_INVALID_VALUE, EIP1271_MAGIC_VALUE as HUB_CUSTODIAN_EIP1271_MAGIC_VALUE,
-    OPERATION_TYPEHASH,
+    abi as hub_custodian_abi, events as hub_custodian_events, hub_custodian_operation_hash, random_frost_seed,
+    FrostError, FrostGroup, GroupSignature, EIP1271_INVALID_VALUE,
+    EIP1271_MAGIC_VALUE as HUB_CUSTODIAN_EIP1271_MAGIC_VALUE, OPERATION_TYPEHASH,
 };
 pub use kdf::{derive_engagement_key, derive_root_secret, derive_wallet_id, KdfError, METALEX_ENGAGEMENT_KEY_LEN};
 pub use metalex::{derive_persona_signing_key, MetalexError, PersonaSigningKey};

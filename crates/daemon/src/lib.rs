@@ -172,6 +172,15 @@ pub struct Config {
     /// configured at all. Rejected at parse time if it is the zero
     /// address — a real deployment address is never actually zero.
     pub consensus_app: Option<Address>,
+    /// H1: optional comma-separated paths to 2+ `frost-signer`-format JSON
+    /// share files (`{"key_package":"0x..."}`, e.g. `/env/share-1,/env/share-2`).
+    /// Requires `--hub-custodian <address>` (fail-closed CLI error otherwise).
+    /// When set, wires `NitroPeerManager::new_hub_custodian_frost` as the
+    /// daemon's peer identity (`PeerSigner::HubCustodianFrost`), verifying the
+    /// loaded shares' group public key against live on-chain
+    /// `HubCustodianSol.groupKeyX()`/`groupKeyY()` at startup when
+    /// `--evm-rpc-url` is also configured.
+    pub frost_shares: Option<Vec<PathBuf>>,
 }
 
 #[derive(Debug)]
@@ -222,6 +231,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     let mut wallet_signer: Option<String> = None;
     let mut circuits_dir: Option<PathBuf> = None;
     let mut consensus_app: Option<Address> = None;
+    let mut frost_shares: Option<Vec<PathBuf>> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -385,6 +395,23 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
                 consensus_app = Some(addr);
                 i += 2;
             }
+            "--frost-shares" => {
+                let value = args.get(i + 1).ok_or_else(|| CliError("--frost-shares requires a value".to_string()))?;
+                let paths: Vec<PathBuf> = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                if paths.len() < 2 {
+                    return Err(CliError(
+                        "--frost-shares requires at least 2 comma-separated share file paths (e.g. share-1,share-2)"
+                            .to_string(),
+                    ));
+                }
+                frost_shares = Some(paths);
+                i += 2;
+            }
             other => return Err(CliError(format!("unknown flag '{other}'"))),
         }
     }
@@ -397,6 +424,13 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
     // for a real CLI-started daemon.
     if enable_relayer && evm_rpc_url.is_none() {
         return Err(CliError("--enable-relayer requires --evm-rpc-url (a real daemon must broadcast against a real chain)".to_string()));
+    }
+
+    if frost_shares.is_some() && hub_custodian.is_none() {
+        return Err(CliError(
+            "--frost-shares requires --hub-custodian <address> (the deployed HubCustodianSol participant identity)"
+                .to_string(),
+        ));
     }
 
     Ok(Config {
@@ -424,6 +458,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, CliError> {
         wallet_signer,
         circuits_dir,
         consensus_app,
+        frost_shares,
     })
 }
 
@@ -444,11 +479,26 @@ pub fn run(config: Config) -> std::io::Result<()> {
     let mut state = server::AppState::open(config.db, config.enable_relayer)
         .map_err(|e| std::io::Error::other(e.0))?;
 
-    if let (Some(rpc_url), Some(custodian)) = (&config.evm_rpc_url, config.hub_custodian) {
-        let client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
-            .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
-        state.set_hub_custodian(server::HubCustodianConfig { client, custodian });
-    }
+    let hub_custodian_onchain_group_key =
+        if let (Some(rpc_url), Some(custodian)) = (&config.evm_rpc_url, config.hub_custodian) {
+            let client = hub_custodian_rpc::HubCustodianRpcClient::new(rpc_url)
+                .map_err(|e| std::io::Error::other(format!("--evm-rpc-url: {e}")))?;
+            let onchain_key = match (client.group_key_x(custodian), client.group_key_y(custodian)) {
+                (Ok(gx), Ok(gy)) => Some((gx, gy)),
+                (Err(e), _) | (_, Err(e)) => {
+                    if config.frost_shares.is_some() {
+                        return Err(std::io::Error::other(format!(
+                            "--frost-shares: failed to query live HubCustodian({custodian}) group key: {e}"
+                        )));
+                    }
+                    None
+                }
+            };
+            state.set_hub_custodian(server::HubCustodianConfig { client, custodian });
+            onchain_key
+        } else {
+            None
+        };
 
     let relay_defaults = relay::RelayConfig::default();
     let chain_id = config.chain_id.unwrap_or(relay_defaults.chain_id);
@@ -565,8 +615,52 @@ pub fn run(config: Config) -> std::io::Result<()> {
         let key_material: [u8; 32] = key_bytes.try_into().map_err(|b: Vec<u8>| {
             std::io::Error::other(format!("--wallet-signer: private key must be 32 bytes, got {}", b.len()))
         })?;
-        let nitro_peer = nitro_peer::NitroPeerManager::new(db_path.clone(), Zeroizing::new(key_material))
-            .map_err(|e| std::io::Error::other(format!("--wallet-signer: {e}")))?;
+        if config.frost_shares.is_none() {
+            let mut nitro_peer = nitro_peer::NitroPeerManager::new(db_path.clone(), Zeroizing::new(key_material))
+                .map_err(|e| std::io::Error::other(format!("--wallet-signer: {e}")))?;
+            if let (Some(custodian), Some((gx, gy))) = (config.hub_custodian, hub_custodian_onchain_group_key) {
+                nitro_peer.set_trusted_frost_custodian(custodian, gx, gy);
+            }
+            state.set_nitro_peer(nitro_peer);
+        }
+    }
+
+    // H1: `--frost-shares <p1>,<p2>` wires a real 2-of-3 FROST `HubCustodianSol`
+    // Nitro peer identity (`PeerSigner::HubCustodianFrost`). Verifies the loaded
+    // shares' group key against live on-chain `HubCustodianSol.groupKeyX()` /
+    // `groupKeyY()` when `--evm-rpc-url` is configured — fail closed on mismatch.
+    if let Some(share_paths) = &config.frost_shares {
+        let custodian = config.hub_custodian.ok_or_else(|| {
+            std::io::Error::other("--frost-shares requires --hub-custodian <address>".to_string())
+        })?;
+        #[derive(serde::Deserialize)]
+        struct FrostShareFile {
+            key_package: String,
+        }
+        let mut packages = Vec::with_capacity(share_paths.len());
+        for path in share_paths {
+            let raw = std::fs::read_to_string(path).map_err(|e| {
+                std::io::Error::other(format!("--frost-shares: failed to read '{}': {e}", path.display()))
+            })?;
+            let share: FrostShareFile = serde_json::from_str(&raw).map_err(|e| {
+                std::io::Error::other(format!("--frost-shares: invalid share JSON '{}': {e}", path.display()))
+            })?;
+            packages.push(share.key_package);
+        }
+        let pkg_refs: Vec<&str> = packages.iter().map(String::as_str).collect();
+        let frost_group = armada_crypto::FrostGroup::from_serialized_key_packages(&pkg_refs)
+            .map_err(|e| std::io::Error::other(format!("--frost-shares: {e}")))?;
+        if let Some((onchain_x, onchain_y)) = hub_custodian_onchain_group_key {
+            if frost_group.group_key() != (onchain_x, onchain_y) {
+                return Err(std::io::Error::other(format!(
+                    "--frost-shares: loaded FROST group key (0x{:x}, 0x{:x}) does not match live HubCustodian({custodian}) on-chain group key (0x{:x}, 0x{:x})",
+                    frost_group.group_key_x, frost_group.group_key_y, onchain_x, onchain_y
+                )));
+            }
+        }
+        let nitro_peer =
+            nitro_peer::NitroPeerManager::new_hub_custodian_frost(db_path.clone(), custodian, frost_group)
+                .map_err(|e| std::io::Error::other(format!("--frost-shares: {e}")))?;
         state.set_nitro_peer(nitro_peer);
     }
 
@@ -1079,5 +1173,49 @@ mod tests {
         .expect("must fail")
         .0;
         assert!(err.contains("zero address"), "{err}");
+    }
+
+    #[test]
+    fn parse_args_validates_frost_shares_requires_hub_custodian_and_at_least_two_paths() {
+        let missing_hub = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--frost-shares".to_string(),
+            "/env/share-1,/env/share-2".to_string(),
+        ])
+        .err()
+        .expect("must require --hub-custodian")
+        .0;
+        assert!(missing_hub.contains("--hub-custodian"), "{missing_hub}");
+
+        let one_share = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--hub-custodian".to_string(),
+            "0x5FbDB2315678afecb367f032d93F642f64180aa3".to_string(),
+            "--frost-shares".to_string(),
+            "/env/share-1".to_string(),
+        ])
+        .err()
+        .expect("must require at least 2 shares")
+        .0;
+        assert!(one_share.contains("at least 2"), "{one_share}");
+
+        let ok = parse_args(&[
+            "--listen".to_string(),
+            "127.0.0.1:0".to_string(),
+            "--db".to_string(),
+            "x.sqlite3".to_string(),
+            "--hub-custodian".to_string(),
+            "0x5FbDB2315678afecb367f032d93F642f64180aa3".to_string(),
+            "--frost-shares".to_string(),
+            "/env/share-1,/env/share-2".to_string(),
+        ])
+        .expect("parses");
+        assert_eq!(ok.frost_shares, Some(vec![PathBuf::from("/env/share-1"), PathBuf::from("/env/share-2")]));
     }
 }

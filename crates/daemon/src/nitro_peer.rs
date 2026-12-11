@@ -60,7 +60,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use armada_crypto::{Address, PersonaSigningKey, Zeroizing, B256, U256};
+use armada_crypto::rand_chacha::rand_core::SeedableRng as _;
+use armada_crypto::rand_chacha::ChaCha20Rng;
+use armada_crypto::{Address, FrostGroup, GroupSignature, PersonaSigningKey, Zeroizing, B256, U256};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -834,17 +836,68 @@ pub enum TurnOutcome {
     Unanimous { registration: WatchtowerCheckpointRegistration },
 }
 
-/// A real, SQLite-backed Nitro peer: one real `k256` signing identity
-/// (`address`) plus the typed turn protocol over any
-/// `crate::transport::MessageTransport` — `transport` is this peer's own
-/// inbox (`InMemoryRouter`, the exact shape a hand-rolled HTTP server
-/// delegates `/transport/send`/`/transport/messages` into via
-/// `crate::routes::transport_send`/`transport_messages`, never a second
-/// router implementation).
+/// Closed signing-identity sum type for `NitroPeerManager`:
+/// - `Eoa`: a plain secp256k1 EOA signing `state_hash_of(channel_id, vp)` via
+///   recoverable ECDSA (`v ∈ {27, 28}, r, s, raw: []`).
+/// - `HubCustodianFrost`: a real deployed `HubCustodianSol` smart-contract
+///   participant signing `state_hash_of(channel_id, vp)` via 2-of-3
+///   `frost-secp256k1-evm` (`v: 0, r: 0, s: 0, raw: [96 bytes]` matching
+///   `HubCustodianSol.isValidSignature` / `FROSTExternal.verifySignature`).
+///
+/// Makes emitting an ECDSA signature for a FROST custodian or a 96-byte FROST
+/// signature for an EOA unrepresentable by construction.
+pub enum PeerSigner {
+    Eoa(PersonaSigningKey),
+    HubCustodianFrost { custodian: Address, group: FrostGroup },
+}
+
+impl PeerSigner {
+    pub fn address(&self) -> Address {
+        match self {
+            PeerSigner::Eoa(key) => key.address,
+            PeerSigner::HubCustodianFrost { custodian, .. } => *custodian,
+        }
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        match self {
+            PeerSigner::Eoa(_) => "eoa",
+            PeerSigner::HubCustodianFrost { .. } => "hub_custodian_frost",
+        }
+    }
+
+    pub fn sign_variable_part(&self, channel_id: B256, vp: &VariablePart) -> Result<ChannelSignature, String> {
+        match self {
+            PeerSigner::Eoa(key) => Ok(sign_variable_part_with_key(key, channel_id, vp)),
+            PeerSigner::HubCustodianFrost { group, .. } => {
+                let digest = state_hash_of(channel_id, vp);
+                let mut rng = ChaCha20Rng::from_seed(armada_crypto::random_frost_seed());
+                let sig = group
+                    .sign_with_loaded_shares(digest, &mut rng)
+                    .map_err(|e| format!("FROST threshold sign failed: {e}"))?;
+                Ok(ChannelSignature {
+                    v: 0,
+                    r: B256::ZERO,
+                    s: B256::ZERO,
+                    raw: sig.encode_eip1271_raw().to_vec(),
+                })
+            }
+        }
+    }
+}
+
+/// A real, SQLite-backed Nitro peer: one typed signing identity (`PeerSigner`,
+/// either an EOA or a 2-of-3 FROST `HubCustodianSol` participant) plus the
+/// typed turn protocol over any `crate::transport::MessageTransport` —
+/// `transport` is this peer's own inbox (`InMemoryRouter`, the exact shape a
+/// hand-rolled HTTP server delegates `/transport/send`/`/transport/messages`
+/// into via `crate::routes::transport_send`/`transport_messages`, never a
+/// second router implementation).
 pub struct NitroPeerManager {
     pub db_path: PathBuf,
     pub address: Address,
-    signing_key: PersonaSigningKey,
+    signer: PeerSigner,
+    trusted_frost_custodian: Option<(Address, U256, U256)>,
     pub transport: InMemoryRouter,
 }
 
@@ -853,7 +906,63 @@ impl NitroPeerManager {
         init(&db_path)?;
         let signing_key = PersonaSigningKey::from_key_material(key_material).map_err(|e| e.to_string())?;
         let address = signing_key.address;
-        Ok(Self { db_path, address, signing_key, transport: InMemoryRouter::default() })
+        Ok(Self {
+            db_path,
+            address,
+            signer: PeerSigner::Eoa(signing_key),
+            trusted_frost_custodian: None,
+            transport: InMemoryRouter::default(),
+        })
+    }
+
+    /// Constructs a `NitroPeerManager` whose participant identity is a live
+    /// `HubCustodianSol` contract backed by a real 2-of-3 `FrostGroup` loaded
+    /// from serialized `KeyPackage` shares (`--frost-shares`).
+    pub fn new_hub_custodian_frost(db_path: PathBuf, custodian: Address, group: FrostGroup) -> Result<Self, String> {
+        init(&db_path)?;
+        let (gx, gy) = group.group_key();
+        Ok(Self {
+            db_path,
+            address: custodian,
+            signer: PeerSigner::HubCustodianFrost { custodian, group },
+            trusted_frost_custodian: Some((custodian, gx, gy)),
+            transport: InMemoryRouter::default(),
+        })
+    }
+
+    /// Registers a live on-chain `HubCustodianSol`'s `(custodian, groupKeyX,
+    /// groupKeyY)` so an EOA peer cryptographically verifies incoming 96-byte
+    /// EIP-1271 FROST signatures from `custodian` before promoting any turn.
+    pub fn set_trusted_frost_custodian(&mut self, custodian: Address, group_key_x: U256, group_key_y: U256) {
+        self.trusted_frost_custodian = Some((custodian, group_key_x, group_key_y));
+    }
+
+    pub fn signer_kind_label(&self) -> &'static str {
+        self.signer.kind_label()
+    }
+
+    fn verify_turn_sig(
+        &self,
+        channel_id: B256,
+        vp: &VariablePart,
+        sig: &ChannelSignature,
+        expected_participant: Address,
+    ) -> bool {
+        if is_frost_hub_signature_well_formed(sig) {
+            let Some((custodian, gx, gy)) = self.trusted_frost_custodian else {
+                return false;
+            };
+            if expected_participant != custodian {
+                return false;
+            }
+            let Ok(decoded) = GroupSignature::decode_eip1271_raw(&sig.raw) else {
+                return false;
+            };
+            let digest = state_hash_of(channel_id, vp);
+            FrostGroup::verify_group_signature(gx, gy, digest, decoded).is_ok()
+        } else {
+            verify_ecdsa_turn_sig(channel_id, vp, sig, expected_participant)
+        }
     }
 
     /// Proposes a brand-new channel (ledger or virtual): derives
@@ -876,7 +985,7 @@ impl NitroPeerManager {
             return Err("this peer is not a listed participant of fixed_part".to_string());
         }
         let vp0 = VariablePart { outcome: initial_outcome, app_data: Vec::new(), turn_num: 0, is_final: false };
-        let own_sig = sign_variable_part_with_key(&self.signing_key, channel_id, &vp0);
+        let own_sig = self.signer.sign_variable_part(channel_id, &vp0)?;
         db_insert_channel(&self.db_path, channel_id, kind, &fixed_part)?;
         let outcome = finalize_or_pend(&self.db_path, channel_id, &fixed_part, &vp0, &[(self.address, own_sig.clone())])?;
         Ok((channel_id, own_sig, outcome))
@@ -908,10 +1017,10 @@ impl NitroPeerManager {
             return Err("this peer is not a listed participant of fixed_part".to_string());
         }
         let vp0 = VariablePart { outcome: initial_outcome, app_data: Vec::new(), turn_num: 0, is_final: false };
-        if !verify_ecdsa_turn_sig(channel_id, &vp0, &proposer_sig, proposer) {
+        if !self.verify_turn_sig(channel_id, &vp0, &proposer_sig, proposer) {
             return Err("forged proposer signature".to_string());
         }
-        let own_sig = sign_variable_part_with_key(&self.signing_key, channel_id, &vp0);
+        let own_sig = self.signer.sign_variable_part(channel_id, &vp0)?;
         db_insert_channel(&self.db_path, channel_id, kind, &fixed_part)?;
         let sigs = [(proposer, proposer_sig), (self.address, own_sig.clone())];
         let outcome = finalize_or_pend(&self.db_path, channel_id, &fixed_part, &vp0, &sigs)?;
@@ -932,7 +1041,7 @@ impl NitroPeerManager {
                 return Err(format!("stale turn_num {} (latest co-signed is {})", variable_part.turn_num, latest_vp.turn_num));
             }
         }
-        let own_sig = sign_variable_part_with_key(&self.signing_key, channel_id, &variable_part);
+        let own_sig = self.signer.sign_variable_part(channel_id, &variable_part)?;
         let outcome = finalize_or_pend(
             &self.db_path,
             channel_id,
@@ -964,10 +1073,10 @@ impl NitroPeerManager {
                 return Err(format!("stale turn_num {} (latest co-signed is {})", variable_part.turn_num, latest_vp.turn_num));
             }
         }
-        if !verify_ecdsa_turn_sig(channel_id, &variable_part, &proposer_sig, proposer) {
+        if !self.verify_turn_sig(channel_id, &variable_part, &proposer_sig, proposer) {
             return Err("forged proposer signature".to_string());
         }
-        let own_sig = sign_variable_part_with_key(&self.signing_key, channel_id, &variable_part);
+        let own_sig = self.signer.sign_variable_part(channel_id, &variable_part)?;
         let sigs = [(proposer, proposer_sig), (self.address, own_sig.clone())];
         let outcome = finalize_or_pend(&self.db_path, channel_id, &record.fixed_part, &variable_part, &sigs)?;
         Ok((own_sig, outcome))
@@ -990,7 +1099,7 @@ impl NitroPeerManager {
         if !record.fixed_part.participants.contains(&signer) {
             return Err("signer is not a channel participant".to_string());
         }
-        if !verify_ecdsa_turn_sig(channel_id, &vp, &sig, signer) {
+        if !self.verify_turn_sig(channel_id, &vp, &sig, signer) {
             return Err("forged signature".to_string());
         }
         if !sigs.iter().any(|(addr, _)| *addr == signer) {
@@ -1459,6 +1568,7 @@ fn turn_outcome_to_json(outcome: &TurnOutcome) -> serde_json::Value {
         TurnOutcome::Unanimous { registration } => serde_json::json!({
             "status": "unanimous",
             "channel_id": registration.channel_id.to_string(),
+            "channel_nonce": registration.channel_nonce,
             "held_turn": registration.held_turn,
             "calldata_hex": registration.calldata_hex,
         }),
@@ -2029,5 +2139,69 @@ mod tests {
             NitroWireMessage::ProposeChannel { proposer, .. } => assert_eq!(proposer, signing_key.address.to_string()),
             other => panic!("expected ProposeChannel, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn eoa_and_hub_custodian_frost_peer_co_sign_full_lifecycle_and_reject_forged_frost_sig() {
+        let mut rng = ChaCha20Rng::seed_from_u64(99);
+        let full_group = FrostGroup::keygen_2_of_3(&mut rng).unwrap();
+        let serialized_pkgs = full_group.serialize_key_packages().unwrap();
+        let hub_group = FrostGroup::from_serialized_key_packages(&[&serialized_pkgs[0], &serialized_pkgs[1]]).unwrap();
+        let (gx, gy) = hub_group.group_key();
+
+        let custodian: Address = "0x0000000000000000000000000000000000003003".parse().unwrap();
+        let alice_key = [0x44u8; 32];
+        let mut alice = NitroPeerManager::new(scratch_db("frost-alice"), Zeroizing::new(alice_key)).unwrap();
+        alice.set_trusted_frost_custodian(custodian, gx, gy);
+        let mut hub = NitroPeerManager::new_hub_custodian_frost(scratch_db("frost-hub"), custodian, hub_group).unwrap();
+
+        assert_eq!(alice.signer_kind_label(), "eoa");
+        assert_eq!(hub.signer_kind_label(), "hub_custodian_frost");
+        assert_eq!(hub.address, custodian);
+
+        let fp = sample_fixed_part(vec![alice.address, custodian], 777);
+        let out0 = sample_outcome(alice.address, 20_000_000);
+
+        // Turn 0: Alice proposes -> Hub accepts with 96-byte FROST EIP-1271 sig -> Alice merges & verifies.
+        let (channel_id, alice_sig0, o0) = alice.propose_channel(fp.clone(), out0.clone(), ChannelKind::Ledger).unwrap();
+        assert!(matches!(o0, TurnOutcome::Partial { signer_count: 1, participant_count: 2 }));
+        assert!(alice_sig0.raw.is_empty());
+
+        let (hub_cid, hub_sig0, hub_o0) =
+            hub.accept_channel(fp.clone(), out0.clone(), ChannelKind::Ledger, alice.address, alice_sig0).unwrap();
+        assert_eq!(hub_cid, channel_id);
+        assert_eq!(hub_sig0.v, 0);
+        assert_eq!(hub_sig0.r, B256::ZERO);
+        assert_eq!(hub_sig0.s, B256::ZERO);
+        assert_eq!(hub_sig0.raw.len(), 96);
+        assert!(matches!(hub_o0, TurnOutcome::Unanimous { .. }));
+
+        // Negative: tampered 96-byte FROST sig is rejected fail-closed by Alice.
+        let mut forged_hub_sig0 = hub_sig0.clone();
+        forged_hub_sig0.raw[95] ^= 0x01;
+        assert!(alice.receive_turn_signature(channel_id, custodian, forged_hub_sig0).is_err());
+
+        // Positive: authentic 96-byte FROST sig promotes turn 0 to unanimous on Alice.
+        let alice_o0 = alice.receive_turn_signature(channel_id, custodian, hub_sig0).unwrap();
+        assert!(matches!(alice_o0, TurnOutcome::Unanimous { .. }));
+
+        // Turn 1 (final): Alice proposes -> Hub counter-signs with fresh FROST nonce -> Alice finalizes -> conclude candidate builds.
+        let vp1 = VariablePart {
+            outcome: sample_outcome(alice.address, 24_975_000),
+            app_data: Vec::new(),
+            turn_num: 1,
+            is_final: true,
+        };
+        let (alice_sig1, _) = alice.propose_turn(channel_id, vp1.clone()).unwrap();
+        let (hub_sig1, hub_o1) = hub.receive_proposed_turn(channel_id, vp1.clone(), alice.address, alice_sig1).unwrap();
+        assert!(matches!(hub_o1, TurnOutcome::Unanimous { .. }));
+        let alice_o1 = alice.receive_turn_signature(channel_id, custodian, hub_sig1).unwrap();
+        assert!(matches!(alice_o1, TurnOutcome::Unanimous { .. }));
+
+        let rec = alice.load_channel(channel_id).unwrap().unwrap();
+        let candidate = build_conclude_candidate(&rec).unwrap();
+        assert_eq!(candidate.sigs.len(), 2);
+        let calldata = encode_conclude_calldata(&rec.fixed_part, &candidate);
+        assert_eq!(&calldata[0..4], &armada_crypto::generated::charter_abi::armada_nitro_adjudicator::CONCLUDE_SELECTOR);
     }
 }

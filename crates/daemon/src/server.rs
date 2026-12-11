@@ -652,6 +652,12 @@ fn get_config(state: &AppState) -> Response {
     let c = &state.config_contracts;
     let address_or_null = |a: Option<armada_crypto::Address>| a.map(|a| Value::String(a.to_string())).unwrap_or(Value::Null);
     let wallet_address = state.executor.as_ref().map(|e| Value::String(e.signer_address().to_string())).unwrap_or(Value::Null);
+    let peer_address = state.nitro_peer.as_ref().map(|p| Value::String(p.address.to_string())).unwrap_or(Value::Null);
+    let peer_kind = state
+        .nitro_peer
+        .as_ref()
+        .map(|p| Value::String(p.signer_kind_label().to_string()))
+        .unwrap_or(Value::Null);
     Response::json(
         200,
         Value::obj(vec![
@@ -667,6 +673,8 @@ fn get_config(state: &AppState) -> Response {
                 ]),
             ),
             ("wallet_address", wallet_address),
+            ("peer_address", peer_address),
+            ("peer_kind", peer_kind),
             (
                 "capabilities",
                 Value::obj(vec![
