@@ -136,6 +136,89 @@ pub enum EngagementEffect {
     Refuse { reason: EngagementRejection },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapAsset {
+    Usdc,
+    WaUsdc,
+    Weth,
+    WstEth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerOrder {
+    UserSignedFirst,
+    HubAttemptedFirst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuoteWindow {
+    Active,
+    Expired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryCheck {
+    Sufficient,
+    Insufficient,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlippageCheck {
+    MeetsMinimum,
+    BelowMinimum,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultOpKind {
+    DepositUsdcToWaUsdc,
+    RedeemWaUsdcToUsdc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubSwapRejection {
+    SwapZeroAmount,
+    InvalidState,
+    HubMustNotSignFirst,
+    QuoteExpired,
+    QuoteMismatch,
+    InsufficientChannelBalance,
+    InsufficientHubInventory,
+    SlippageExceeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubSwapState {
+    SwapIdle,
+    SwapFunded { channel_id: u64, user_usdc: u64, hub_usdc: u64, user_wa_usdc: u64, hub_wa_usdc: u64, turn_num: u64 },
+    EntryQuoted { channel_id: u64, user_usdc: u64, hub_usdc: u64, user_wa_usdc: u64, hub_wa_usdc: u64, quoted_usdc_in: u64, quoted_wa_usdc_out: u64, turn_num: u64 },
+    HoldingYieldAsset { channel_id: u64, user_usdc: u64, hub_usdc: u64, user_wa_usdc: u64, hub_wa_usdc: u64, turn_num: u64 },
+    ExitQuoted { channel_id: u64, user_usdc: u64, hub_usdc: u64, user_wa_usdc: u64, hub_wa_usdc: u64, quoted_wa_usdc_in: u64, quoted_usdc_out: u64, turn_num: u64 },
+    Settled { channel_id: u64, user_usdc: u64, hub_usdc: u64, user_wa_usdc: u64, hub_wa_usdc: u64, turn_num: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubSwapEvent {
+    FundChannel { channel_id: u64, user_usdc: u64, hub_wa_usdc: u64 },
+    IssueEntryQuote { usdc_in: u64, wa_usdc_out: u64 },
+    AcceptEntrySwap { signer_order: SignerOrder, window: QuoteWindow, usdc_in: u64, wa_usdc_out: u64 },
+    IssueExitQuote { wa_usdc_in: u64, usdc_out: u64, inventory: InventoryCheck },
+    AcceptExitSwap { signer_order: SignerOrder, window: QuoteWindow, wa_usdc_in: u64, usdc_out: u64 },
+    SettleDirectWaUsdc,
+    SettleUsdc,
+    ExecuteVaultOp { op: VaultOpKind, amount: u64, slippage: SlippageCheck },
+    FundHubUsdc { extra_usdc: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubSwapEffect {
+    SwapNone,
+    RecordQuote { amount_in: u64, amount_out: u64 },
+    CountersignSwap { channel_id: u64, next_turn_num: u64, user_usdc: u64, hub_usdc: u64, user_wa_usdc: u64, hub_wa_usdc: u64 },
+    CountersignClose { channel_id: u64, next_turn_num: u64, user_usdc: u64, hub_usdc: u64, user_wa_usdc: u64, hub_wa_usdc: u64 },
+    ExecuteVault { op: VaultOpKind, amount: u64 },
+    SwapReject { reason: HubSwapRejection },
+}
+
 /// The Nitro watchtower's pure decision -- see `lean/ArmadaClient/Spec/Machine.lean` `watchtowerDecide`.
 pub fn watchtower_decide(held_turn: u64, challenge_turn: u64) -> WatchtowerDecision {
     if challenge_turn < held_turn { WatchtowerDecision::RespondCheckpoint { held_turn } } else { WatchtowerDecision::IgnoreCurrent }
@@ -266,5 +349,66 @@ pub fn engagement_step(state: EngagementState, event: EngagementEvent) -> (Engag
     (EngagementState::Returned, EngagementEvent::RegisterDurable { existing: _, .. }) => { (EngagementState::Returned, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
     (EngagementState::Returned, EngagementEvent::FundInbound { source: _, .. }) => { (EngagementState::Returned, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
     (EngagementState::Returned, EngagementEvent::ReturnOutbound { destination: _, .. }) => { (EngagementState::Returned, EngagementEffect::Refuse { reason: EngagementRejection::NoActiveEngagement }) },
+}
+}
+
+/// ADR-0017 Option 2 Hub swap channel core's pure step function -- see `lean/ArmadaClient/Spec/HubSwap.lean` `hubSwapStep`. Total: every `(HubSwapState, HubSwapEvent)` pair is matched explicitly, no wildcard arm (except the single state-generic `executeVaultOp` arm, deliberately uniform across every `HubSwapState` by design) — this is the Stage 3 (W9/A1) AC-040 multi-asset swap/inventory core.
+pub fn hub_swap_step(state: HubSwapState, event: HubSwapEvent) -> (HubSwapState, HubSwapEffect) {
+    match (state, event) {
+    (s, HubSwapEvent::ExecuteVaultOp { op, amount, slippage, .. }) => { match slippage {
+    SlippageCheck::BelowMinimum => { (s, HubSwapEffect::SwapReject { reason: HubSwapRejection::SlippageExceeded }) },
+    SlippageCheck::MeetsMinimum => { if amount == 0u64 { (s, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { (s, HubSwapEffect::ExecuteVault { op, amount }) } },
+} },
+    (HubSwapState::SwapIdle, HubSwapEvent::FundChannel { channel_id, user_usdc, hub_wa_usdc, .. }) => { if user_usdc == 0u64 { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc: 0u64, user_wa_usdc: 0u64, hub_wa_usdc, turn_num: 1u64 }, HubSwapEffect::CountersignSwap { channel_id, next_turn_num: 1u64, user_usdc, hub_usdc: 0u64, user_wa_usdc: 0u64, hub_wa_usdc }) } },
+    (HubSwapState::SwapIdle, HubSwapEvent::IssueEntryQuote { usdc_in: _, .. }) => { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapIdle, HubSwapEvent::AcceptEntrySwap { signer_order: _, .. }) => { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapIdle, HubSwapEvent::IssueExitQuote { wa_usdc_in: _, .. }) => { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapIdle, HubSwapEvent::AcceptExitSwap { signer_order: _, .. }) => { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapIdle, HubSwapEvent::SettleDirectWaUsdc) => { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapIdle, HubSwapEvent::SettleUsdc) => { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapIdle, HubSwapEvent::FundHubUsdc { extra_usdc: _, .. }) => { (HubSwapState::SwapIdle, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::FundChannel { channel_id: _, .. }) => { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::IssueEntryQuote { usdc_in, wa_usdc_out, .. }) => { if usdc_in == 0u64 { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { if wa_usdc_out == 0u64 { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { if user_usdc < usdc_in { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientChannelBalance }) } else { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in: usdc_in, quoted_wa_usdc_out: wa_usdc_out, turn_num }, HubSwapEffect::RecordQuote { amount_in: usdc_in, amount_out: wa_usdc_out }) } } } },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::AcceptEntrySwap { signer_order: _, .. }) => { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::IssueExitQuote { wa_usdc_in: _, .. }) => { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::AcceptExitSwap { signer_order: _, .. }) => { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::SettleDirectWaUsdc) => { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::SettleUsdc) => { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::FundHubUsdc { extra_usdc: _, .. }) => { (HubSwapState::SwapFunded { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::FundChannel { channel_id: _, .. }) => { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::IssueEntryQuote { usdc_in: _, .. }) => { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::AcceptEntrySwap { signer_order, window, usdc_in, wa_usdc_out, .. }) => { if signer_order == SignerOrder::HubAttemptedFirst { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::HubMustNotSignFirst }) } else { if window == QuoteWindow::Expired { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::QuoteExpired }) } else { if usdc_in == quoted_usdc_in { if wa_usdc_out == quoted_wa_usdc_out { if user_usdc < usdc_in { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientChannelBalance }) } else { if hub_wa_usdc < wa_usdc_out { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientHubInventory }) } else { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc: (user_usdc - usdc_in), hub_usdc: (hub_usdc + usdc_in), user_wa_usdc: (user_wa_usdc + wa_usdc_out), hub_wa_usdc: (hub_wa_usdc - wa_usdc_out), turn_num: (turn_num + 1u64) }, HubSwapEffect::CountersignSwap { channel_id, next_turn_num: (turn_num + 1u64), user_usdc: (user_usdc - usdc_in), hub_usdc: (hub_usdc + usdc_in), user_wa_usdc: (user_wa_usdc + wa_usdc_out), hub_wa_usdc: (hub_wa_usdc - wa_usdc_out) }) } } } else { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::QuoteMismatch }) } } else { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::QuoteMismatch }) } } } },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::IssueExitQuote { wa_usdc_in: _, .. }) => { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::AcceptExitSwap { signer_order: _, .. }) => { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::SettleDirectWaUsdc) => { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::SettleUsdc) => { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num, .. }, HubSwapEvent::FundHubUsdc { extra_usdc: _, .. }) => { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in, quoted_wa_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::FundChannel { channel_id: _, .. }) => { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::IssueEntryQuote { usdc_in, wa_usdc_out, .. }) => { if usdc_in == 0u64 { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { if wa_usdc_out == 0u64 { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { if user_usdc < usdc_in { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientChannelBalance }) } else { (HubSwapState::EntryQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_usdc_in: usdc_in, quoted_wa_usdc_out: wa_usdc_out, turn_num }, HubSwapEffect::RecordQuote { amount_in: usdc_in, amount_out: wa_usdc_out }) } } } },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::AcceptEntrySwap { signer_order: _, .. }) => { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::IssueExitQuote { wa_usdc_in, usdc_out, inventory, .. }) => { if wa_usdc_in == 0u64 { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { if usdc_out == 0u64 { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { if user_wa_usdc < wa_usdc_in { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientChannelBalance }) } else { match inventory {
+    InventoryCheck::Insufficient => { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientHubInventory }) },
+    InventoryCheck::Sufficient => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in: wa_usdc_in, quoted_usdc_out: usdc_out, turn_num }, HubSwapEffect::RecordQuote { amount_in: wa_usdc_in, amount_out: usdc_out }) },
+} } } } },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::AcceptExitSwap { signer_order: _, .. }) => { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::SettleDirectWaUsdc) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num: (turn_num + 1u64) }, HubSwapEffect::CountersignClose { channel_id, next_turn_num: (turn_num + 1u64), user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc }) },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::SettleUsdc) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num: (turn_num + 1u64) }, HubSwapEffect::CountersignClose { channel_id, next_turn_num: (turn_num + 1u64), user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc }) },
+    (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::FundHubUsdc { extra_usdc, .. }) => { if extra_usdc == 0u64 { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::SwapZeroAmount }) } else { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc, hub_usdc: (hub_usdc + extra_usdc), user_wa_usdc, hub_wa_usdc, turn_num: (turn_num + 1u64) }, HubSwapEffect::CountersignSwap { channel_id, next_turn_num: (turn_num + 1u64), user_usdc, hub_usdc: (hub_usdc + extra_usdc), user_wa_usdc, hub_wa_usdc }) } },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::FundChannel { channel_id: _, .. }) => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::IssueEntryQuote { usdc_in: _, .. }) => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::AcceptEntrySwap { signer_order: _, .. }) => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::IssueExitQuote { wa_usdc_in: _, .. }) => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::AcceptExitSwap { signer_order, window, wa_usdc_in, usdc_out, .. }) => { if signer_order == SignerOrder::HubAttemptedFirst { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::HubMustNotSignFirst }) } else { if window == QuoteWindow::Expired { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::QuoteExpired }) } else { if wa_usdc_in == quoted_wa_usdc_in { if usdc_out == quoted_usdc_out { if user_wa_usdc < wa_usdc_in { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientChannelBalance }) } else { if hub_usdc < usdc_out { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InsufficientHubInventory }) } else { (HubSwapState::HoldingYieldAsset { channel_id, user_usdc: (user_usdc + usdc_out), hub_usdc: (hub_usdc - usdc_out), user_wa_usdc: (user_wa_usdc - wa_usdc_in), hub_wa_usdc: (hub_wa_usdc + wa_usdc_in), turn_num: (turn_num + 1u64) }, HubSwapEffect::CountersignSwap { channel_id, next_turn_num: (turn_num + 1u64), user_usdc: (user_usdc + usdc_out), hub_usdc: (hub_usdc - usdc_out), user_wa_usdc: (user_wa_usdc - wa_usdc_in), hub_wa_usdc: (hub_wa_usdc + wa_usdc_in) }) } } } else { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::QuoteMismatch }) } } else { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::QuoteMismatch }) } } } },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::SettleDirectWaUsdc) => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::SettleUsdc) => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num, .. }, HubSwapEvent::FundHubUsdc { extra_usdc: _, .. }) => { (HubSwapState::ExitQuoted { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, quoted_wa_usdc_in, quoted_usdc_out, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::FundChannel { channel_id: _, .. }) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::IssueEntryQuote { usdc_in: _, .. }) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::AcceptEntrySwap { signer_order: _, .. }) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::IssueExitQuote { wa_usdc_in: _, .. }) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::AcceptExitSwap { signer_order: _, .. }) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::SettleDirectWaUsdc) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::SettleUsdc) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
+    (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num, .. }, HubSwapEvent::FundHubUsdc { extra_usdc: _, .. }) => { (HubSwapState::Settled { channel_id, user_usdc, hub_usdc, user_wa_usdc, hub_wa_usdc, turn_num }, HubSwapEffect::SwapReject { reason: HubSwapRejection::InvalidState }) },
 }
 }

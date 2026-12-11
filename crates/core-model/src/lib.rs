@@ -1,7 +1,10 @@
 //! `crates/core-model` — the Stage 0 (S0-1) unified Lean -> Rust -> Lean pure
 //! core (docs/process.md Layer 2), extended in Stage 3 (M1) with the MetaLeX
-//! engagement core (AC-036/AC-037/AC-038). `generated.rs` is emitted from
-//! `lean/ArmadaClient/Spec/{Types,Machine,MetaLeX}.lean` by
+//! engagement core (AC-036/AC-037/AC-038) and in Stage 3 (W9/A1) with the
+//! ADR-0017 Option 2 Hub swap channel core (AC-040/AC-041/AC-042/AC-043:
+//! `USDC <-> waUSDC` atomic entry/exit swaps, `HubSwapState`/`HubSwapEvent`/
+//! `HubSwapEffect`/`hub_swap_step`). `generated.rs` is emitted from
+//! `lean/ArmadaClient/Spec/{Types,Machine,MetaLeX,HubSwap}.lean` by
 //! `scripts/emit_core_model.py` — never hand-edit it; regenerate instead.
 //!
 //! `#![no_std]`/`#![forbid(unsafe_code)]` live here, in the crate root: an

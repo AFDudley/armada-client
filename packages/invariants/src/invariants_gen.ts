@@ -1,7 +1,5 @@
-// Generated from canonical InvariantIRRegistry (root=AC-000, count=36).
+// Generated from canonical InvariantIRRegistry (root=AC-000, count=40).
 // Do not hand-edit.
-// source_target=npm:@armada-client/core
-// provenance_sha256=c5cce37b2268e1ceb3a84b3233d43dd3a5564be332acc84fe3ebe968babe75cc
 
 export const INVARIANT_IDS = [
   "AC-000",
@@ -40,6 +38,10 @@ export const INVARIANT_IDS = [
   "AC-037",
   "AC-038",
   "AC-039",
+  "AC-040",
+  "AC-041",
+  "AC-042",
+  "AC-043",
 ] as const;
 
 export type InvariantId = (typeof INVARIANT_IDS)[number];
@@ -379,6 +381,42 @@ export const INVARIANTS: Readonly<Record<InvariantId, InvariantRecord>> = {
     rung: "construction",
     stage: "phase-2",
     module: "docs/tasks/P1-07-relay.md",
+    proofRef: null,
+  },
+  "AC-040": {
+    id: "AC-040",
+    ace: "Proved lean/ArmadaClient/Spec/HubSwap.lean Option 2 multi-asset swap and ERC-4626 inventory core enforcing non-rebasing allow-listed assets (I1/I4), atomic dual-asset conservation (I2), strict user-signs-first and quote-expiry ordering (I3), independent per-asset direct waUSDC exit (I5/I7), and ERC-4626 minimum-output slippage guards (I7), emitted deterministically to crates/core-model via scripts/emit_core_model.py.",
+    parent: "AC-000",
+    rung: "proof",
+    stage: "phase-3",
+    module: "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
+    proofRef: null,
+  },
+  "AC-041": {
+    id: "AC-041",
+    ace: "PeerSigner::HubCustodianFrost countersigns Option 2 multi-asset channel swap turns strictly from core_model::hub_swap_step HubSwapEffect::CountersignSwap / CountersignClose outputs, making Hub-first free-option signing, expired-quote signing, or non-conservative swap signing unrepresentable.",
+    parent: "AC-040",
+    rung: "construction",
+    stage: "phase-3",
+    module: "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
+    proofRef: null,
+  },
+  "AC-042": {
+    id: "AC-042",
+    ace: "Off-channel Hub Aave v3 ERC-4626 HubCustodianSol.execute operations (USDC <-> waUSDC via StataToken.deposit/redeem) pair exact-amount approve calls with pre-signed minimum-output slippage checks (I7) without coupling any user's waUSDC channel exit to Aave redemption liquidity.",
+    parent: "AC-031",
+    rung: "construction",
+    stage: "phase-3",
+    module: "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
+    proofRef: null,
+  },
+  "AC-043": {
+    id: "AC-043",
+    ace: "Live PoS Geth + Lighthouse E2E verifies 2-daemon (Alice EOA + HubCustodian 2-of-3 FROST) atomic USDC <-> waUSDC channel swaps against live Aave v3 waUSDC yield driven by an on-chain Aave borrower, independent per-asset transfer(assetIndex, ...), and net positive real yield into PoolSol.",
+    parent: "AC-040",
+    rung: "check",
+    stage: "phase-3",
+    module: "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
     proofRef: null,
   },
 };

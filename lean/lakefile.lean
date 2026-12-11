@@ -14,3 +14,7 @@ lean_exe conformance where
 @[default_target]
 lean_exe metalexConformance where
   root := `ArmadaClient.MetalexConformance
+
+@[default_target]
+lean_exe hubSwapConformance where
+  root := `ArmadaClient.HubSwapConformance

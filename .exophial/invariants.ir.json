@@ -324,6 +324,42 @@
       "proof_ref": null,
       "module": "docs/tasks/P1-07-relay.md",
       "stage": "phase-2"
+    },
+    {
+      "id": "AC-040",
+      "parent": "AC-000",
+      "ace": "Proved lean/ArmadaClient/Spec/HubSwap.lean Option 2 multi-asset swap and ERC-4626 inventory core enforcing non-rebasing allow-listed assets (I1/I4), atomic dual-asset conservation (I2), strict user-signs-first and quote-expiry ordering (I3), independent per-asset direct waUSDC exit (I5/I7), and ERC-4626 minimum-output slippage guards (I7), emitted deterministically to crates/core-model via scripts/emit_core_model.py.",
+      "rung": "proof",
+      "proof_ref": null,
+      "module": "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-041",
+      "parent": "AC-040",
+      "ace": "PeerSigner::HubCustodianFrost countersigns Option 2 multi-asset channel swap turns strictly from core_model::hub_swap_step HubSwapEffect::CountersignSwap / CountersignClose outputs, making Hub-first free-option signing, expired-quote signing, or non-conservative swap signing unrepresentable.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-042",
+      "parent": "AC-031",
+      "ace": "Off-channel Hub Aave v3 ERC-4626 HubCustodianSol.execute operations (USDC <-> waUSDC via StataToken.deposit/redeem) pair exact-amount approve calls with pre-signed minimum-output slippage checks (I7) without coupling any user's waUSDC channel exit to Aave redemption liquidity.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
+      "stage": "phase-3"
+    },
+    {
+      "id": "AC-043",
+      "parent": "AC-040",
+      "ace": "Live PoS Geth + Lighthouse E2E verifies 2-daemon (Alice EOA + HubCustodian 2-of-3 FROST) atomic USDC <-> waUSDC channel swaps against live Aave v3 waUSDC yield driven by an on-chain Aave borrower, independent per-asset transfer(assetIndex, ...), and net positive real yield into PoolSol.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/labbook/2026-12-11-option2-hub-yield-and-swaps.md",
+      "stage": "phase-3"
     }
   ]
 }

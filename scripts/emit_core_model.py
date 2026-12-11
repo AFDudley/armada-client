@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Deterministic Lean -> Rust emitter for `crates/core-model`.
 
-Reads the closed algebraic types in `lean/ArmadaClient/Spec/Types.lean` and
-`lean/ArmadaClient/Spec/MetaLeX.lean`, the pure `step`/`watchtowerDecide`
-functions in `lean/ArmadaClient/Spec/Machine.lean`, and the pure
-`engagementStep` function in `lean/ArmadaClient/Spec/MetaLeX.lean`, and
-emits `crates/core-model/src/generated.rs`: a `#![no_std] + alloc`,
+Reads the closed algebraic types in `lean/ArmadaClient/Spec/Types.lean`,
+`lean/ArmadaClient/Spec/MetaLeX.lean`, and `lean/ArmadaClient/Spec/HubSwap.lean`,
+the pure `step`/`watchtowerDecide` functions in
+`lean/ArmadaClient/Spec/Machine.lean`, the pure `engagementStep` function in
+`lean/ArmadaClient/Spec/MetaLeX.lean`, and the pure `hubSwapStep` function in
+`lean/ArmadaClient/Spec/HubSwap.lean`, and emits
+`crates/core-model/src/generated.rs`: a `#![no_std] + alloc`,
 `#![forbid(unsafe_code)]` Rust translation with exhaustive `match`.
 
 This is a tiny, special-purpose transpiler for exactly the Lean subset these
@@ -32,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TYPES_LEAN = REPO_ROOT / "lean/ArmadaClient/Spec/Types.lean"
 MACHINE_LEAN = REPO_ROOT / "lean/ArmadaClient/Spec/Machine.lean"
 METALEX_LEAN = REPO_ROOT / "lean/ArmadaClient/Spec/MetaLeX.lean"
+HUBSWAP_LEAN = REPO_ROOT / "lean/ArmadaClient/Spec/HubSwap.lean"
 GENERATED_RS = REPO_ROOT / "crates/core-model/src/generated.rs"
 
 # Lean `abbrev NAME := Nat`-style unit aliases that collapse to a Rust
@@ -44,6 +47,9 @@ PRIMITIVE_ALIASES = {
     "TurnNum": "u64",
     "EngagementIndex": "u64",
     "PersonaId": "u64",
+    "TokenAmount": "u64",
+    "SwapChannelId": "u64",
+    "SwapTurnNum": "u64",
     "Nat": "u64",
 }
 
@@ -575,7 +581,13 @@ pub fn effect_is_reject(effect: &ClientEffect) -> bool {
 '''
 
 
-def emit(adts: list[Adt], watchtower_body: Node, step_body: Node, metalex_step_body: Node) -> str:
+def emit(
+    adts: list[Adt],
+    watchtower_body: Node,
+    step_body: Node,
+    metalex_step_body: Node,
+    hub_swap_step_body: Node,
+) -> str:
     adt_map = {a.name: a for a in adts}
     cg = Codegen(adt_map)
     out = [HEADER]
@@ -610,6 +622,21 @@ def emit(adts: list[Adt], watchtower_body: Node, step_body: Node, metalex_step_b
     )
     out.append(f"    {cg.expr(metalex_step_body)}")
     out.append("}")
+    out.append("")
+    out.append(
+        "/// ADR-0017 Option 2 Hub swap channel core's pure step function -- see "
+        "`lean/ArmadaClient/Spec/HubSwap.lean` `hubSwapStep`. Total: every "
+        "`(HubSwapState, HubSwapEvent)` pair is matched explicitly, no "
+        "wildcard arm (except the single state-generic `executeVaultOp` arm, "
+        "deliberately uniform across every `HubSwapState` by design) — this "
+        "is the Stage 3 (W9/A1) AC-040 multi-asset swap/inventory core."
+    )
+    out.append(
+        "pub fn hub_swap_step(state: HubSwapState, event: HubSwapEvent) "
+        "-> (HubSwapState, HubSwapEffect) {"
+    )
+    out.append(f"    {cg.expr(hub_swap_step_body)}")
+    out.append("}")
     return "\n".join(out) + "\n"
 
 
@@ -617,11 +644,13 @@ def generate() -> str:
     types_text = strip_comments(TYPES_LEAN.read_text())
     machine_text = strip_comments(MACHINE_LEAN.read_text())
     metalex_text = strip_comments(METALEX_LEAN.read_text())
-    adts = parse_adts(types_text) + parse_adts(metalex_text)
+    hubswap_text = strip_comments(HUBSWAP_LEAN.read_text())
+    adts = parse_adts(types_text) + parse_adts(metalex_text) + parse_adts(hubswap_text)
     watchtower_body = parse_def_body(machine_text, "watchtowerDecide")
     step_body = parse_def_body(machine_text, "step")
     metalex_step_body = parse_def_body(metalex_text, "engagementStep")
-    return emit(adts, watchtower_body, step_body, metalex_step_body)
+    hub_swap_step_body = parse_def_body(hubswap_text, "hubSwapStep")
+    return emit(adts, watchtower_body, step_body, metalex_step_body, hub_swap_step_body)
 
 
 def main(argv: list[str]) -> int:
